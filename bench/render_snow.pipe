@@ -1,0 +1,6 @@
+ball = sphere(0.5, segs=32, rings=16, at=(0,0,0.5)) | mat("plastic", color=(0.6,0.2,0.2))
+floor = box(12,12,0.1,z0=-0.1) | mat("ceramic", color=(0.7,0.7,0.7))
+snow(amount=0.8, size=1)
+light("area", at=(2.5,-2.5,3.5), look=(0,0,0.5), size=2.0, power=250)
+camera((1.6,-2.4,1.4),(0,0,0.5),fov=40)
+render(size=(320,240), spp=8)

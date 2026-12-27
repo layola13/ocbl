@@ -1,0 +1,7 @@
+a = box(1, 1, 1, at=(-1.2, 0, 0), z0=0) | mat("plastic", color=(0.8, 0.1, 0.1), wear=0.7, rough_var=0.5)
+b = box(1, 1, 1, at=(0, 0, 0), z0=0) | mat("fabric", color=(0.1, 0.3, 0.8))
+c = sphere(0.5, segs=32, rings=16, at=(1.2, 0, 0.5)) | mat("plastic", color=(0.2, 0.7, 0.2), shader="noise", scale=3, bump=0.5)
+floor = box(12, 12, 0.1, z0=-0.1) | mat("ceramic", color=(0.7, 0.7, 0.7))
+light("area", at=(2.5, -2.5, 3.5), look=(0, 0, 0.5), size=2.0, power=250)
+camera((2.2, -4.2, 1.8), (0, 0, 0.5), fov=40)
+render(size=(320, 240), spp=8)

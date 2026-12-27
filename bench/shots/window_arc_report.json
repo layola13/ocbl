@@ -1,0 +1,232 @@
+{
+ "delivery": {
+  "version": 1,
+  "snapshot": "f5917131cba4",
+  "bom_snapshot": "f5917131cba4",
+  "same_version": true
+ },
+ "curved": {
+  "theta_deg": 83.6206,
+  "arc_mm": 2627.0196,
+  "sagitta_mm": 458.3592,
+  "segment_area_m2": 0.7543,
+  "net_h_mm": 1380,
+  "glass_area_m2": 3.6253,
+  "net_clear_mm": 2280,
+  "cells": [
+   {
+    "id": "ARC-CELL-L",
+    "frac": 0.25,
+    "opening": "casement_in",
+    "sash_id": "ARC-SASH-L",
+    "screen": true,
+    "arc_w_mm": 656.75,
+    "chord_w_mm": 653.12,
+    "glass_area_m2": 0.91
+   },
+   {
+    "id": "ARC-CELL-M",
+    "frac": 0.5,
+    "opening": "fixed",
+    "sash_id": "ARC-SASH-M",
+    "screen": false,
+    "arc_w_mm": 1313.51,
+    "chord_w_mm": 1284.56,
+    "glass_area_m2": 1.81
+   },
+   {
+    "id": "ARC-CELL-R",
+    "frac": 0.25,
+    "opening": "casement_in",
+    "sash_id": "ARC-SASH-R",
+    "screen": true,
+    "arc_w_mm": 656.75,
+    "chord_w_mm": 653.12,
+    "glass_area_m2": 0.91
+   }
+  ]
+ },
+ "arched": {
+  "theta_deg": 73.7398,
+  "arc_mm": 2574.0044,
+  "segment_area_m2": 0.654,
+  "radius_mm": 2000.0,
+  "net_w_mm": 2280,
+  "glass_area_m2": 3.2219,
+  "total_h_mm": 1600
+ },
+ "freeform": {
+  "top_len_mm": 2441.9939,
+  "glass_area_m2": 3.66,
+  "max_h_mm": 1594.4876,
+  "cells": [
+   {
+    "id": "FF-CELL-1",
+    "top_len_mm": 824.2965,
+    "glass_area_m2": 1.2124,
+    "max_h_mm": 1588.7632
+   },
+   {
+    "id": "FF-CELL-2",
+    "top_len_mm": 806.713,
+    "glass_area_m2": 1.2707,
+    "max_h_mm": 1594.4876
+   },
+   {
+    "id": "FF-CELL-3",
+    "top_len_mm": 810.9844,
+    "glass_area_m2": 1.1769,
+    "max_h_mm": 1544.1525
+   }
+  ]
+ },
+ "sweep_hit": {
+  "status": "FAIL",
+  "sash": "ARC-SASH-R",
+  "radius_mm": 653.1,
+  "obstacle_dist_mm": 424.3,
+  "conflict_angle_deg": 45.0,
+  "engine_swept_hit": true
+ },
+ "sweep_far": {
+  "status": "PASS",
+  "sash": "ARC-SASH-R",
+  "radius_mm": 653.1,
+  "obstacle_dist_mm": 848.5,
+  "conflict_angle_deg": null,
+  "engine_swept_hit": false
+ },
+ "reject_chord": "弦长 2400mm > 直径 2000mm, 无此圆弧, 拒绝生成",
+ "constraints": [
+  {
+   "id": "03.02",
+   "status": "PASS",
+   "measured": 2400,
+   "limit": 3600,
+   "detail": "弧面弦长<=直径, 洞口可生成",
+   "missing": []
+  },
+  {
+   "id": "W-ARC-R",
+   "status": "PASS",
+   "measured": 1800,
+   "limit": 1200,
+   "detail": "弯弧半径>=项目最小弯曲半径",
+   "missing": []
+  },
+  {
+   "id": "W-ARC-SAG",
+   "status": "PASS",
+   "measured": 458.4,
+   "limit": 600,
+   "detail": "矢高<=项目限值(凸出深度)",
+   "missing": []
+  },
+  {
+   "id": "04.02",
+   "status": "FAIL",
+   "measured": 45.0,
+   "limit": null,
+   "detail": "弧面右扇扫掠半径653.1mm 障碍距424.3mm",
+   "missing": []
+  },
+  {
+   "id": "17.04",
+   "status": "PASS",
+   "measured": 600,
+   "limit": 900,
+   "detail": "拱顶窗台600<900, 防护900已设",
+   "missing": []
+  },
+  {
+   "id": "17.04-CV",
+   "status": "PASS",
+   "measured": 900,
+   "limit": 900,
+   "detail": "弧面窗台900非低窗",
+   "missing": []
+  },
+  {
+   "id": "W-NET",
+   "status": "PASS",
+   "measured": 2280,
+   "limit": 600,
+   "detail": "弧面净宽(弦向)",
+   "missing": []
+  },
+  {
+   "id": "W01",
+   "status": "PASS",
+   "measured": 1.0,
+   "limit": 1,
+   "detail": "弧面分格比例守恒",
+   "missing": []
+  },
+  {
+   "id": "W07",
+   "status": "UNKNOWN",
+   "measured": null,
+   "limit": null,
+   "detail": "弯弧加工/弧面玻璃下料规则未核工厂样单",
+   "missing": [
+    "工厂弯弧规则",
+    "弧面玻璃最小半径证明"
+   ]
+  },
+  {
+   "id": "W08",
+   "status": "PASS",
+   "measured": 26,
+   "limit": 26,
+   "detail": "分层物料按ID恰计一次",
+   "missing": []
+  },
+  {
+   "id": "18.13",
+   "status": "PASS",
+   "measured": "f5917131cba4",
+   "limit": "f5917131cba4",
+   "detail": "图/BOM/参数同版同哈希",
+   "missing": []
+  }
+ ],
+ "bom_layers": [
+  {
+   "layer": "型材层",
+   "items": 6,
+   "subtotal": 3043.56
+  },
+  {
+   "layer": "玻璃层",
+   "items": 7,
+   "subtotal": 5867.47
+  },
+  {
+   "layer": "五金层",
+   "items": 6,
+   "subtotal": 626.0
+  },
+  {
+   "layer": "纱扇层",
+   "items": 2,
+   "subtotal": 268.08
+  },
+  {
+   "layer": "密封胶条层",
+   "items": 5,
+   "subtotal": 228.47
+  },
+  {
+   "layer": "遮板层",
+   "items": 0,
+   "subtotal": 0
+  }
+ ],
+ "bom_total": 10033.58,
+ "files": [
+  "window_arc.png",
+  "window_arc_bom.md",
+  "window_arc_bom.csv",
+  "window_arc_params.json"
+ ]
+}

@@ -1,0 +1,4 @@
+- 2026-12-27 Cornell box (cornell.pipe, 800x600 spp64 bounces8, 4 threads): ours 171s, user flagged slow, recorded for 追更 1.3.1 fast-mode comparison. Oracle same-script not yet run.
+- Oracle same cornell.pipe: 207s (trace 202.9s denoise 2.6s) vs ours 171s; ours 0.83x. Load shared with game10s render, indicative only.
+- User 2026-12-27: Blender/Bob speed is first priority; fast raster path approved, game10s_fast oracle 35.8s vs path 350s.
+- Round26 fast: Cornell 800x600 ours ~0.40s total vs oracle fast 1.5s; game120 ours 18.9s vs oracle fast 35.8s; x10 inst copies 37.3s/120f, game10s_x10.mp4 ours. Tiers fast_140/240/360.png, default fast 360p.

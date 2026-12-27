@@ -1,0 +1,419 @@
+{
+ "design_intent": "1200宽柜左格锁500右格抽屉两扇等宽",
+ "A": {
+  "dims": {
+   "board_t_mm": 18,
+   "edge_gap_mm": 2,
+   "center_gap_mm": 2,
+   "cover_mm": 16,
+   "top_bottom_w_mm": 1164,
+   "divider_h_mm": 2064,
+   "left_net_mm": 500,
+   "right_net_mm": 646,
+   "door_w_mm": 597.0,
+   "door_h_mm": 2096,
+   "drawer_box_w_mm": 621.0,
+   "layer_clear_h_mm": 1023.0,
+   "divider_x_mm": 518,
+   "seam_x_mm": 600.0,
+   "seam_offset_from_divider_center_mm": 73.0,
+   "slide_sku": "A-S25-500",
+   "slide_length_mm": 500
+  },
+  "bom_total": 3037.54,
+  "quote_total": 2096.0,
+  "rules": {
+   "PASS": 29,
+   "UNKNOWN": 33,
+   "NA": 18
+  },
+  "snapshot": "577f96cc94ec"
+ },
+ "B": {
+  "dims": {
+   "board_t_mm": 20,
+   "edge_gap_mm": 3,
+   "center_gap_mm": 2,
+   "cover_mm": 14,
+   "top_bottom_w_mm": 1160,
+   "divider_h_mm": 2060,
+   "left_net_mm": 500,
+   "right_net_mm": 640,
+   "door_w_mm": 596.0,
+   "door_h_mm": 2094,
+   "drawer_box_w_mm": 614.0,
+   "layer_clear_h_mm": 1020.0,
+   "divider_x_mm": 520,
+   "seam_x_mm": 600.0,
+   "seam_offset_from_divider_center_mm": 70.0,
+   "slide_sku": "B-S30-450",
+   "slide_length_mm": 450
+  },
+  "bom_total": 3472.04,
+  "quote_total": 2237.0,
+  "rules": {
+   "PASS": 27,
+   "UNKNOWN": 33,
+   "NA": 18,
+   "FAIL": 2
+  },
+  "snapshot": "2b277a0cf09c",
+  "slide_fail": {
+   "rule": "C34",
+   "group": "抽屉内抽五金",
+   "object": "导轨侧隙",
+   "status": "FAIL",
+   "measured": 614.0,
+   "limit": 620,
+   "detail": "导轨B-S30-450装不下: 抽盒外宽614.0mm < 最低620mm, 少6.0mm; 所需右格净宽646.0mm",
+   "missing": [],
+   "objects": [
+    "DRAWER-01",
+    "BAY-R"
+   ]
+  }
+ },
+ "diff_A_to_B": [
+  {
+   "field": "dims.board_t_mm",
+   "from": 18,
+   "to": 20
+  },
+  {
+   "field": "dims.cover_mm",
+   "from": 16,
+   "to": 14
+  },
+  {
+   "field": "dims.divider_h_mm",
+   "from": 2064,
+   "to": 2060
+  },
+  {
+   "field": "dims.divider_x_mm",
+   "from": 518,
+   "to": 520
+  },
+  {
+   "field": "dims.door_h_mm",
+   "from": 2096,
+   "to": 2094
+  },
+  {
+   "field": "dims.door_w_mm",
+   "from": 597.0,
+   "to": 596.0
+  },
+  {
+   "field": "dims.drawer_box_w_mm",
+   "from": 621.0,
+   "to": 614.0
+  },
+  {
+   "field": "dims.edge_gap_mm",
+   "from": 2,
+   "to": 3
+  },
+  {
+   "field": "dims.layer_clear_h_mm",
+   "from": 1023.0,
+   "to": 1020.0
+  },
+  {
+   "field": "dims.right_net_mm",
+   "from": 646,
+   "to": 640
+  },
+  {
+   "field": "dims.seam_offset_from_divider_center_mm",
+   "from": 73.0,
+   "to": 70.0
+  },
+  {
+   "field": "dims.slide_length_mm",
+   "from": 500,
+   "to": 450
+  },
+  {
+   "field": "dims.slide_sku",
+   "from": "A-S25-500",
+   "to": "B-S30-450"
+  },
+  {
+   "field": "dims.top_bottom_w_mm",
+   "from": 1164,
+   "to": 1160
+  },
+  {
+   "field": "part.BACK.sizes",
+   "from": [
+    1164,
+    2064
+   ],
+   "to": [
+    1160,
+    2060
+   ],
+   "production_from": [
+    1164,
+    2064
+   ],
+   "production_to": [
+    1160,
+    2060
+   ]
+  },
+  {
+   "field": "part.BOTTOM.sizes",
+   "from": [
+    1164,
+    580
+   ],
+   "to": [
+    1160,
+    580
+   ],
+   "production_from": [
+    1163.0,
+    579.0
+   ],
+   "production_to": [
+    1158.6,
+    578.6
+   ]
+  },
+  {
+   "field": "part.DIVIDER-M.sizes",
+   "from": [
+    560,
+    2064
+   ],
+   "to": [
+    560,
+    2060
+   ],
+   "production_from": [
+    559.0,
+    2063.0
+   ],
+   "production_to": [
+    558.6,
+    2058.6
+   ]
+  },
+  {
+   "field": "part.DOOR-L.sizes",
+   "from": [
+    597.0,
+    2096
+   ],
+   "to": [
+    596.0,
+    2094
+   ],
+   "production_from": [
+    596.0,
+    2095.0
+   ],
+   "production_to": [
+    594.6,
+    2092.6
+   ]
+  },
+  {
+   "field": "part.DOOR-R.sizes",
+   "from": [
+    597.0,
+    2096
+   ],
+   "to": [
+    596.0,
+    2094
+   ],
+   "production_from": [
+    596.0,
+    2095.0
+   ],
+   "production_to": [
+    594.6,
+    2092.6
+   ]
+  },
+  {
+   "field": "part.DRAWER-BOX.sizes",
+   "from": [
+    621.0,
+    180
+   ],
+   "to": [
+    614.0,
+    180
+   ],
+   "production_from": [
+    620.0,
+    179.0
+   ],
+   "production_to": [
+    612.6,
+    178.6
+   ]
+  },
+  {
+   "field": "part.SHELF-L.sizes",
+   "from": [
+    500,
+    540
+   ],
+   "to": [
+    500,
+    540
+   ],
+   "production_from": [
+    499.0,
+    539.0
+   ],
+   "production_to": [
+    498.6,
+    538.6
+   ]
+  },
+  {
+   "field": "part.SHELF-R.sizes",
+   "from": [
+    646,
+    540
+   ],
+   "to": [
+    640,
+    540
+   ],
+   "production_from": [
+    645.0,
+    539.0
+   ],
+   "production_to": [
+    638.6,
+    538.6
+   ]
+  },
+  {
+   "field": "part.SIDE-L.sizes",
+   "from": [
+    580,
+    2100
+   ],
+   "to": [
+    580,
+    2100
+   ],
+   "production_from": [
+    579.0,
+    2099.0
+   ],
+   "production_to": [
+    578.6,
+    2098.6
+   ]
+  },
+  {
+   "field": "part.SIDE-R.sizes",
+   "from": [
+    580,
+    2100
+   ],
+   "to": [
+    580,
+    2100
+   ],
+   "production_from": [
+    579.0,
+    2099.0
+   ],
+   "production_to": [
+    578.6,
+    2098.6
+   ]
+  },
+  {
+   "field": "part.TOP.sizes",
+   "from": [
+    1164,
+    580
+   ],
+   "to": [
+    1160,
+    580
+   ],
+   "production_from": [
+    1163.0,
+    579.0
+   ],
+   "production_to": [
+    1158.6,
+    578.6
+   ]
+  },
+  {
+   "field": "bom.total",
+   "from": 3037.54,
+   "to": 3472.04
+  },
+  {
+   "field": "quote.total",
+   "from": 2096.0,
+   "to": 2237.0
+  }
+ ],
+ "back_to_A_identical": true,
+ "reconcile_A": {
+  "checks": {
+   "bom_ids_unique": true,
+   "production_matches_bom_ids": true,
+   "layer_sum_eq_total": true,
+   "item_sum_eq_total": true,
+   "quote_lines_sum_eq_total": true,
+   "same_policy_ref": true
+  },
+  "ok": true,
+  "bom_total": 3037.54,
+  "quote_total": 2096.0,
+  "note": "BOM为物料成本, 报价为投影合同价, 口径不同不强行相等; 对账验ID守恒/层和/行和/同版"
+ },
+ "reconcile_B": {
+  "checks": {
+   "bom_ids_unique": true,
+   "production_matches_bom_ids": true,
+   "layer_sum_eq_total": true,
+   "item_sum_eq_total": true,
+   "quote_lines_sum_eq_total": true,
+   "same_policy_ref": true
+  },
+  "ok": true,
+  "bom_total": 3472.04,
+  "quote_total": 2237.0,
+  "note": "BOM为物料成本, 报价为投影合同价, 口径不同不强行相等; 对账验ID守恒/层和/行和/同版"
+ },
+ "window": {
+  "unit_id": "WIN-KITCHEN-01",
+  "series": "SYS60",
+  "version": 1,
+  "snapshot": "13355239e41b",
+  "bom_total": 3938.69,
+  "layers": {
+   "型材层": 1661.36,
+   "玻璃层": 958.84,
+   "五金层": 626.0,
+   "纱扇层": 221.26,
+   "密封胶条层": 85.17,
+   "遮板层": 386.06
+  },
+  "rules": {
+   "PASS": 18,
+   "FAIL": 2,
+   "NA": 1,
+   "UNKNOWN": 1
+  },
+  "note": "复用window_custom SYS60分层算料, W07端部加工UNKNOWN不假绿"
+ },
+ "registry": 80
+}

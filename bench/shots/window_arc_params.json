@@ -1,0 +1,72 @@
+{
+ "unit_id": "WIN-ARC-01",
+ "series": "SYS60",
+ "version": 1,
+ "curved": {
+  "radius_mm": 1800,
+  "chord_mm": 2400,
+  "h_mm": 1500,
+  "sill_mm": 900,
+  "cells": [
+   {
+    "id": "ARC-CELL-L",
+    "frac": 0.25,
+    "opening": "casement_in",
+    "sash_id": "ARC-SASH-L",
+    "screen": true
+   },
+   {
+    "id": "ARC-CELL-M",
+    "frac": 0.5,
+    "opening": "fixed",
+    "sash_id": "ARC-SASH-M",
+    "screen": false
+   },
+   {
+    "id": "ARC-CELL-R",
+    "frac": 0.25,
+    "opening": "casement_in",
+    "sash_id": "ARC-SASH-R",
+    "screen": true
+   }
+  ]
+ },
+ "arched": {
+  "w_mm": 2400,
+  "rect_h_mm": 1200,
+  "rise_mm": 400,
+  "sill_mm": 600,
+  "guard_h_mm": 900,
+  "opening": "fixed"
+ },
+ "freeform": {
+  "w_mm": 2400,
+  "sill_mm": 900,
+  "bezier": [
+   [
+    0,
+    1400
+   ],
+   [
+    800,
+    1750
+   ],
+   [
+    1600,
+    1550
+   ],
+   [
+    2400,
+    1400
+   ]
+  ],
+  "cells": 3,
+  "opening": "fixed"
+ },
+ "obstacle": {
+  "x_mm": 300,
+  "y_mm": 300,
+  "r_mm": 20,
+  "z_overlap": true
+ }
+}

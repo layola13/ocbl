@@ -1,0 +1,5 @@
+cube = box(1, 1, 1, z0=0) | mat("plastic", color=(0.8, 0.1, 0.1))
+floor = box(12, 12, 0.1, z0=-0.1) | mat("ceramic", color=(0.7, 0.7, 0.7))
+light("area", at=(2.5, -2.5, 3.5), look=(0, 0, 0.5), size=2.0, power=250)
+camera((2.2, -3.2, 1.8), (0, 0, 0.5), fov=40)
+render(size=(640, 480), spp=32)

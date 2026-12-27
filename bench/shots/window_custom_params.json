@@ -1,0 +1,88 @@
+{
+ "unit_id": "WIN-KITCHEN-01",
+ "kind": "window",
+ "series": "SYS60",
+ "wall": {
+  "id": "WALL-K-S",
+  "length_mm": 4200,
+  "thickness_mm": 200,
+  "height_mm": 2800,
+  "load_bearing": false
+ },
+ "hole": {
+  "w_mm": 2600,
+  "h_mm": 1500,
+  "sill_mm": 900,
+  "offset_mm": 600
+ },
+ "cells": [
+  {
+   "id": "CELL-L",
+   "net_w_mm": 550,
+   "locked": true,
+   "sash": {
+    "id": "SASH-L",
+    "opening": "casement_in",
+    "hand": "L",
+    "handle": "STD",
+    "screen": true,
+    "shutter": false,
+    "overrides": {}
+   }
+  },
+  {
+   "id": "CELL-M",
+   "net_w_mm": null,
+   "locked": false,
+   "sash": {
+    "id": "SASH-M",
+    "opening": "fixed",
+    "hand": null,
+    "handle": null,
+    "screen": false,
+    "shutter": true,
+    "overrides": {}
+   }
+  },
+  {
+   "id": "CELL-R",
+   "net_w_mm": 550,
+   "locked": true,
+   "sash": {
+    "id": "SASH-R",
+    "opening": "sliding",
+    "hand": "R",
+    "handle": "STD",
+    "screen": true,
+    "shutter": false,
+    "overrides": {
+     "handle": "LONG-300"
+    }
+   }
+  }
+ ],
+ "batch": {
+  "handle": "SLIM"
+ },
+ "faucet": {
+  "x_mm": 300,
+  "y_mm": 300,
+  "r_mm": 20,
+  "z_overlap": true
+ },
+ "corner_bay": {
+  "segments": [
+   {
+    "wall": "WALL-K-S",
+    "angle_deg": 0
+   },
+   {
+    "wall": "WALL-K-E",
+    "angle_deg": 90
+   }
+  ],
+  "post_mm": 80,
+  "depth_mm": 600
+ },
+ "version": 4
+}

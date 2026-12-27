@@ -1,0 +1,270 @@
+{
+ "A_resize": {
+  "before": [
+   550,
+   1060.0,
+   550
+  ],
+  "after": [
+   550,
+   1260.0,
+   550
+  ],
+  "outer": [
+   2380,
+   2580
+  ],
+  "mid_area_m2": [
+   1.4416,
+   1.7136
+  ],
+  "perimeter_m": [
+   7.72,
+   8.12
+  ],
+  "reject_1300": "锁宽冲突: 锁定合计 1100mm, 可用净宽 1060mm, 未锁格计算宽 -40mm <= 0, 拒绝生成负宽玻璃/静默解锁"
+ },
+ "B_faucet_hit": {
+  "status": "FAIL",
+  "sash": "SASH-R",
+  "radius_mm": 550,
+  "faucet_dist_mm": 424.3,
+  "conflict_angle_deg": 45.0,
+  "engine_swept_hit": true,
+  "detail": "SASH-R 内开扫掠半径 550mm, 龙头中心距铰轴 424.3mm 在 45.0deg 处进入扫掠 (关闭/全开均无碰, 中途碰)"
+ },
+ "B_faucet_far": {
+  "status": "PASS",
+  "sash": "SASH-R",
+  "radius_mm": 550,
+  "faucet_dist_mm": 636.4,
+  "conflict_angle_deg": null,
+  "engine_swept_hit": false,
+  "detail": "龙头距铰轴 636.4mm - 半径 20 > 扇长 550mm, 全程无碰"
+ },
+ "B_right_opening": {
+  "from": "casement_in",
+  "to": "sliding",
+  "ids_unchanged": true,
+  "faucet_after": {
+   "status": "PASS",
+   "detail": "右扇 sliding 无扇形扫掠, 龙头不干涉",
+   "sash": "SASH-R"
+  }
+ },
+ "batch_handles": {
+  "SASH-L": "SLIM",
+  "SASH-R": "LONG-300"
+ },
+ "C_left_fixed_hw_ids": [
+  "HW-ROLLER-SASH-R",
+  "HW-HANDLE-SASH-R"
+ ],
+ "delivery": {
+  "version": 4,
+  "snapshot": "b590e6aae577",
+  "bom_version": 4,
+  "bom_snapshot": "b590e6aae577",
+  "same_version": true,
+  "mesh_boxes": 7
+ },
+ "constraints": [
+  {
+   "id": "03.01",
+   "sev": "P0",
+   "status": "PASS",
+   "detail": "窗绑定宿主墙稳定引用, 随墙锚点",
+   "missing": []
+  },
+  {
+   "id": "03.02",
+   "sev": "P0",
+   "status": "PASS",
+   "detail": "洞口包含于宿主墙面",
+   "missing": []
+  },
+  {
+   "id": "03.03",
+   "sev": "P0",
+   "status": "PASS",
+   "detail": "单洞口无相交",
+   "missing": []
+  },
+  {
+   "id": "03.04",
+   "sev": "P0",
+   "status": "PASS",
+   "detail": "非承重墙开洞",
+   "missing": []
+  },
+  {
+   "id": "03.08",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "框深<=墙厚",
+   "missing": []
+  },
+  {
+   "id": "03.10",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "洞边距墙角下限(项目值)",
+   "missing": []
+  },
+  {
+   "id": "03.11",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "窗台高900, 台面干涉见04.08",
+   "missing": []
+  },
+  {
+   "id": "03.15",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "活动扇均有执手, 固定扇无",
+   "missing": []
+  },
+  {
+   "id": "04.02",
+   "sev": "P0",
+   "status": "PASS",
+   "detail": "内开扇对固定物(龙头)全程扫掠, 非终点抽样",
+   "missing": []
+  },
+  {
+   "id": "04.08",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "右扇 sliding 无扇形扫掠, 龙头不干涉",
+   "missing": []
+  },
+  {
+   "id": "17.04",
+   "sev": "P0",
+   "status": "PASS",
+   "detail": "窗台900非临空低窗, 防护分支不触发(凸窗分支见引擎17.04)",
+   "missing": []
+  },
+  {
+   "id": "18.12",
+   "sev": "P0",
+   "status": "PASS",
+   "detail": "四边预留计入完成面, 不重复计厚",
+   "missing": []
+  },
+  {
+   "id": "18.13",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "立面/BOM/参数快照同版号同哈希",
+   "missing": []
+  },
+  {
+   "id": "W01",
+   "sev": "P0",
+   "status": "PASS",
+   "detail": "净格+框+梃=外包宽守恒",
+   "missing": []
+  },
+  {
+   "id": "W02",
+   "sev": "P0",
+   "status": "PASS",
+   "detail": "每格恰一主填充, 纱扇为独立附属层",
+   "missing": []
+  },
+  {
+   "id": "W03",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "框/梃/扇/压线同系列",
+   "missing": []
+  },
+  {
+   "id": "W04",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "扇宽在五金许可域(承载表缺失时不判超限扇通过)",
+   "missing": []
+  },
+  {
+   "id": "W05",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "玻璃5+12A+5入槽",
+   "missing": []
+  },
+  {
+   "id": "W06",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "推拉扇绑定轨道, 有效开口按行程计",
+   "missing": []
+  },
+  {
+   "id": "W07",
+   "sev": "P1",
+   "status": "UNKNOWN",
+   "detail": "型材端切角/锯缝/加工规则未核工厂样单, 仅发设计预览",
+   "missing": [
+    "工厂加工规则",
+    "端切方向"
+   ]
+  },
+  {
+   "id": "W08",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "每应计对象按ID恰计一次, 层间不重计",
+   "missing": []
+  },
+  {
+   "id": "W09",
+   "sev": "P1",
+   "status": "PASS",
+   "detail": "立面/模型/BOM同版本同组件ID可追溯",
+   "missing": []
+  }
+ ],
+ "bom_layers": [
+  {
+   "layer": "型材层",
+   "items": 7,
+   "subtotal": 1701.74
+  },
+  {
+   "layer": "玻璃层",
+   "items": 3,
+   "subtotal": 1047.62
+  },
+  {
+   "layer": "五金层",
+   "items": 5,
+   "subtotal": 457.0
+  },
+  {
+   "layer": "纱扇层",
+   "items": 2,
+   "subtotal": 221.26
+  },
+  {
+   "layer": "密封胶条层",
+   "items": 3,
+   "subtotal": 87.9
+  },
+  {
+   "layer": "遮板层",
+   "items": 1,
+   "subtotal": 458.9
+  }
+ ],
+ "bom_total": 3974.42,
+ "files": [
+  "window_custom_elevation.png",
+  "window_custom_types.png",
+  "window_custom_params.json",
+  "window_custom_bom.md",
+  "window_custom_bom.csv"
+ ]
+}

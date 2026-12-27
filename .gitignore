@@ -1,0 +1,14 @@
+/bob
+/server
+*.cmi
+*.cmo
+*.cmx
+*.cmxa
+*.o
+*.a
+__pycache__/
+*.pyc
+*.y4m
+*.mp4
+*.gif
+speed-report/

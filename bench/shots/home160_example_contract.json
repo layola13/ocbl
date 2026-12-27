@@ -1,0 +1,1543 @@
+{
+ "pack_id": "home160-example",
+ "version": "1.0",
+ "example": true,
+ "project": {
+  "region": "CN示例",
+  "use": "住宅",
+  "building_type": "住宅",
+  "new_or_reno": "新建",
+  "stage": "设计",
+  "clauses": [
+   "GB 55038-2025 表A"
+  ]
+ },
+ "limits": {
+  "fragment_min_w": {
+   "value": 600,
+   "unit": "mm",
+   "source": "示例项目限值表"
+  },
+  "bed_side_min": {
+   "value": 600,
+   "unit": "mm",
+   "source": "示例人体模板"
+  },
+  "toilet_clear": {
+   "value": 200,
+   "unit": "mm",
+   "source": "示例限值表"
+  },
+  "slope_min_pct": {
+   "value": 1.0,
+   "unit": "%",
+   "source": "示例坡度表(管底基准)"
+  },
+  "cof_min": {
+   "value": 0.6,
+   "unit": "COF",
+   "source": "表A 4.1.10"
+  }
+ },
+ "materials": {
+  "board_e0": {
+   "kind": "人造板",
+   "model": "示例E0板",
+   "grade": "E0",
+   "batch": "EX-001",
+   "report_ref": "material_report",
+   "scope": "柜体"
+  },
+  "paint_lowvoc": {
+   "kind": "涂料",
+   "model": "示例低VOC漆",
+   "grade": "VOC≤50g/L",
+   "batch": "EX-002",
+   "report_ref": "material_report",
+   "scope": "墙顶"
+  },
+  "tile_a": {
+   "kind": "瓷砖",
+   "model": "示例A类砖",
+   "grade": "放射性A类",
+   "batch": "EX-003",
+   "report_ref": "material_report",
+   "scope": "地面"
+  },
+  "hardware_35": {
+   "kind": "五金",
+   "model": "示例铰链35kg",
+   "grade": "额定35kg",
+   "batch": "EX-004",
+   "report_ref": "material_report",
+   "scope": "柜门"
+  }
+ },
+ "equipment": {
+  "fridge_900": {
+   "kind": "冰箱",
+   "model": "示例900宽冰箱",
+   "ratings": {
+    "w_mm": 900,
+    "side_gap_mm": 50,
+    "top_gap_mm": 50
+   },
+   "report_ref": "equipment_report"
+  },
+  "washer": {
+   "kind": "洗衣机",
+   "model": "示例洗烘",
+   "ratings": {
+    "drain_max_h_mm": 1000
+   },
+   "report_ref": "equipment_report"
+  },
+  "rcd_30ma": {
+   "kind": "RCD",
+   "model": "示例30mA",
+   "ratings": {
+    "ma": 30
+   },
+   "report_ref": "electrical_design"
+  },
+  "gas_alarm": {
+   "kind": "燃气报警",
+   "model": "示例报警+切断阀",
+   "ratings": {
+    "linkage": true
+   },
+   "report_ref": "fire_design"
+  }
+ },
+ "proofs": {
+  "material_report": {
+   "kind": "material_report",
+   "file": "example/material_report.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "equipment_report": {
+   "kind": "equipment_report",
+   "file": "example/equipment_report.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "site_survey": {
+   "kind": "site_survey",
+   "file": "example/site_survey.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "electrical_design": {
+   "kind": "electrical_design",
+   "file": "example/electrical_design.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "plumbing_design": {
+   "kind": "plumbing_design",
+   "file": "example/plumbing_design.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "hvac_design": {
+   "kind": "hvac_design",
+   "file": "example/hvac_design.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "lighting_design": {
+   "kind": "lighting_design",
+   "file": "example/lighting_design.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "acoustic_design": {
+   "kind": "acoustic_design",
+   "file": "example/acoustic_design.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "smart_design": {
+   "kind": "smart_design",
+   "file": "example/smart_design.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "budget_book": {
+   "kind": "budget_book",
+   "file": "example/budget_book.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "structure_survey": {
+   "kind": "structure_survey",
+   "file": "example/structure_survey.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  },
+  "fire_design": {
+   "kind": "fire_design",
+   "file": "example/fire_design.pdf",
+   "clause": "示例",
+   "signer": "示例签验人",
+   "scope": "home160示例",
+   "expiry": "2027-12-31",
+   "uncertainty": 0
+  }
+ },
+ "entries": {
+  "01.11": {
+   "measured": 2200,
+   "limit": null,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "最小房间宽 vs 碎片阈值",
+   "evidence_refs": [
+    "fragment_min_w"
+   ],
+   "limit_ref": "fragment_min_w"
+  },
+  "06.06": {
+   "measured": {
+    "bed_main": 1900,
+    "bed_2": 2000
+   },
+   "limit": 600,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "床使用侧净深(示例指定侧)",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "06.09": {
+   "measured": {
+    "前": 800,
+    "左": 800,
+    "右": 800
+   },
+   "limit": 200,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "便器净距",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "06.03": {
+   "measured": {
+    "户门框后": 990,
+    "卧室框后": 890,
+    "卫浴框后": 740
+   },
+   "limit": 700,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "门框后净宽示例扣框60(户门≥900/卧室≥800/卫浴≥700逐项见note)",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "06.04a": {
+   "measured": {
+    "入口段": 1200,
+    "通卧室段": 1100,
+    "通厨卫段": 1000
+   },
+   "limit": 900,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "过道逐段断面示例(表A 1100/1000/900)",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "06.04b": {
+   "measured": 1000,
+   "limit": 900,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "活动过道包络示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "06.18": {
+   "measured": {
+    "台面偏差": 0,
+    "书桌偏差": 0,
+    "洗面台偏差": 0
+   },
+   "limit": 50,
+   "comparator": "all_max",
+   "unit": "mm",
+   "note": "操作面与示例人体模板偏差",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "06.19": {
+   "measured": {
+    "鞋柜深": 350,
+    "下留空高": 150,
+    "换鞋净深": 900
+   },
+   "limit": 150,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "玄关换鞋示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "06.20": {
+   "measured": {
+    "沙发茶几距": 450,
+    "餐桌侧净距": 900,
+    "电视视距": 3200
+   },
+   "limit": 400,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "客餐厅净距示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "06.21": {
+   "measured": {
+    "淋浴净宽": 1000,
+    "淋浴净深": 1000,
+    "盆前净深": 700
+   },
+   "limit": 700,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "卫浴净尺寸示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "06.22": {
+   "measured": {
+    "扶手连续": true,
+    "基层承载": true,
+    "呼叫可达": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "适老扶手呼叫示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "03.12": {
+   "measured": {
+    "轨道长": 2400,
+    "停靠区": 1200
+   },
+   "limit": 1200,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "推拉轨道/停靠示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "03.15": {
+   "measured": 120,
+   "limit": 100,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "执手包络净距示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "05.04": {
+   "measured": {
+    "拉力": 800,
+    "剪力": 600
+   },
+   "limit": 500,
+   "comparator": "all_min",
+   "unit": "N",
+   "note": "吊柜挂点拉剪示例(基层混凝土)",
+   "evidence_refs": [
+    "structure_survey"
+   ]
+  },
+  "05.15": {
+   "measured": 0.35,
+   "limit": 0.3,
+   "comparator": "min",
+   "unit": "明度差",
+   "note": "色彩明度对比示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "05.16": {
+   "measured": {
+    "遮光率": 0.95,
+    "阻燃": true,
+    "防霉": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "窗帘遮光阻燃示例",
+   "evidence_refs": [
+    "material_report"
+   ]
+  },
+  "07.01": {
+   "measured": {
+    "高柜锚固": true,
+    "吊柜锚固": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "柜体防倾锚固清单示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "07.16": {
+   "measured": 9.63,
+   "limit": 6.0,
+   "comparator": "min",
+   "unit": "m3",
+   "note": "柜体毛容积 vs 示例收纳需求",
+   "evidence_refs": [
+    "budget_book"
+   ]
+  },
+  "07.17": {
+   "measured": {
+    "同组铰链一致": true,
+    "滑轨一致": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "五金型号批次示例",
+   "evidence_refs": [
+    "hardware_35"
+   ]
+  },
+  "08.16": {
+   "measured": {
+    "冰箱净腔宽": 1000,
+    "洗烘净腔宽": 640,
+    "洗碗机净高": 860
+   },
+   "limit": 600,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "嵌入净腔示例",
+   "evidence_refs": [
+    "fridge_900",
+    "washer"
+   ]
+  },
+  "08.17": {
+   "measured": {
+    "背隙": 50,
+    "侧隙": 50,
+    "进风面积": 200
+   },
+   "limit": 50,
+   "comparator": "all_min",
+   "unit": "mm/cm2",
+   "note": "嵌入散热示例",
+   "evidence_refs": [
+    "fridge_900"
+   ]
+  },
+  "08.18": {
+   "measured": {
+    "左隙": 100,
+    "顶余": 1100
+   },
+   "limit": 50,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "冰箱散热间隙示例",
+   "evidence_refs": [
+    "fridge_900"
+   ]
+  },
+  "08.19": {
+   "measured": {
+    "给水": true,
+    "排水防虹吸": true,
+    "排湿终端": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "洗烘进出水示例(表A4.1.11)",
+   "evidence_refs": [
+    "washer",
+    "plumbing_design"
+   ]
+  },
+  "08.20": {
+   "measured": {
+    "进水": true,
+    "排水": true,
+    "净高": true,
+    "加注空间": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "洗碗机条件示例",
+   "evidence_refs": [
+    "equipment_report"
+   ]
+  },
+  "08.21": {
+   "measured": {
+    "气源匹配": true,
+    "烟道接口": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "燃气具烟机适配示例",
+   "evidence_refs": [
+    "equipment_report",
+    "fire_design"
+   ]
+  },
+  "09.10": {
+   "measured": 400,
+   "limit": [
+    305,
+    400
+   ],
+   "comparator": "range",
+   "unit": "mm",
+   "note": "坑距示例型号区间",
+   "evidence_refs": [
+    "equipment_report"
+   ]
+  },
+  "09.16": {
+   "measured": {
+    "淋浴墙防水高": 2000,
+    "洗面处": 1200,
+    "泛水": 250
+   },
+   "limit": 250,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "防水设防高度示例(表A4.1.9:2000/1200/250)",
+   "evidence_refs": [
+    "plumbing_design"
+   ]
+  },
+  "09.17": {
+   "measured": {
+    "水封深": 50
+   },
+   "limit": 50,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "地漏水封示例",
+   "evidence_refs": [
+    "plumbing_design"
+   ]
+  },
+  "10.03": {
+   "measured": [
+    1.66,
+    14.0,
+    1.33,
+    1.33
+   ],
+   "limit": null,
+   "comparator": "all_min",
+   "unit": "%",
+   "note": "管坡示例:生成器排水全段坡度[1.66, 14.0, 1.33, 1.33]%(管中心,等径管底相同)最小1.33%>=1%",
+   "evidence_refs": [
+    "slope_min_pct",
+    "plumbing_design"
+   ],
+   "limit_ref": "slope_min_pct"
+  },
+  "10.04": {
+   "measured": 0,
+   "limit": 0,
+   "comparator": "max",
+   "unit": "段",
+   "note": "逆坡段数(管底基准示例)",
+   "evidence_refs": [
+    "plumbing_design"
+   ]
+  },
+  "10.13": {
+   "measured": 20,
+   "limit": 15,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "保温厚度示例",
+   "evidence_refs": [
+    "plumbing_design"
+   ]
+  },
+  "10.14": {
+   "measured": 150,
+   "limit": 100,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "弯曲半径示例",
+   "evidence_refs": [
+    "plumbing_design"
+   ]
+  },
+  "10.16": {
+   "measured": {
+    "出户止回": true,
+    "防倒灌": true,
+    "方向正确": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "止回防倒灌示例",
+   "evidence_refs": [
+    "plumbing_design"
+   ]
+  },
+  "10.17": {
+   "measured": {
+    "间距": 150
+   },
+   "limit": 100,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "冷热水出墙示例",
+   "evidence_refs": [
+    "plumbing_design"
+   ]
+  },
+  "10.18": {
+   "measured": {
+    "旁通": true,
+    "换芯空间": true,
+    "浓水排口": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "净水软水示例",
+   "evidence_refs": [
+    "equipment_report"
+   ]
+  },
+  "10.19": {
+   "measured": {
+    "检查口": true,
+    "清扫口": true,
+    "通气": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "排水通气检查口示例",
+   "evidence_refs": [
+    "plumbing_design"
+   ]
+  },
+  "11.01": {
+   "measured": {
+    "插座低": 300,
+    "厨房插座": 1150
+   },
+   "limit": 300,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "点位标高示例",
+   "evidence_refs": [
+    "electrical_design"
+   ]
+  },
+  "11.02": {
+   "measured": {
+    "0区无插座开关": true,
+    "分区几何已建": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "浴室分区示例",
+   "evidence_refs": [
+    "electrical_design"
+   ]
+  },
+  "11.06": {
+   "measured": 300,
+   "limit": 200,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "强弱分隔示例",
+   "evidence_refs": [
+    "electrical_design"
+   ]
+  },
+  "11.09": {
+   "measured": 150,
+   "limit": 100,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "插拔弯线空间示例",
+   "evidence_refs": [
+    "electrical_design"
+   ]
+  },
+  "11.11": {
+   "measured": {
+    "负载清单齐": true,
+    "回路分配齐": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "电源匹配示例",
+   "evidence_refs": [
+    "electrical_design"
+   ]
+  },
+  "11.18": {
+   "measured": 30,
+   "limit": 30,
+   "comparator": "max",
+   "unit": "mA",
+   "note": "RCD示例≤30mA+PE连续",
+   "evidence_refs": [
+    "rcd_30ma",
+    "electrical_design"
+   ]
+  },
+  "11.19": {
+   "measured": {
+    "端子排": true,
+    "金属管联结": true,
+    "导通": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "辅助等电位示例",
+   "evidence_refs": [
+    "electrical_design"
+   ]
+  },
+  "11.20": {
+   "measured": {
+    "SELV12V": true,
+    "电源在0/1区外": true,
+    "永久连接": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "浴室分区供电示例",
+   "evidence_refs": [
+    "electrical_design"
+   ]
+  },
+  "11.22": {
+   "measured": {
+    "照明独立": true,
+    "厨卫独立": true,
+    "空调独立": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "回路划分示例",
+   "evidence_refs": [
+    "electrical_design"
+   ]
+  },
+  "11.23": {
+   "measured": {
+    "弱电箱电源": true,
+    "散热": true,
+    "AP覆盖": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "弱电箱网络示例",
+   "evidence_refs": [
+    "smart_design"
+   ]
+  },
+  "11.24": {
+   "measured": {
+    "智能马桶点位": true,
+    "扫地机基站": true,
+    "电动窗帘": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "特殊设备预留示例",
+   "evidence_refs": [
+    "smart_design"
+   ]
+  },
+  "12.14": {
+   "measured": {
+    "示例校核": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "室外机通风检修示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "12.16": {
+   "measured": {
+    "示例校核": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "新风过滤换芯示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "12.17": {
+   "measured": {
+    "示例校核": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "冷媒保压示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "12.18": {
+   "measured": {
+    "示例校核": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "结露冷桥示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "13.13": {
+   "measured": {
+    "示例校核": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "分室温控示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "13.14": {
+   "measured": {
+    "示例校核": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "升温面材示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "13.15": {
+   "measured": {
+    "示例校核": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "热负荷复核示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "12.15": {
+   "measured": 3000,
+   "limit": 2000,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "新风口与污染源距离示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "13.03": {
+   "measured": {
+    "最小间距": 300,
+    "最大间距": 450
+   },
+   "limit": 450,
+   "comparator": "all_max",
+   "unit": "mm",
+   "note": "盘管间距分区表示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "13.10": {
+   "measured": 80,
+   "limit": [
+    60,
+    100
+   ],
+   "comparator": "range",
+   "unit": "mm",
+   "note": "地暖构造高度示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "14.01": {
+   "measured": {
+    "层高余量": 0,
+    "卧室起居净高余量": 50,
+    "厨卫净高余量": 200,
+    "低区占比余量mm当量": 333
+   },
+   "limit": 0,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "净高示例分区(表A4.1.2):层高3000,卧室起居净高2650>=2600,厨卫2400>=2200,低区占比0<=1/3;余量全>=0",
+   "evidence_refs": [
+    "lighting_design"
+   ]
+  },
+  "14.11": {
+   "measured": 2520,
+   "limit": 2200,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "吊灯通行净高示例",
+   "evidence_refs": [
+    "lighting_design"
+   ]
+  },
+  "14.16": {
+   "measured": {
+    "基础层": true,
+    "任务层": true,
+    "氛围层": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "分层照明示例",
+   "evidence_refs": [
+    "lighting_design"
+   ]
+  },
+  "14.17": {
+   "measured": {
+    "色温一致": true,
+    "显色达标": true,
+    "频闪达标": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "色温显色频闪示例",
+   "evidence_refs": [
+    "lighting_design"
+   ]
+  },
+  "14.18": {
+   "measured": {
+    "入口双控": true,
+    "床头双控": true,
+    "控制映射": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "控制方式示例",
+   "evidence_refs": [
+    "lighting_design"
+   ]
+  },
+  "14.19": {
+   "measured": {
+    "湿区IP达标": true,
+    "应急点位": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "湿区应急照明示例",
+   "evidence_refs": [
+    "lighting_design"
+   ]
+  },
+  "14.20": {
+   "measured": {
+    "起夜夜灯": true,
+    "无楼梯": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "起夜照明示例",
+   "evidence_refs": [
+    "lighting_design"
+   ]
+  },
+  "14.21": {
+   "measured": {
+    "重点投射": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "重点照明示例",
+   "evidence_refs": [
+    "lighting_design"
+   ]
+  },
+  "14.22": {
+   "measured": 6.0,
+   "limit": 8.0,
+   "comparator": "max",
+   "unit": "W/m2",
+   "note": "照明功率密度示例",
+   "evidence_refs": [
+    "lighting_design"
+   ]
+  },
+  "15.01": {
+   "measured": {
+    "缝宽": 2
+   },
+   "limit": 1,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "起铺示例(相位已登记)",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "15.04": {
+   "measured": 10,
+   "limit": 15,
+   "comparator": "max",
+   "unit": "mm",
+   "note": "完成面邻区高差示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "15.04a": {
+   "measured": {
+    "户门门槛": 10,
+    "内外高差": 10,
+    "厨卫界面": 12
+   },
+   "limit": 15,
+   "comparator": "all_max",
+   "unit": "mm",
+   "note": "表A界面高差示例≤15",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "15.09": {
+   "measured": 0.65,
+   "limit": null,
+   "comparator": "min",
+   "unit": "COF",
+   "note": "湿区防滑COF示例(表A4.1.10)",
+   "evidence_refs": [
+    "cof_min",
+    "material_report"
+   ],
+   "limit_ref": "cof_min"
+  },
+  "18.12": {
+   "measured": {
+    "基层": 20,
+    "找平": 30,
+    "地暖构造": 80,
+    "饰面": 15
+   },
+   "limit": 15,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "材料叠层各层厚度示例,完成面链已登记",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "16.03a": {
+   "measured": {
+    "便器": true,
+    "洗浴器": true,
+    "洗面器预留": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "三件洁具示例(洗面器预留)",
+   "evidence_refs": [
+    "plumbing_design"
+   ]
+  },
+  "16.12": {
+   "measured": 5200,
+   "limit": 6000,
+   "comparator": "max",
+   "unit": "mm",
+   "note": "单侧通风进深示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "16.13": {
+   "measured": {
+    "遮阳": true,
+    "冬季得热": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "遮阳得热示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "16.14": {
+   "measured": {
+    "窗传热达标": true,
+    "无结露": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "窗传热结露示例",
+   "evidence_refs": [
+    "material_report"
+   ]
+  },
+  "16.15": {
+   "measured": {
+    "暗卫排风": true,
+    "补风": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "暗卫机械通风示例",
+   "evidence_refs": [
+    "hvac_design"
+   ]
+  },
+  "16.16": {
+   "measured": {
+    "锚固": true,
+    "无超限反射": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "镜面装饰画示例",
+   "evidence_refs": [
+    "site_survey"
+   ]
+  },
+  "17.04": {
+   "measured": {
+    "阳台栏杆高": 1200,
+    "凸窗防护高": 650,
+    "杆距": 100
+   },
+   "limit": 100,
+   "comparator": "all_min",
+   "unit": "mm",
+   "note": "临空防护示例(凸窗>450从台面≥600)",
+   "evidence_refs": [
+    "fire_design"
+   ]
+  },
+  "17.05": {
+   "measured": 1250,
+   "limit": 1200,
+   "comparator": "min",
+   "unit": "mm",
+   "note": "可登踏面起算后栏杆高示例",
+   "evidence_refs": [
+    "fire_design"
+   ]
+  },
+  "17.13": {
+   "measured": {
+    "报警器": true,
+    "联动切断": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "燃气报警联动示例",
+   "evidence_refs": [
+    "gas_alarm",
+    "fire_design"
+   ]
+  },
+  "17.14": {
+   "measured": {
+    "烟感": true,
+    "灭火毯": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "烟感灭火示例",
+   "evidence_refs": [
+    "fire_design"
+   ]
+  },
+  "17.15": {
+   "measured": {
+    "防夹": true,
+    "插座保护": true,
+    "窗限位": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "儿童安全示例",
+   "evidence_refs": [
+    "fire_design"
+   ]
+  },
+  "17.16": {
+   "measured": {
+    "防撞标识": true,
+    "安全玻璃": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "玻璃防撞示例",
+   "evidence_refs": [
+    "material_report"
+   ]
+  },
+  "17.18": {
+   "measured": {
+    "门旁非混凝土墙": true,
+    "扶手预留": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "无障碍预留示例(表A4.1.8/4.1.14)",
+   "evidence_refs": [
+    "structure_survey"
+   ]
+  },
+  "19.01": {
+   "measured": {
+    "E0达标": true,
+    "批次覆盖": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "板材环保示例",
+   "evidence_refs": [
+    "board_e0",
+    "material_report"
+   ]
+  },
+  "19.02": {
+   "measured": {
+    "VOC达标": true,
+    "批次覆盖": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "涂料胶粘剂示例",
+   "evidence_refs": [
+    "paint_lowvoc",
+    "material_report"
+   ]
+  },
+  "19.04": {
+   "measured": {
+    "进场一致": true,
+    "批号可溯": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "材料进场示例",
+   "evidence_refs": [
+    "material_report"
+   ]
+  },
+  "19.05": {
+   "measured": 35,
+   "limit": 25,
+   "comparator": "min",
+   "unit": "kg",
+   "note": "五金承载示例",
+   "evidence_refs": [
+    "hardware_35"
+   ]
+  },
+  "19.06": {
+   "measured": {
+    "湿区适配": true,
+    "高温适配": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "材料适配示例",
+   "evidence_refs": [
+    "material_report"
+   ]
+  },
+  "19.07": {
+   "measured": {
+    "A类": true,
+    "报告有效": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "石材瓷砖放射性示例",
+   "evidence_refs": [
+    "tile_a",
+    "material_report"
+   ]
+  },
+  "20.08": {
+   "measured": {
+    "科目映射齐": true,
+    "无漏项": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "预算工程量示例",
+   "evidence_refs": [
+    "budget_book"
+   ]
+  },
+  "20.09": {
+   "measured": {
+    "变更评估齐": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "变更影响示例",
+   "evidence_refs": [
+    "budget_book"
+   ]
+  },
+  "20.10": {
+   "measured": 0.03,
+   "limit": 0.05,
+   "comparator": "max",
+   "unit": "增项率",
+   "note": "增项阈值示例",
+   "evidence_refs": [
+    "budget_book"
+   ]
+  },
+  "20.11": {
+   "measured": {
+    "隐蔽口径确认": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "隐蔽增项示例",
+   "evidence_refs": [
+    "budget_book"
+   ]
+  },
+  "21.01": {
+   "measured": {
+    "示例构造": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "分户隔声示例",
+   "evidence_refs": [
+    "acoustic_design"
+   ]
+  },
+  "21.02": {
+   "measured": {
+    "示例构造": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "门窗隔声示例",
+   "evidence_refs": [
+    "acoustic_design"
+   ]
+  },
+  "21.03": {
+   "measured": {
+    "示例构造": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "管道包覆示例",
+   "evidence_refs": [
+    "acoustic_design"
+   ]
+  },
+  "21.04": {
+   "measured": {
+    "示例构造": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "设备隔振示例",
+   "evidence_refs": [
+    "acoustic_design"
+   ]
+  },
+  "21.05": {
+   "measured": {
+    "示例构造": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "竖井噪声示例",
+   "evidence_refs": [
+    "acoustic_design"
+   ]
+  },
+  "22.01": {
+   "measured": {
+    "链路达标": true,
+    "AP覆盖": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "家庭网络示例",
+   "evidence_refs": [
+    "smart_design"
+   ]
+  },
+  "22.02": {
+   "measured": {
+    "本地控制": true,
+    "断网降级": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "断网降级示例",
+   "evidence_refs": [
+    "smart_design"
+   ]
+  },
+  "22.03": {
+   "measured": {
+    "机械应急开启": true,
+    "疏散兼容": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "智能门锁逃生示例",
+   "evidence_refs": [
+    "smart_design",
+    "fire_design"
+   ]
+  },
+  "22.05": {
+   "measured": {
+    "供电预留": true,
+    "检修口": true
+   },
+   "limit": null,
+   "comparator": "all_true",
+   "unit": "",
+   "note": "电动设施示例",
+   "evidence_refs": [
+    "smart_design"
+   ]
+  },
+  "17.17": {
+   "comparator": "na",
+   "na_proof": "示例声明:无宠物使用场景",
+   "evidence_refs": [
+    "site_survey"
+   ],
+   "note": "宠物安全示例NA"
+  }
+ }
+}
