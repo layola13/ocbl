@@ -13243,7 +13243,24 @@ let export_glb_anim path script =
     | Some (_,p,_) -> group_index_of p
     | None -> None in
   (* upstream export.rt glb() material JSON for one part *)
-  let material_json p =
+  (* Keep bob-compatible path extras by default. For a portable UV
+     skin asset, embed PNG bytes in GLB views, shared across parts. *)
+  let portable = Sys.getenv_opt "BOB_GLB_EMBED" = Some "1" in
+  let picture_views = ref [] and picture_ids = Hashtbl.create 8 in
+  let picture path =
+    match Hashtbl.find_opt picture_ids path with
+    | Some i -> i
+    | None ->
+        let ic = open_in_bin path in
+        let bytes = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+          (fun () -> Bytes.of_string (really_input_string ic (in_channel_length ic))) in
+        if Bytes.length bytes < 8 || Bytes.sub_string bytes 0 8 <> "\x89PNG\r\n\x1a\n"
+        then failwith ("BOB_GLB_EMBED: expected PNG: " ^ path);
+        let i = Hashtbl.length picture_ids in
+        Hashtbl.add picture_ids path i;
+        picture_views := add_view bytes :: !picture_views;
+        i in
+  let material_json has_uv p =
     let (r,g,b) = if p.shader = "" then p.color
       else let (r,g,b) = p.color and (r2,g2,b2) = p.color2 in
         ((r+.r2)/.2., (g+.g2)/.2., (b+.b2)/.2.) in
@@ -13286,7 +13303,23 @@ let export_glb_anim path script =
       | Some (Some path) -> path | _ -> "" in
     let tp0 = match p.tex with Some path -> path | None -> tex_path 0 in
     let tp1 = tex_path 1 and tp2 = tex_path 2 in
+    let embed = portable && has_uv && p.use_uv && p.mat_name = "skin" in
+    let slot name path =
+      if embed && path <> "" then
+        Printf.sprintf ",\"%s\":{\"index\":%d}" name (picture path)
+      else "" in
+    let base_tex = slot "baseColorTexture" tp0 in
+    let rough_tex = slot "metallicRoughnessTexture" tp1 in
+    let normal_tex = if embed && tex_path 4 <> "" then
+        Printf.sprintf ",\"normalTexture\":{\"index\":%d,\"scale\":%s}"
+          (picture (tex_path 4)) (jf (if p.bump > 0. then p.bump else 1.))
+      else "" in
     let extras =
+      if embed then begin
+        (* No core glTF SSS slot. Keep the weight image as metadata. *)
+        if tex_path 5 = "" then "" else
+          Printf.sprintf ",\"extras\":{\"bob_sss_texture\":%d}" (picture (tex_path 5))
+      end else
       if p.shader = "" && tp0 = "" && tp1 = "" && tp2 = "" then ""
       else begin
         let fields = ref [] in
@@ -13312,11 +13345,11 @@ let export_glb_anim path script =
         ",\"extras\":{" ^ String.concat "," !fields ^ "}"
       end in
     Printf.sprintf
-      "{\"name\":\"%s\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[%s,%s,%s,%s],\"metallicFactor\":%s,\"roughnessFactor\":%s},\"emissiveFactor\":[%s,%s,%s]%s%s%s}"
+      "{\"name\":\"%s\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[%s,%s,%s,%s],\"metallicFactor\":%s,\"roughnessFactor\":%s%s%s},\"emissiveFactor\":[%s,%s,%s]%s%s%s}"
       p.mat_name (jf (nf r)) (jf (nf g)) (jf (nf b)) (jf (nf p.alpha)) (jf (nf p.metal))
-      (jf (nf p.rough)) (jf (clamp er 0. 1.)) (jf (clamp eg 0. 1.)) (jf (clamp eb 0. 1.))
+      (jf (if rough_tex="" then nf p.rough else 1.)) base_tex rough_tex (jf (clamp er 0. 1.)) (jf (clamp eg 0. 1.)) (jf (clamp eb 0. 1.))
       (if nf p.alpha < 1. then ",\"alphaMode\":\"BLEND\"" else "")
-      extensions extras in
+      (extensions ^ normal_tex) extras in
   (* upstream export.rt glb() part loop: one mesh per inst()
      group (later copies are matrix nodes on the first mesh),
      equal material JSON shares one glTF material, and a still
@@ -13562,7 +13595,7 @@ let export_glb_anim path script =
       (nrm_acc, idx_acc, uv_attr, skin_attrs) in
       (* upstream: parts share one glTF material when its name
          and all its values (the whole JSON) are equal *)
-      let mat = material_json sp in
+      let mat = material_json (uv_attr <> "") sp in
       let mat_i = match List.assoc_opt mat !mat_keys with
         | Some i -> i
         | None ->
@@ -13955,6 +13988,13 @@ let export_glb_anim path script =
                  | None -> ""))
           views))
        (Bytes.length bin));
+    (if !picture_views = [] then "" else
+       let views = List.rev !picture_views in
+       Printf.sprintf ",\"images\":[%s],\"textures\":[%s]"
+         (String.concat "," (List.map (fun i ->
+             Printf.sprintf "{\"bufferView\":%d,\"mimeType\":\"image/png\"}" i) views))
+         (String.concat "," (List.mapi (fun i _ ->
+             Printf.sprintf "{\"source\":%d}" i) views)));
     (if skins_json = "[]" then ""
      else ",\"skins\":" ^ skins_json);
     (if animations = [] then ""
