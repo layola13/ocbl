@@ -1,0 +1,52 @@
+# Clay-sculpted human head (bust), mirror method: sculpt ONE
+# side only, every side tool carries mirror=x so the same
+# stroke lands reflected on the other side (clone).  Centre
+# features (forehead, nose bridge/tip, lips, mouth, chin,
+# throat) are unmirrored.  Face looks toward -y, z is up.
+# Order matters: big shaping first, fine features last --
+# each step re-voxelises and erodes earlier thin relief.
+c = 0.035
+head = clay("ellipsoid", size=(1.00, 1.02, 1.40), cell=c)
+  | move(0, 0, -0.10)
+  # ---- big shaping ----
+  | sculpt("subtract", at=(0.40, 0, -0.80), r=0.38, strength=1.0, blend=0.12, mirror=x, cell=c)
+  | sculpt("subtract", at=(0, -0.40, -0.74), r=0.30, strength=1.0, blend=0.10, cell=c)
+  | sculpt("subtract", at=(0, 0.44, -0.80), r=0.30, strength=1.0, blend=0.10, cell=c)
+  | sculpt("subtract", at=(0.49, -0.02, -0.40), r=0.34, strength=1.0, blend=0.10, mirror=x, cell=c)
+  | sculpt("subtract", at=(0.48, -0.06, 0.20), r=0.30, strength=0.7, blend=0.12, mirror=x, cell=c)
+  | carve("facet", at=(0.46, 0.02, 0.16), normal=(1, 0, 0), r=0.34, mirror=x, cell=c)
+  | sculpt("add", at=(0, -0.42, 0.30), r=0.30, strength=0.6, blend=0.10, cell=c)
+  | sculpt("smooth", at=(-0.28, -0.42, 0.24), to=(0.28, -0.42, 0.24), r=0.28, strength=0.3, cell=c)
+  | sculpt("add", at=(0.31, -0.36, -0.10), r=0.17, strength=0.95, blend=0.08, mirror=x, cell=c)
+  | sculpt("subtract", at=(0.29, -0.40, -0.31), r=0.15, strength=0.35, blend=0.07, mirror=x, cell=c)
+  | sculpt("pinch", at=(0.34, -0.18, -0.34), to=(0.16, -0.38, -0.58), r=0.15, strength=0.5, mirror=x, cell=c)
+  | sculpt("subtract", at=(0.36, -0.12, -0.62), r=0.26, strength=1.0, blend=0.07, mirror=x, cell=c)
+  | sculpt("add", at=(0.30, -0.30, -0.45), to=(0.12, -0.42, -0.64), r=0.13, strength=0.9, blend=0.07, mirror=x, cell=c)
+  | sculpt("add", at=(0, 0.02, -0.55), to=(0, 0.02, -0.98), r=0.30, strength=1.0, blend=0.10, cell=c)
+  | carve("facet", at=(0, 0, -1.02), normal=(0, 0, -1), cell=c)
+  | sculpt("add", at=(0.32, -0.16, -0.48), r=0.14, strength=0.9, blend=0.07, mirror=x, cell=c)
+  # ---- fine features last: carved eyes, wider nose/mouth, ears ----
+  | sculpt("add", at=(0, -0.49, 0.04), to=(0, -0.53, -0.10), r=0.075, strength=1.0, blend=0.05, cell=c)
+  | sculpt("add", at=(0, -0.58, -0.17), r=0.13, strength=1.0, blend=0.05, cell=c)
+  | sculpt("subtract", at=(0.20, -0.48, -0.16), r=0.11, strength=0.55, blend=0.05, mirror=x, cell=c)
+  | sculpt("add", at=(0.13, -0.54, -0.24), r=0.10, strength=1.0, blend=0.04, mirror=x, cell=c)
+  | sculpt("subtract", at=(0.06, -0.58, -0.26), r=0.03, strength=0.9, blend=0.01, mirror=x, cell=c)
+  | sculpt("add", at=(0.20, -0.42, -0.38), to=(0.10, -0.46, -0.58), r=0.12, strength=0.9, blend=0.07, mirror=x, cell=c)
+  | sculpt("add", at=(-0.17, -0.50, -0.38), to=(0.17, -0.49, -0.38), r=0.08, strength=1.0, blend=0.04, cell=c)
+  | sculpt("add", at=(-0.15, -0.50, -0.47), to=(0.15, -0.49, -0.47), r=0.085, strength=1.0, blend=0.04, cell=c)
+  | sculpt("add", at=(0, -0.47, -0.60), r=0.13, strength=1.0, blend=0.07, cell=c)
+  | sculpt("add", at=(0.42, 0.03, -0.03), r=0.15, strength=1.0, blend=0.05, mirror=x, cell=c)
+  | carve("facet", at=(0.53, 0.03, -0.03), normal=(1, 0, 0), r=0.17, mirror=x, cell=c)
+  | sculpt("subtract", at=(0.51, 0.01, -0.03), r=0.07, strength=1.0, blend=0.03, mirror=x, cell=c)
+  | carve("crease", a=(0.53, -0.03, 0.05), b=(0.53, 0.05, -0.10), width=0.04, strength=0.8, mirror=x, cell=c)
+  | sculpt("add", at=(0, 0.02, -0.62), to=(0, 0.02, -1.00), r=0.30, strength=1.0, blend=0.08, cell=c)
+  | carve("facet", at=(0, 0, -1.02), normal=(0, 0, -1), cell=c)
+  | sculpt("subtract", at=(0.175, -0.48, -0.01), r=0.13, strength=0.9, blend=0.03, mirror=x, cell=c)
+  | sculpt("add", at=(0.10, -0.52, -0.01), to=(0.25, -0.53, -0.01), r=0.07, strength=1.0, blend=0.02, mirror=x, cell=c)
+  | carve("knife", a=(0.07, -0.56, 0.06), b=(0.28, -0.53, 0.05), normal=(0, -1, 0), width=0.02, depth=0.025, mirror=x, cell=c)
+  | carve("knife", a=(0.08, -0.55, -0.08), b=(0.27, -0.52, -0.07), normal=(0, -1, 0), width=0.018, depth=0.02, mirror=x, cell=c)
+  | mat("clay", color=(0.60, 0.40, 0.32), roughness=0.85)
+light("area", at=(-2.2, -3.0, 2.6), look=(0, 0, -0.2), power=260, size=1.2)
+light("area", at=(2.6, -1.5, 0.8), look=(0, 0, -0.2), power=80, size=1.0)
+camera((0.35, -2.75, 0.05), (0, 0, -0.15), fov=38)
+render(size=(720, 720), spp=24)

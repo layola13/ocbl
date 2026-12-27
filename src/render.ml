@@ -853,6 +853,7 @@ type material = {
   ior : float; clearcoat : float; sheen : float; emit : v3;
   alpha : float; depth : float; (* absorption depth, 0 = none *)
   cc_a : float; (* clearcoat GGX alpha, upstream Mat.cc_a *)
+  sss_w : float; (* per-pixel SSS weight map value, 1 = full *)
 }
 
 
@@ -881,7 +882,7 @@ let occluded bvh o d tmax =
 let default_material = {
   base = splat 0.8; metallic = 0.; rough = 0.5; transmission = 0.;
   ior = 1.45; clearcoat = 0.; sheen = 0.; emit = zero; alpha = 1.; depth = 0.;
-  cc_a = 0.0025;
+  cc_a = 0.0025; sss_w = 1.;
 }
 
 (* upstream head_on: reflectance of a non-metal head on, by ior *)
@@ -1481,7 +1482,7 @@ let default_extra = {
   round_fx = 0.;
   grain_x = v3 1. 0. 0.; grain_up = v3 0. 0. 1.;
   emissive = zero; emission_strength = 1.;
-  ti = [|0;0;0;0;0|]; tscale = 1.; uv = [|zero; zero; zero|];
+  ti = [|0;0;0;0;0;0|]; tscale = 1.; uv = [|zero; zero; zero|];
   fur = None; edge = zero; aniso = 0.; brush = 0;
 }
 
@@ -1745,7 +1746,8 @@ let tri_photo im p off n s uv =
     done;
     mul !c (1. /. (a.x +. a.y +. a.z))
 
-(* upstream photo(): returns base, rough, normal, clearcoat, emit *)
+(* upstream photo(): returns base, rough, normal, clearcoat, emit;
+   slot 5 (SSS weight map) additionally returns sss_w *)
 let photo m ex pw n base rough emit =
   let get k off =
     let i = ex.ti.(k) in
@@ -1759,6 +1761,8 @@ let photo m ex pw n base rough emit =
    | Some c -> base := had c m.base; emit := had !emit c | None -> ());
   (match get 1 zero with Some c -> rough := lum c | None -> ());
   (match get 3 zero with Some c -> coat := lum c | None -> ());
+  let sss_w = match get 5 zero with
+    | Some c -> lum c | None -> 1. in
   let k = if ex.ti.(4) > 0 then 4 else 2 in
   (match get k zero with
    | Some c ->
@@ -1775,7 +1779,7 @@ let photo m ex pw n base rough emit =
          v3 (lum_at t1 -. lum c) (lum_at t2 -. lum c) ex.bump in
      nn := norm (sub n (mul (add (mul t1 g.x) (mul t2 g.y)) g.z))
    | None -> ());
-  (!base, !rough, !nn, !coat, !emit)
+  (!base, !rough, !nn, !coat, !emit, sss_w)
 
 (* upstream finish(): solid lumps / cloth threads *)
 let finish ex p fp base rough n =
@@ -1865,7 +1869,7 @@ let eval_pattern_fp m ex pw n d fp =
   let metallic = ref m.metallic in
   let emit = ref (mul ex.emissive (eff_emission_strength ex)) in
   if max_comp ex.emissive <= 0. then emit := m.emit;
-  let nn = ref n and coat = ref m.clearcoat in
+  let nn = ref n and coat = ref m.clearcoat and sss_w = ref m.sss_w in
   if ex.shader <> 0 then begin
     let k = ex.shader in
     let far = ref 0. and lean = ref zero in
@@ -1982,8 +1986,9 @@ let eval_pattern_fp m ex pw n d fp =
              *. smooth_step 0.3 0.85
                   (fbm (mul (turn_q (sub pw ex.center)) 30.) 5);
   if Array.exists (fun i -> i <> 0) ex.ti then begin
-    let (b, r, nn', c, e) = photo m ex pw !nn !base !rough !emit in
-    base := b; rough := r; nn := nn'; coat := c; emit := e
+    let (b, r, nn', c, e, sw) = photo m ex pw !nn !base !rough !emit in
+    base := b; rough := r; nn := nn'; coat := c; emit := e;
+    sss_w := sw
   end;
   let (asp, bt) = asp_bt_of ex pw in
   ({ m with base = !base; rough = clamp !rough 0.02 1.;
@@ -1991,7 +1996,7 @@ let eval_pattern_fp m ex pw n d fp =
             transmission = clamp m.transmission 0. 1.;
             sheen = clamp m.sheen 0. 1.;
             ior = max m.ior 1.0001;
-            clearcoat = clamp !coat 0. 1. }, !nn, asp, bt)
+            clearcoat = clamp !coat 0. 1.; sss_w = clamp !sss_w 0. 1. }, !nn, asp, bt)
 
 let eval_pattern m ex pw n d = eval_pattern_fp m ex pw n d 0.
 
@@ -4802,7 +4807,8 @@ let trace_ocaml sc o0 d0 rng =
               if ex.sss > 0. && front
                  && max_comp ex.sss_radius
                     > !travel *. !pix_angle *. 4. then begin
-                let sw = clamp ex.sss 0. 1. *. (1. -. !m.metallic) in
+                let sw = clamp ex.sss 0. 1. *. clamp !m.sss_w 0. 1.
+                       *. (1. -. !m.metallic) in
                 if rng_f rng < 0.5 *. sw then begin
                   sss_done := true;
                   let alb = if max_comp ex.sss_color > 0.

@@ -958,7 +958,7 @@ let explain_suffix () =
    pair counting as one edit. *)
 let spec_names = lazy (
   String.split_on_char ' '
-    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear")
+    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve")
 let known_names = lazy (
   Lazy.force spec_names @ String.split_on_char ' '
     "abs acos asin atan atan2 bbox chamfer2d check connected ease ellipse2d exp flick float floor keys len light linspace log max min noise offset2d photo pivot pow range rect2d regpoly2d round scale scatter section section_area section_loops size_x size_y size_z slot2d sqrt str subdivide sum tan union2d volume zip")
@@ -1164,6 +1164,12 @@ let bind_templates :
    fresh mesh identity also defeated the bind template
    above.  Bounded like bind_templates. *)
 let mirror_cache : (Mesh.mesh * string * Mesh.mesh) list ref =
+  ref []
+(* clay field memo by mesh identity: a sculpt chain reuses
+   the SDF field instead of re-voxelising the mesh every
+   step (that round trip was seconds per step and eroded
+   thin relief a fraction of a cell each time) *)
+let clay_field_cache : (Mesh.mesh * Sculpt.field) list ref =
   ref []
 (* sheet() mesh memo by rows identity + thickness + wrap:
    sheet(rows=_leaf) likewise rebuilds the same mesh per
@@ -1824,6 +1830,20 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("fur", [], ["length"; "density"; "thick"; "thickness"; "lift";
       "clump"; "curl"; "jitter"; "lie"; "color"; "tip"]);
     ("remesh", [n "size"], ["size"; "voxel_size"]);
+    ("clay", [s "shape"], shape_kw @ ["shape"; "size"; "r"; "cell"; "at"]);
+    ("sculpt", [s "brush"],
+     ["brush"; "at"; "to"; "r"; "radius"; "strength"; "blend"; "cell";
+      "mirror"]);
+    ("carve", [s "tool"],
+     ["tool"; "at"; "a"; "b"; "normal"; "dir"; "width"; "length";
+      "depth"; "r"; "radius"; "soft"; "cell"; "strength"; "mirror"]);
+    ("heightmap", [s "path"],
+     ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
+      "scale"]);
+    ("texture", [s "path"],
+     ["path"; "normal"; "rough"; "bump"; "projection"; "center";
+      "scale"; "roughness"; "subsurface"; "clearcoat"; "sss_radius";
+      "sss_color"; "color"; "bump_strength"; "sss_map"]);
     ("group", [s "name"; a "parts"], ["name"; "pivot"; "tag"]);
     ("inst", [p "part"], ["part"; "at"; "rot"; "scale"; "name"; "_n"; "color";
       "roughness"; "metallic"; "vary"; "seed"]);
@@ -2066,7 +2086,9 @@ let validate_args ~pipe name (args, kwargs) =
         failwith (Printf.sprintf "%s: %s" (pos_str !call_at) m)) fmt in
       let (eff_args, part_first) =
         if not pipe
-           && List.mem name ["bevel"; "fillet"; "smooth"; "flat"]
+           && List.mem name ["bevel"; "fillet"; "smooth"; "flat";
+                             "sculpt"; "carve"; "clay";
+                             "heightmap"; "texture"]
         then match args with
           | (VPart _ | VItems _ | VList []) :: rest -> (rest, true)
           | _ -> (args, false)
@@ -2881,6 +2903,410 @@ and mk_part sdf = VPart { sdf; color=(0.8,0.8,0.8); mat_name="default";
 and mk_mesh_part sdf mesh =
   match mk_part sdf with
   | VPart p -> VPart { p with mesh = Some mesh }
+  | v -> v
+(* ---- clay sculpting + knife carving (src/sculpt.ml) ----
+   Any part enters clay mode by voxelising its mesh into an
+   SDF field; brushes (add/subtract/smooth/pinch, dab or
+   stroke) and subtractive tools (knife V-groove, gouge
+   U-channel, chisel flat-bottom cut, facet plane, sharp
+   crease) edit the field; the isosurface comes back as a
+   welded mesh and the part SDF becomes the field sample,
+   so render/export/booleans keep working unchanged.
+   Coordinates are part-local (the mesh as stored, before
+   move/rot/scale pipes), like bisect. *)
+and clay_tris_of_mesh (m : Mesh.mesh) =
+  let tris = ref [] in
+  List.iter (fun f ->
+    match f with
+    | a :: b :: rest ->
+        let rec fan prev = function
+          | [] -> ()
+          | c :: tl ->
+              tris := (a, prev, c) :: !tris; fan c tl in
+        fan b rest
+    | _ -> ()) m.Mesh.faces;
+  let flat = Array.make (List.length !tris * 9) 0. in
+  List.iteri (fun i (a, b, c) ->
+    List.iteri (fun j idx ->
+      let q = m.Mesh.verts.(idx) in
+      flat.(i * 9 + j * 3) <- q.Math.x;
+      flat.(i * 9 + j * 3 + 1) <- q.Math.y;
+      flat.(i * 9 + j * 3 + 2) <- q.Math.z) [a; b; c])
+    (List.rev !tris);
+  flat
+and clay_mesh_of_field f =
+  let tris = Sculpt.extract_mesh f in
+  let n = Array.length tris / 9 in
+  let verts = Array.init (n * 3) (fun i ->
+    Math.v3 tris.(i * 3) tris.(i * 3 + 1) tris.(i * 3 + 2)) in
+  let faces = List.init n (fun i -> [i * 3; i * 3 + 1; i * 3 + 2]) in
+  Mesh.weld { Mesh.verts; faces } (f.Sculpt.cell *. 0.01)
+and clay_part_of_field p f =
+  let m = clay_mesh_of_field f in
+  if m.Mesh.faces = [] then
+    failwith (pos_str !call_at
+              ^ ": clay: the tool removed the whole part");
+  clay_field_cache := (m, f)
+    :: List.filter (fun (m0, _) -> not (m0 == m))
+         !clay_field_cache;
+  if List.length !clay_field_cache > 64 then
+    clay_field_cache := List.filteri (fun i _ -> i < 64)
+      !clay_field_cache;
+  part_with_mesh_soup
+    { p with sdf = (fun pt -> Sculpt.sample f pt);
+             inst_src = None; skin = []; skin_bind = None }
+    m None
+and clay_field_of_part ?expand op p kwargs =
+  match p.mesh with
+  | None | Some { Mesh.faces = []; _ } ->
+      failwith (Printf.sprintf
+        "%s: %s: needs a nonempty part" (pos_str !call_at) op)
+  | Some m ->
+      let (lo, hi) = Mesh.bbox m in
+      let diag = Math.len (Math.sub hi lo) in
+      let cell = kwnum kwargs "cell" (diag /. 72.) in
+      if not (cell > 0.) then
+        failwith (Printf.sprintf
+          "%s: %s: cell must be above 0" (pos_str !call_at) op);
+      let cached = match List.find_opt
+          (fun (m0, _) -> m0 == m) !clay_field_cache with
+        | Some (_, f) when abs_float (f.Sculpt.cell -. cell)
+                           < cell *. 0.001 ->
+            let (ox, oy, oz) = f.Sculpt.origin in
+            let hi = (ox +. float_of_int (f.Sculpt.nx - 1) *. cell,
+                      oy +. float_of_int (f.Sculpt.ny - 1) *. cell,
+                      oz +. float_of_int (f.Sculpt.nz - 1) *. cell) in
+            (match expand with
+             | None -> Some f
+             | Some ((ax, ay, az), (bx, by, bz)) ->
+                 let (hx, hy, hz) = hi in
+                 if ax >= ox && ay >= oy && az >= oz
+                    && bx <= hx && by <= hy && bz <= hz
+                 then Some f else None)
+        | _ -> None in
+      (match cached with
+       | Some f -> Sculpt.copy f
+       | None ->
+      (try Sculpt.field_of_tris (clay_tris_of_mesh m)
+             ~cell ~pad:(cell *. 3.) ?expand ()
+       with Invalid_argument msg ->
+         failwith (pos_str !call_at ^ ": " ^ msg)))
+and clay_vec kwargs name default =
+  match kw kwargs name VNone with
+  | VVec v -> v
+  | VNone -> default
+  | _ -> failwith (Printf.sprintf
+             "%s: %s must be (x,y,z)" (pos_str !call_at) name)
+and clay_apply op p args kwargs =
+  let tool = match args with
+    | VStr t :: _ -> t
+    | _ -> (match kw kwargs (if op = "sculpt" then "brush"
+                             else "tool") VNone with
+            | VStr t -> t
+            | _ -> if op = "sculpt" then "add" else "knife") in
+  let at = clay_vec kwargs "at" (0., 0., 0.) in
+  let radius = kwnum kwargs "radius" (kwnum kwargs "r" 0.25) in
+  let strength = kwnum kwargs "strength" 0.9 in
+  let blend = kwnum kwargs "blend" 0.08 in
+  let soft = kwnum kwargs "soft" 0. in
+  let depth = kwnum kwargs "depth" (radius *. 0.6) in
+  let width = kwnum kwargs "width" radius in
+  let normal = clay_vec kwargs "normal" (0., 0., 1.) in
+  let a = clay_vec kwargs "a" at in
+  let b = clay_vec kwargs "b"
+      (clay_vec kwargs "to" at) in
+  (* mirror=x|y|z (combos like mirror=xy too): sculpt one
+     side, the same tool lands reflected through the part-
+     local origin plane(s) -- points and direction vectors
+     (normal/dir) flip that component.  A variant identical
+     to the original (tool centred on the plane) is not
+     applied twice, so centre strokes keep single strength. *)
+  let mirror_axes = match kw kwargs "mirror" VNone with
+    | VNone | VStr ("false" | "none" | "") -> []
+    | VStr m ->
+        let axes = ref [] in
+        String.iter (fun c -> match c with
+          | 'x' | 'y' | 'z' ->
+              if not (List.mem c !axes) then axes := c :: !axes
+          | _ -> failwith (Printf.sprintf
+                   "%s: %s: mirror must be x, y, z or a combo like xy"
+                   (pos_str !call_at) op)) m;
+        !axes
+    | _ -> failwith (Printf.sprintf
+             "%s: %s: mirror must be x, y, z or a combo like xy"
+             (pos_str !call_at) op) in
+  let variants =
+    List.fold_left (fun acc axis ->
+      acc @ List.map (fun (sx, sy, sz) -> match axis with
+        | 'x' -> (-. sx, sy, sz)
+        | 'y' -> (sx, -. sy, sz)
+        | _ -> (sx, sy, -. sz)) acc)
+      [(1., 1., 1.)] mirror_axes in
+  let refl (sx, sy, sz) (x, y, z) = (sx *. x, sy *. y, sz *. z) in
+  let dir0 = clay_vec kwargs "dir" (1., 0., 0.) in
+  let variants = List.filter (fun sgn ->
+    sgn = (1., 1., 1.)
+    || not (refl sgn at = at
+            && ((refl sgn a = a && refl sgn b = b)
+                || (refl sgn a = b && refl sgn b = a))
+            && refl sgn normal = normal)) variants in
+  (* grid must cover the whole tool, not just the part bbox:
+     a dab outside the grid clips into an open shell *)
+  let reach = max radius
+      (max width (max depth (kwnum kwargs "length" 0.))) +. 0.05 in
+  let pts = List.concat_map (fun sgn ->
+    [refl sgn at; refl sgn a; refl sgn b]) variants in
+  let comp i (x, y, z) = [|x; y; z|].(i) in
+  let expand =
+    (Array.init 3 (fun i ->
+       List.fold_left (fun m q -> min m (comp i q)) 1e30 pts -. reach)
+     |> fun v -> (v.(0), v.(1), v.(2))),
+    (Array.init 3 (fun i ->
+       List.fold_left (fun m q -> max m (comp i q)) (-1e30) pts +. reach)
+     |> fun v -> (v.(0), v.(1), v.(2))) in
+  let f = clay_field_of_part ~expand op p kwargs in
+  (try
+     List.iter (fun sgn ->
+     let at = refl sgn at and a = refl sgn a and b = refl sgn b
+     and normal = refl sgn normal in
+     if op = "sculpt" then begin
+       let brush = match tool with
+         | "add" -> Sculpt.Add blend
+         | "subtract" | "sub" -> Sculpt.Subtract blend
+         | "smooth" -> Sculpt.Smooth strength
+         | "pinch" -> Sculpt.Pinch strength
+         | _ -> failwith (Printf.sprintf
+                  "%s: sculpt: brush must be add, subtract, smooth or pinch"
+                  (pos_str !call_at)) in
+       if kw kwargs "to" VNone <> VNone
+          || kw kwargs "b" VNone <> VNone
+       then Sculpt.apply_stroke f brush ~a ~b ~radius ~strength
+       else Sculpt.apply_brush f brush ~centre:at ~radius ~strength
+     end else begin
+       match tool with
+       | "knife" ->
+           Sculpt.carve_knife f ~a ~b ~normal ~width ~depth
+             ~soft ()
+       | "gouge" ->
+           Sculpt.carve_gouge f ~a ~b ~normal ~radius ~depth
+             ~soft ()
+       | "chisel" ->
+           Sculpt.carve_chisel f ~point:at ~normal
+             ~dir:(refl sgn dir0)
+             ~width ~length:(kwnum kwargs "length" (width *. 2.))
+             ~depth ~soft ()
+       | "facet" ->
+           let radius =
+             if kw kwargs "radius" VNone <> VNone
+                || kw kwargs "r" VNone <> VNone
+             then Some radius else None in
+           Sculpt.carve_facet f ~point:at ~normal ?radius ~soft ()
+       | "crease" ->
+           Sculpt.carve_crease f ~a ~b ~width ~strength
+       | _ -> failwith (Printf.sprintf
+                "%s: carve: tool must be knife, gouge, chisel, facet or crease"
+                (pos_str !call_at))
+     end) variants
+   with Invalid_argument msg ->
+     failwith (pos_str !call_at ^ ": " ^ msg));
+  VPart (clay_part_of_field p f)
+(* ---- head unwrap maps: heightmap() / texture() ----
+   True cylindrical unwrap around the head axis (face -y,
+   z up), not front projection: azimuth theta = atan2(x,-y)
+   wraps the whole head -- front 0, ears +-90deg, back
+   +-180deg -- and piecewise anchors land theta/z on the
+   reference face-unwrap map features (eyes u .39/.61,
+   ears u .085/.915, nose/mouth/chin/crown v anchors).
+   Sides and back sample the map edges (hair/neck), so the
+   whole head is covered; the back seam is unwrapped per
+   triangle (u shifted by +-1) so interpolation never
+   smears across the map.  center=/scale= move/resize the
+   anchor frame for a differently placed/sized head. *)
+and head_piecewise anchors x =
+  let rec go = function
+    | (x0, y0) :: ((x1, y1) :: _ as rest) ->
+        if x <= x1 then y0 +. (y1 -. y0) *. (x -. x0) /. (x1 -. x0)
+        else go rest
+    | [(_, y)] -> y
+    | [] -> 0.5 in
+  match anchors with
+  | (x0, y0) :: _ when x <= x0 -> y0
+  | _ -> go anchors
+and head_uv kwargs (x, y, z) =
+  let (cx, cy, cz) = clay_vec kwargs "center" (0., 0., 0.) in
+  let sc = kwnum kwargs "scale" 1. in
+  let sc = if sc > 0. then sc else 1. in
+  let x = (x -. cx) /. sc and y = (y -. cy) /. sc
+  and z = (z -. cz) /. sc in
+  let proj = match kw kwargs "projection" VNone with
+    | VStr s -> s | _ -> "head" in
+  let vtop = head_piecewise
+      [(-1.02, 0.99); (-0.62, 0.775); (-0.425, 0.665);
+       (-0.20, 0.58); (-0.01, 0.435); (0.10, 0.375);
+       (0.55, 0.03)] z in
+  let u =
+    if proj = "front" then begin
+      let ax = abs_float x in
+      let u = head_piecewise
+          [(0., 0.5); (0.175, 0.61); (0.32, 0.74);
+           (0.48, 0.905); (0.60, 0.97)] ax in
+      if x < 0. then 1. -. u else u
+    end else if proj = "head" || proj = "unwrap"
+                || proj = "cylindrical" then begin
+      (* azimuth about the head axis, degrees, front = 0 *)
+      let th = atan2 x (-. y) *. 180. /. Float.pi in
+      let ath = abs_float th in
+      let u = head_piecewise
+          [(0., 0.5); (19., 0.61); (38., 0.74); (62., 0.845);
+           (90., 0.915); (130., 0.965); (180., 1.0)] ath in
+      if th < 0. then 1. -. u else u
+    end else
+      failwith (Printf.sprintf
+        "%s: projection must be head (cylindrical unwrap) or front"
+        (pos_str !call_at)) in
+  (u, vtop)
+and map_path op args kwargs key =
+  match args, kw kwargs key VNone with
+  | VStr path :: _, _ -> path
+  | _, VStr path -> path
+  | _ -> failwith (Printf.sprintf
+           "%s: %s: give the map path, %s(\"file.png\")"
+           (pos_str !call_at) op op)
+(* heightmap("h.png", amp=, cell=, neutral=): displace the
+   clay SDF by the grayscale height map through the head
+   unwrap -- bright pushes out, dark pulls in -- sculpting
+   nose/ears/lips relief into a plain ellipsoid. *)
+and heightmap_apply p args kwargs =
+  let path = map_path "heightmap" args kwargs "path" in
+  let amp = kwnum kwargs "amp" 0.16 in
+  let neutral = kwnum kwargs "neutral" 0.52 in
+  let (w, h, px) = load_picture ~srgb:false path in
+  let sample u v =
+    let fx = (u -. floor u) *. float_of_int w -. 0.5 in
+    let fy = v *. float_of_int h -. 0.5 in
+    let x0 = int_of_float (floor fx) and y0 = int_of_float (floor fy) in
+    let tx = fx -. floor fx and ty = fy -. floor fy in
+    let at xx yy =
+      let xx = ((xx mod w) + w) mod w in
+      let yy = max 0 (min (h - 1) yy) in
+      (px.(yy * w + xx)).Math.x in
+    (at x0 y0 *. (1. -. tx) +. at (x0+1) y0 *. tx) *. (1. -. ty)
+    +. (at x0 (y0+1) *. (1. -. tx) +. at (x0+1) (y0+1) *. tx) *. ty in
+  let f = clay_field_of_part "heightmap" p kwargs in
+  for gz = 0 to f.Sculpt.nz - 1 do
+    for gy = 0 to f.Sculpt.ny - 1 do
+      for gx = 0 to f.Sculpt.nx - 1 do
+        let i = Sculpt.index f gx gy gz in
+        let d = f.Sculpt.d.(i) in
+        if abs_float d < 0.14 then begin
+          let pt = Sculpt.world f gx gy gz in
+          let (u, v) = head_uv kwargs pt in
+          f.Sculpt.d.(i) <- d -. amp *. (sample u v -. neutral)
+        end
+      done
+    done
+  done;
+  VPart (clay_part_of_field p f)
+(* texture("skin.png", normal="n.png"): assign head-unwrap
+   UVs (per-corner soup, back seam unwrapped) and skin
+   material -- subsurface scattering, oily clearcoat sheen,
+   low roughness -- so it reads skin, not wood/clay.  Eyes
+   in the colour map get the same gloss coat. *)
+and texture_apply p args kwargs =
+  let path = map_path "texture" args kwargs "path" in
+  let opt_path key = match kw kwargs key VNone with
+    | VStr s -> Some s | _ -> None in
+  (match p.mesh with
+   | None | Some { Mesh.faces = []; _ } ->
+       failwith (Printf.sprintf
+         "%s: texture: needs a nonempty part" (pos_str !call_at))
+   | Some m ->
+  let soup = ref [] in
+  List.iter (fun face ->
+    match face with
+    | a :: b :: rest ->
+        let rec fan prev = function
+          | [] -> ()
+          | c :: tl ->
+              let idx = [a; prev; c] in
+              let pts = List.map (fun i ->
+                let q = m.Mesh.verts.(i) in
+                (q.Math.x, q.Math.y, q.Math.z)) idx in
+              let uvs = List.map (head_uv kwargs) pts in
+              (* unwrap the back seam: shift u by +-1 so the
+                 triangle's u span is the short way round *)
+              let us = List.map fst uvs in
+              let umin = List.fold_left min 2. us
+              and umax = List.fold_left max (-1.) us in
+              let uvs =
+                if umax -. umin > 0.5 then
+                  List.map (fun (u, v) ->
+                    ((if u < 0.5 then u +. 1. else u), v)) uvs
+                else uvs in
+              List.iter (fun (x, y, z) ->
+                soup := Math.v3 x y z :: !soup) pts;
+              List.iter (fun (u, vtop) ->
+                (* renderer v: 1 = top of image *)
+                soup := Math.v3 u (1. -. vtop) 1. :: !soup) uvs;
+              fan c tl in
+        fan b rest
+    | _ -> ()) m.Mesh.faces;
+  let soup = Array.of_list (List.rev !soup) in
+  let tex_paths =
+    [Some path; opt_path "rough"; opt_path "bump"; None;
+     opt_path "normal"; opt_path "sss_map"] in
+  let p = part_with_mesh_soup p m (Some soup) in
+  VPart { p with
+    mat_name = "skin"; shader = "";
+    color = kwcolor kwargs "color" (1., 1., 1.);
+    tex = Some path; tex_paths; use_uv = true;
+    rough = kwnum kwargs "roughness" 0.38;
+    metal = 0.;
+    clearcoat = kwnum kwargs "clearcoat" 0.35;
+    sss = kwnum kwargs "subsurface" 0.85;
+    sss_radius = (match kw kwargs "sss_radius" VNone with
+      | VVec v -> v | VNum r -> (r, r, r)
+      | _ -> (0.012, 0.006, 0.004));
+    sss_color = kwcolor kwargs "sss_color" (0.85, 0.35, 0.25);
+    bump = kwnum kwargs "bump_strength" 0.6;
+    wear = 0.; dirt = 0. })
+and clay_primitive args kwargs =
+  let shape_name = match args with
+    | VStr t :: _ -> t
+    | _ -> (match kw kwargs "shape" VNone with
+            | VStr t -> t | _ -> "box") in
+  let size = clay_vec kwargs "size" (1., 1., 1.) in
+  let centre = clay_vec kwargs "at" (0., 0., 0.) in
+  let (cx, cy, cz) = centre in
+  let (sx, sy, sz) = size in
+  let r = kwnum kwargs "r" 0.5 in
+  let (sdf, extent) = match shape_name with
+    | "box" ->
+        ((fun p -> Sculpt.sdf_box centre
+                     (sx *. 0.5, sy *. 0.5, sz *. 0.5) p),
+         max sx (max sy sz))
+    | "sphere" ->
+        ((fun p -> Sculpt.sdf_sphere centre r p), r *. 2.)
+    | "ellipsoid" ->
+        ((fun p -> Sculpt.sdf_ellipsoid centre
+                     (sx *. 0.5, sy *. 0.5, sz *. 0.5) p),
+         max sx (max sy sz))
+    | _ -> failwith (Printf.sprintf
+             "%s: clay: shape must be box, sphere or ellipsoid"
+             (pos_str !call_at)) in
+  let cell = kwnum kwargs "cell" (extent /. 56.) in
+  if not (cell > 0.) then
+    failwith (pos_str !call_at ^ ": clay: cell must be above 0");
+  let half = extent *. 0.5 +. cell *. 3. in
+  let n = int_of_float (ceil (2. *. half /. cell)) + 1 in
+  if n * n * n > 2_000_000 then
+    failwith (pos_str !call_at
+              ^ ": clay: grid too large, raise cell");
+  let f = Sculpt.make ~nx:n ~ny:n ~nz:n
+      ~origin:(cx -. half, cy -. half, cz -. half) ~cell in
+  Sculpt.init_sdf f sdf;
+  match mk_part (fun pt -> Sculpt.sample f pt) with
+  | VPart p -> VPart (clay_part_of_field p f)
   | v -> v
 and mesh_map p f =
   match p.mesh with
@@ -4455,6 +4881,16 @@ and call name (args, kwargs) : value =
       VItems (List.init n (fun i ->
         VNum (if n <= 1 then a
               else a +. (b-.a) *. float_of_int i /. float_of_int (n-1))))
+  | "clay", (VPart _ as part) :: rest ->
+      apply_pipe "clay" part (rest, kwargs)
+  | "clay", _ -> shape (clay_primitive args kwargs)
+  | ("sculpt" | "carve" | "heightmap" | "texture" as op),
+      (VPart _ as part) :: rest ->
+      apply_pipe op part (rest, kwargs)
+  | ("sculpt" | "carve" | "heightmap" | "texture" as op), _ ->
+      failwith (Printf.sprintf
+        "%s: %s: missing mesh argument 'part' (use part | %s(...))"
+        (pos_str !call_at) op op)
   | "mat", [VPart _ as part; name] ->
       apply_pipe "mat" part ([name], kwargs)
   | "mat", [VPart _ as part] ->
@@ -7283,6 +7719,14 @@ and apply_pipe op v (args, kwargs) : value =
                                skin_bind = Some bind })))
   | "bind", _ ->
       rig_fail "bind: needs a part that is not empty and a skeleton: part | bind(pose(rig, ...))"
+  | ("sculpt" | "carve" as op), _ -> clay_apply op p args kwargs
+  | "heightmap", _ -> heightmap_apply p args kwargs
+  | "texture", _ -> texture_apply p args kwargs
+  | "clay", _ ->
+      (* enter clay mode: voxelise and re-extract, so later
+         sculpt/carve steps work on the clay surface *)
+      let f = clay_field_of_part "clay" p kwargs in
+      VPart (clay_part_of_field p f)
   | "remesh", _ ->
       let voxel = match args with
         | VNum v :: _ -> v
@@ -10778,10 +11222,10 @@ let render () =
           let i = !images_n in
           image_cache := (path, srgb, i) :: !image_cache; i in
     let ti_of_paths paths =
-      let ti = [|0;0;0;0;0|] in
+      let ti = [|0;0;0;0;0;0|] in
       List.iteri (fun k path ->
         match path with
-        | Some path -> ti.(k) <- image_index (k = 0) path
+        | Some path when k < 6 -> ti.(k) <- image_index (k = 0) path
         | None -> ()) paths;
       ti in
       let dummy_tri = { Render.p0 = Math.zero; e1 = Math.zero;
@@ -11071,7 +11515,7 @@ let render () =
           clearcoat = p.clearcoat; sheen = p.sheen;
           emit = Math.v3 (er *. p.emit_str) (eg *. p.emit_str)
                    (eb *. p.emit_str);
-          alpha = p.alpha; depth = p.depth; cc_a = 0.0025 }
+          alpha = p.alpha; depth = p.depth; cc_a = 0.0025; sss_w = 1. }
           :: !mats;
         incr mats_n;
         let like =
@@ -11413,7 +11857,7 @@ let render () =
           clearcoat = gp.clearcoat; sheen = gp.sheen;
           emit = Math.v3 (ger *. gp.emit_str) (geg *. gp.emit_str)
                    (geb *. gp.emit_str);
-          alpha = gp.alpha; depth = gp.depth; cc_a = 0.0025 }
+          alpha = gp.alpha; depth = gp.depth; cc_a = 0.0025; sss_w = 1. }
           :: !mats;
         incr mats_n;
         let gkind = shader_kind gp.shader in
