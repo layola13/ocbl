@@ -212,7 +212,11 @@ let weld sh =
   let n = Array.length sh.pos in
   let has_uv = Array.length sh.uv = n in
   let tbl = Hashtbl.create (max 64 n) in
-  let pos = ref [] and nrm = ref [] and uv = ref [] and nv = ref 0 in
+  (* At most n unique corners. Keep emitted IDs in insertion order
+     so a duplicate lookup doesn't traverse three reversed lists. *)
+  let pos = Array.make n zero and nrm = Array.make n zero in
+  let uv = if has_uv then Array.make n zero else [||] in
+  let nv = ref 0 in
   let idx = Array.make n 0 in
   for i = 0 to n - 1 do
     let reuse =
@@ -230,11 +234,11 @@ let weld sh =
        | Some cs ->
          List.iter (fun c ->
            if !found = None then
-             let pa = List.nth !pos (!nv - 1 - c) in
-             let qa = List.nth !nrm (!nv - 1 - c) in
+             let pa = pos.(c) in
+             let qa = nrm.(c) in
              let uv_ok = match t with
                | None -> true
-               | Some t -> same (List.nth !uv (!nv - 1 - c)) t in
+               | Some t -> same (uv.(c)) t in
              if same pa p && same qa q && uv_ok then found := Some c) cs
        | None -> ());
       (match !found with
@@ -242,17 +246,17 @@ let weld sh =
        | None ->
          let c = !nv in
          incr nv;
-         pos := p :: !pos;
-         nrm := q :: !nrm;
-         (match t with Some t -> uv := t :: !uv | None -> ());
+         pos.(c) <- p;
+         nrm.(c) <- q;
+         (match t with Some t -> uv.(c) <- t | None -> ());
          let cs = match Hashtbl.find_opt tbl key with
            | Some cs -> cs | None -> [] in
          Hashtbl.replace tbl key (c :: cs);
          idx.(i) <- c)
   done;
-  { pos = Array.of_list (List.rev !pos);
-    nrm = Array.of_list (List.rev !nrm);
-    uv = Array.of_list (List.rev !uv);
+  { pos = Array.sub pos 0 !nv;
+    nrm = Array.sub nrm 0 !nv;
+    uv = (if has_uv then Array.sub uv 0 !nv else [||]);
     idx; fan = [||] }
 
 (* ---- byte helpers ---- *)
