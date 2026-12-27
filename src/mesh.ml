@@ -2211,14 +2211,16 @@ let uv_grid_query g lo hi pad =
     let low = sub lo (v3 pad pad pad) in
     let (x0, y0, z0) = coord low in
     let (x1, y1, z1) = coord (add hi (v3 pad pad pad)) in
-    let seen = Array.make (Array.length g.ug_boxes) false in
+    (* A UV reprojection queries this grid for each corner. Track only
+       the visited candidates, not every triangle in the mesh. *)
+    let seen = Hashtbl.create 32 in
     let out = ref [] in
     for z = z0 to z1 do for y = y0 to y1 do
       let c = (z * ny + y) * nx + x0 in
       for k = g.ug_start.(c) to g.ug_start.(c + (x1 - x0) + 1) - 1 do
         let i = g.ug_idx.(k) in
-        if not seen.(i) then begin
-          seen.(i) <- true;
+        if not (Hashtbl.mem seen i) then begin
+          Hashtbl.add seen i ();
           let (a, b) = g.ug_boxes.(i) in
           if a.x -. pad <= hi.x && b.x >= low.x
              && a.y -. pad <= hi.y && b.y >= low.y

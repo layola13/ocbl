@@ -331,11 +331,14 @@ let carve_knife f ~a ~b ~normal ~width ~depth ?(soft = 0.) () =
   if width <= 0. || depth <= 0. then
     invalid_arg "Sculpt.carve_knife: width/depth must be > 0";
   cut_field f (fun p ->
-    let (d, q, _) = seg_closest a b p in
-    let h = vdot (vsub p q) n in
-    (* wedge solid: inside when h > -depth*(1-d/width) and
-       d < width; signed approx = max of the two walls *)
-    max (d -. width) (-. (h +. depth *. (1. -. d /. width)))) soft
+    let (_, q, _) = seg_closest a b p in
+    let delta = vsub p q in
+    let h = vdot delta n in
+    (* Only lateral distance consumes width. Counting the normal
+       component again shortens the centre depth to wd/(w+d). *)
+    let lateral = vlen (vsub delta (vscale h n)) in
+    max (lateral -. width)
+        (-. (h +. depth *. (1. -. lateral /. width)))) soft
 
 (* Gouge: a U-channel along a-b, the sweep of a ball of
    [radius] whose centre line sits radius-depth above the
@@ -398,6 +401,59 @@ let sample f (x, y, z) =
   let dx = (gx -. cx) *. f.cell and dy = (gy -. cy) *. f.cell
   and dz = (gz -. cz) *. f.cell in
   v +. sqrt (dx *. dx +. dy *. dy +. dz *. dz)
+
+(* Retain the grid phase on expansion; resample the actual field
+   when spacing changes. Avoid a lossy mesh -> sign flood round trip. *)
+let regrid f ~cell ((lx,ly,lz),(hx,hy,hz)) =
+  let ox,oy,oz = f.origin in
+  let axis base lo hi =
+    let start = base +. floor ((lo -. base) /. cell) *. cell in
+    let span = ceil ((hi -. start) /. cell) in
+    if not (span >= 1. && span < 2_000_000.) then
+      invalid_arg "clay: invalid grid extent, raise cell";
+    start,1 + int_of_float span in
+  let x,nx = axis ox lx hx and y,ny = axis oy ly hy
+  and z,nz = axis oz lz hz in
+  if nx > 2_000_000 / ny / nz then
+    invalid_arg (Printf.sprintf "clay: grid %dx%dx%d too large, raise cell" nx ny nz);
+  let out = make ~nx ~ny ~nz ~origin:(x,y,z) ~cell in
+  init_sdf out (sample f); out
+
+(* One surface-net vertex per grid cell cannot represent alternating
+   signs on a face. Resolve only those faces on a scratch copy, with
+   the smallest possible edit. If a flip creates a cycle, add outside
+   samples monotonically. Never feed this repair back into the SDF. *)
+let resolve_faces f =
+  let nx=f.nx and plane=f.nx*f.ny in
+  let a = ref f.d in
+  let rec pass n =
+    let changed = ref false in
+    let face i j k l =
+      let d = !a in
+      let s = d.(i) < 0. in
+      if (d.(j)<0.) <> s && (d.(k)<0.) <> s && (d.(l)<0.) = s then begin
+        if d == f.d then a := Array.copy d;
+        let better p q =
+          if n >= 4 && (d.(p)<0.) <> (d.(q)<0.) then
+            (if d.(p)<0. then p else q)
+          else if abs_float d.(p) <= abs_float d.(q) then p else q in
+        let p = better (better i j) (better k l) in
+        (!a).(p) <- (if d.(p)<0. then 0.12 else -0.12) *. f.cell;
+        changed := true
+      end in
+    for z=0 to f.nz-1 do
+      for y=0 to f.ny-1 do
+        for x=0 to f.nx-1 do
+          let i = index f x y z in
+          if x+1<nx && y+1<f.ny then face i (i+1) (i+nx) (i+nx+1);
+          if x+1<nx && z+1<f.nz then face i (i+1) (i+plane) (i+plane+1);
+          if y+1<f.ny && z+1<f.nz then face i (i+nx) (i+plane) (i+plane+nx)
+        done
+      done
+    done;
+    if !changed then (if n>=24 then invalid_arg "clay: ambiguous surface, reduce cell"
+                       else pass (n+1))
+  in pass 0; { f with d= !a }
 
 (* Voxelise a triangle soup into a clay field: signed
    distance to the closest triangle, sign from that

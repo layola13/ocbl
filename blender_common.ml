@@ -2939,7 +2939,7 @@ and clay_tris_of_mesh (m : Mesh.mesh) =
     (List.rev !tris);
   flat
 and clay_mesh_of_field f =
-  let tris = Sculpt.extract_mesh f in
+  let tris = Sculpt.extract_mesh (Sculpt.resolve_faces f) in
   let n = Array.length tris / 9 in
   let verts = Array.init (n * 3) (fun i ->
     Math.v3 tris.(i * 3) tris.(i * 3 + 1) tris.(i * 3 + 2)) in
@@ -2959,8 +2959,8 @@ and clay_part_of_field p f =
   part_with_mesh_soup
     { p with sdf = (fun pt -> Sculpt.sample f pt);
              inst_src = None; skin = []; skin_bind = None }
-    m None
-and clay_field_of_part ?expand op p kwargs =
+    m (Option.map (Mesh.uv_soup_regen m) (soup_of_part p))
+and clay_field_of_part ?expand ?(outset=0.) op p kwargs =
   match p.mesh with
   | None | Some { Mesh.faces = []; _ } ->
       failwith (Printf.sprintf
@@ -2972,29 +2972,28 @@ and clay_field_of_part ?expand op p kwargs =
       if not (cell > 0.) then
         failwith (Printf.sprintf
           "%s: %s: cell must be above 0" (pos_str !call_at) op);
-      let cached = match List.find_opt
-          (fun (m0, _) -> m0 == m) !clay_field_cache with
-        | Some (_, f) when abs_float (f.Sculpt.cell -. cell)
-                           < cell *. 0.001 ->
-            let (ox, oy, oz) = f.Sculpt.origin in
-            let hi = (ox +. float_of_int (f.Sculpt.nx - 1) *. cell,
-                      oy +. float_of_int (f.Sculpt.ny - 1) *. cell,
-                      oz +. float_of_int (f.Sculpt.nz - 1) *. cell) in
-            (match expand with
-             | None -> Some f
-             | Some ((ax, ay, az), (bx, by, bz)) ->
-                 let (hx, hy, hz) = hi in
-                 if ax >= ox && ay >= oy && az >= oz
-                    && bx <= hx && by <= hy && bz <= hz
-                 then Some f else None)
-        | _ -> None in
-      (match cached with
-       | Some f -> Sculpt.copy f
-       | None ->
-      (try Sculpt.field_of_tris (clay_tris_of_mesh m)
-             ~cell ~pad:(cell *. 3.) ?expand ()
-       with Invalid_argument msg ->
-         failwith (pos_str !call_at ^ ": " ^ msg)))
+      let pad = max (3. *. cell) (outset +. 2. *. cell) in
+      let bounds =
+        let l = (lo.Math.x,lo.Math.y,lo.Math.z)
+        and h = (hi.Math.x,hi.Math.y,hi.Math.z) in
+        let (ax,ay,az),(bx,by,bz) = match expand with
+          | None -> l,h | Some box -> box in
+        let (x,y,z),(u,v,w) = l,h in
+        ((min (x-.pad) (ax-.cell),min (y-.pad) (ay-.cell),min (z-.pad) (az-.cell)),
+         (max (u+.pad) (bx+.cell),max (v+.pad) (by+.cell),max (w+.pad) (bz+.cell))) in
+      (try match List.find_opt (fun (m0,_) -> m0 == m) !clay_field_cache with
+       | Some (_,f) ->
+           let (x,y,z),(u,v,w) = bounds in
+           let a,b,c = f.Sculpt.origin in
+           let r,s,t = Sculpt.world f (f.nx-1) (f.ny-1) (f.nz-1) in
+           let margin = min cell (max 0. (pad -. outset -. cell)) in
+           if abs_float (f.cell -. cell) < cell *. 1e-8
+              && x+.margin>=a && y+.margin>=b && z+.margin>=c
+              && u-.margin<=r && v-.margin<=s && w-.margin<=t
+           then Sculpt.copy f
+           else Sculpt.regrid f ~cell bounds
+       | None -> Sculpt.field_of_tris (clay_tris_of_mesh m) ~cell ~pad ?expand ()
+       with Invalid_argument msg -> failwith (pos_str !call_at ^ ": " ^ msg))
 and clay_vec kwargs name default =
   match kw kwargs name VNone with
   | VVec v -> v
@@ -3048,12 +3047,20 @@ and clay_apply op p args kwargs =
       [(1., 1., 1.)] mirror_axes in
   let refl (sx, sy, sz) (x, y, z) = (sx *. x, sy *. y, sz *. z) in
   let dir0 = clay_vec kwargs "dir" (1., 0., 0.) in
+  (* Deduplicate reflected operations on their effective arguments.
+     A dab has no direction; an axis through its centre fixes it. *)
+  let key sgn =
+    let r = refl sgn and zero = (0.,0.,0.) in
+    let seg () = let p = r a and q = r b in min p q,max p q in
+    if op="sculpt" || tool="crease" then seg (),zero,zero
+    else if tool="chisel" then
+      let d = r dir0 in (r at,r at),r normal,min d (refl (-1.,-1.,-1.) d)
+    else if tool="facet" then (r at,r at),r normal,zero
+    else seg (),r normal,zero in
+  let seen = ref [] in
   let variants = List.filter (fun sgn ->
-    sgn = (1., 1., 1.)
-    || not (refl sgn at = at
-            && ((refl sgn a = a && refl sgn b = b)
-                || (refl sgn a = b && refl sgn b = a))
-            && refl sgn normal = normal)) variants in
+      let k = key sgn in
+      if List.mem k !seen then false else (seen := k :: !seen; true)) variants in
   (* grid must cover the whole tool, not just the part bbox:
      a dab outside the grid clips into an open shell *)
   let reach = max radius
@@ -3207,13 +3214,16 @@ and heightmap_apply p args kwargs =
       read (yy * w + xx) in
     (at x0 y0 *. (1. -. tx) +. at (x0+1) y0 *. tx) *. (1. -. ty)
     +. (at x0 (y0+1) *. (1. -. tx) +. at (x0+1) (y0+1) *. tx) *. ty in
-  let f = clay_field_of_part "heightmap" p kwargs in
+  let outset = max 0. (max (-.amp *. neutral) (amp *. (1. -. neutral))) in
+  let f = clay_field_of_part ~outset "heightmap" p kwargs in
+  let band = max 0.14 (abs_float amp *. max (abs_float neutral)
+      (abs_float (1. -. neutral)) +. 2. *. f.Sculpt.cell) in
   for gz = 0 to f.Sculpt.nz - 1 do
     for gy = 0 to f.Sculpt.ny - 1 do
       for gx = 0 to f.Sculpt.nx - 1 do
         let i = Sculpt.index f gx gy gz in
         let d = f.Sculpt.d.(i) in
-        if abs_float d < 0.14 then begin
+        if abs_float d < band then begin
           let pt = Sculpt.world f gx gy gz in
           let (u, v) = head_uv kwargs pt in
           f.Sculpt.d.(i) <- d -. amp *. (sample u v -. neutral)
@@ -12429,6 +12439,7 @@ let write_png path img =
   output_bytes oc (png_bytes img); close_out oc
 
 let reset () =
+  clay_field_cache := [];
   incr parts_gen;
   scene.parts <- []; scene.placements <- []; scene.glb_groups <- 0;
   scene.ground_part <- default_ground_part;
