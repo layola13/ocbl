@@ -1024,6 +1024,8 @@ let ply_off b (a : acc) =
 
 let obj b (a : acc) =
   let verts = ref [] in
+  (* Relative OBJ indices count the vertices and UVs seen at this face. *)
+  let vertex_count = ref 0 and uv_count = ref 0 in
   let uvs = ref [] in
   let groups = ref [] in  (* name, faces, face uvs *)
   let cur_name = ref "part" and cur_faces = ref [] in
@@ -1040,17 +1042,17 @@ let obj b (a : acc) =
     | "v" :: x :: y :: z :: _ ->
       (match float_of_string_opt x, float_of_string_opt y,
              float_of_string_opt z with
-       | Some x, Some y, Some z -> verts := v3 x y z :: !verts
+       | Some x, Some y, Some z -> incr vertex_count; verts := v3 x y z :: !verts
        | _ -> a.bad <- true)
     | "vt" :: x :: y :: _ ->
       (match float_of_string_opt x, float_of_string_opt y with
-       | Some x, Some y -> uvs := (x, y) :: !uvs
+       | Some x, Some y -> incr uv_count; uvs := (x, y) :: !uvs
        | _ -> a.bad <- true)
     | "o" :: name :: _ | "g" :: name :: _ ->
       flush (); cur_name := name
     | "f" :: rest ->
-      let nv = List.length !verts in
-      let nt = List.length !uvs in
+      let nv = !vertex_count in
+      let nt = !uv_count in
       let corners = List.filter_map (fun w ->
         match String.split_on_char '/' w with
         | head :: rest ->
