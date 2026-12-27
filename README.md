@@ -2334,3 +2334,38 @@ Round 26 (2026-12-27, speed first, CPU only, no GPU):
 示例契约 2 FAIL 修复（2026-12-27）：生成器排水标高抬升全段坡度 1.66%/14%/1.33%/1.33%（原最小段 0.47%），层高 2900→3000、吊顶分区建模（完成面+80，卧室起居吊顶下2730净高2650≥2600、厨卫2480净高2400≥2200、低区占比0），契约 10.03/14.01 实测值改由生成器几何派生防漂移。无包 PASS36/FAIL0/UNKNOWN285/NA20；示例包 PASS138/FAIL0/UNKNOWN182/NA21，qualified仍False（示例非真实资格）。test_constraint_engine.py + test_window_custom.py 全过。未提交，CPU only，不渲染。
 
 柜体与门窗定制系统（2026-12-27）：`bench/shots/cabinet_custom.py` 按柜体与门窗定制系统设计手册实现 Design/Policy/Derived/Release 四份数据、五种尺寸、稳定ID（切分保留来源）；柜体80条规则解析手册注册，可执行真判其余UNKNOWN/NA有据；企业工艺包A/B（板厚18/20、盖值16/14、边缝2/3、导轨12.5/13、封边扣尺1.0+0.5/1.5+0.8）。验收1200宽左格锁500右格抽屉两扇等宽：A右格646抽盒621门597 BOM¥3037.54报价¥2096，B右格640抽盒614导轨少6mm FAIL BOM¥3472.04报价¥2237，差异27项，切回A尺寸用料价格逐项一致；门窗复用window_custom SYS60分层算料；分层BOM+报价+生产清单对账ok。test_cabinet_custom.py PASS。残差：单价示例、33条UNKNOWN缺企业参数/实测、孔槽/加工能力未建模。未提交，CPU only，不渲染。
+
+## round31 FBX port (2026-12-27)
+- Upstream rechecked: remote main still 3cf03907 Bob 1.3.1.
+  Ported tools/fbx (fbx/fbx_anim/fbx_bin/fbx_cli/fbx_shape,
+  1,770 lines .rt) into src/fbx.ml (~1,910 lines OCaml) +
+  Blender_common.export_fbx_anim + bob_cli wiring (--shape
+  strip, --format fbx, .fbx outs, convert) + spec @fbx topic.
+  FBX 7.4 binary Z-up cm, groups/pivots, shared instances,
+  embedded PNG maps, cameras/lights sampled, clips() stacks
+  with reset keys, bind() skin clusters + _half bones,
+  animated blend shapes + --shape variants, warnings
+  (topology/held/turned/lights/stills), errors before writing.
+- Differential: upstream bench/test_fbx.py 19/19 pass
+  (independent FBX parser; no bob-fbx/Blender binary here).
+  game_character --scene --shape blink=1 FBX 5,176,012B:
+  58 LimbNode joints, 10 Mesh/Skin/Pose, 6 stacks
+  idle/walk/run/jump/turn/attack, 1 blink channel, parser
+  counts/definitions/links all assert-clean.
+- Side fixes the tests exposed: batch stdin read once
+  (cached), FBX export preserves entry log/warnings (GLB
+  clip lines survive FBX second), OBJ vt kept as uv soup
+  on load (GLB TEXCOORD too), mirrored-shape warning via
+  signed-volume flip (plugin scale does not turn faces).
+- 42/42 examples verbatim vs oracle; game_character GLB
+  byte-identical 863,264B cmp clean. Fast not regressing
+  (load ~2-3, alternating medians): Cornell 800x600 ours
+  0.433s vs oracle 1.139s; Cornell 360p ours 0.134s vs
+  oracle 640x360 0.547s; game 320x320 1f ours 0.243s vs
+  oracle 0.357s. Full build.sh incl server OK.
+- Residuals: zero pivot indistinguishable from absent
+  (group zero-pivot inheritance heuristic), even_mesh
+  flats fidelity vs upstream unproven beyond test suite,
+  convert FBX units default, glTF TEXCOORD still dropped
+  on load, no Blender import check (fbx_blender.py needs
+  Blender, absent). CPU only, uncommitted, SA doc only.
