@@ -1060,10 +1060,31 @@ let () =
       end;
       print_string out;
       if topic <> "all" then print_newline ()
+  | "vector2d" :: rest ->
+      let name = match rest with
+        | n :: _ when String.length n > 0 && n.[0] <> '-' -> n
+        | _ -> "sa_sla_intro" in
+      let rec opt key = function
+        | k :: v :: _ when k = key -> v
+        | _ :: tl -> opt key tl
+        | [] -> "" in
+      let out = let v = opt "--out-dir" rest in
+                if v = "" then "bench/shots" else v in
+      let prefix = let v = opt "--prefix" rest in
+                   if v = "" then name else v in
+      let sym = match name with
+        | "sa_sla_intro" | "intro" -> Vector2d.intro_scene ()
+        | _ -> Printf.eprintf "error: vector2d unknown scene '%s'\n" name;
+               exit 1 in
+      let paths = Blender_common.vector2d_export sym
+                    ~out_dir:out ~prefix in
+      List.iter (fun p ->
+        let size = try (Unix.stat p).Unix.st_size with _ -> 0 in
+        Printf.printf "%s %d\n" p size) paths
   | "eval" :: rest | "render" :: rest -> run_eval rest
   | "convert" :: rest -> run_convert rest
   | "inspect" :: rest -> run_inspect rest
   | cmd :: _ ->
       Printf.eprintf
-        "error: unknown command '%s' (eval render convert inspect spec version; --help)\n" cmd;
+        "error: unknown command '%s' (eval render convert inspect spec version vector2d; --help)\n" cmd;
       exit 1

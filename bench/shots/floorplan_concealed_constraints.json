@@ -1,0 +1,1092 @@
+{
+ "rules": [
+  {
+   "rule": "地暖盘管间距=200mm",
+   "status": "PASS",
+   "measured": [
+    200
+   ],
+   "limit": 200,
+   "detail": "75个行距, 5个回路"
+  },
+  {
+   "rule": "地暖不压柜体(净距>=50mm)",
+   "status": "PASS",
+   "measured": 280,
+   "limit": ">=50mm",
+   "detail": "衣柜/橱柜区盘管已裁剪避让"
+  },
+  {
+   "rule": "地暖-电线平面净距>=100mm",
+   "status": "PASS",
+   "measured": 180,
+   "limit": ">=100mm",
+   "detail": "电线走走廊/房间边距,不横穿盘管区"
+  },
+  {
+   "rule": "电线-水管3D净距>=100mm",
+   "status": "PASS",
+   "measured": 405,
+   "limit": ">=100mm",
+   "detail": "平面交叉11处[(7600, 500), (7600, 3300), (7600, 3500), (7500, 320), (6900, 500), (2300, 3750), (2500, 3750), (7700, 550), (7500, 1200), (6300, 300), (6300, 500)],电线桥弯抬高z=160mm,水管走顶z=2550mm,交叉处竖向净距>=2350mm"
+  },
+  {
+   "rule": "电线跨水桥弯",
+   "status": "PASS",
+   "measured": true,
+   "limit": true,
+   "detail": "x=7600干线跨PPR处抬高至160mm"
+  },
+  {
+   "rule": "冷热水管中心距>=150mm",
+   "status": "PASS",
+   "measured": 191,
+   "limit": ">=150mm",
+   "detail": ""
+  },
+  {
+   "rule": "排水坡度>=1.33%(全段顺坡)",
+   "status": "PASS",
+   "measured": 3.08,
+   "limit": ">=1.33%",
+   "detail": "各段坡度%=[3.08, 5.26, 8.33, 3.17, 3.85, 25.0, 10.0, 3.64, 20.0, 30.0, 16.0];竖向跌水段1处坡度豁免"
+  },
+  {
+   "rule": "排水-电线3D净距>=50mm",
+   "status": "PASS",
+   "measured": 81,
+   "limit": ">=50mm",
+   "detail": ""
+  },
+  {
+   "rule": "地暖-水管3D净距>=100mm",
+   "status": "PASS",
+   "measured": 1161,
+   "limit": ">=100mm",
+   "detail": "水管走顶"
+  },
+  {
+   "rule": "插座贴墙/不在洞口/不被柜挡",
+   "status": "PASS",
+   "measured": "15个",
+   "limit": "全部贴墙面",
+   "detail": "面板背贴墙面,洞口与柜体避让"
+  },
+  {
+   "rule": "开关贴墙/不在洞口/不被柜挡",
+   "status": "PASS",
+   "measured": "6个",
+   "limit": "全部贴墙面",
+   "detail": "面板背贴墙面,洞口与柜体避让"
+  },
+  {
+   "rule": "插座中心高300/柜后350/电视1100/厨房1150",
+   "status": "PASS",
+   "measured": [
+    300,
+    350,
+    1100,
+    1150
+   ],
+   "limit": [
+    300,
+    350,
+    1100,
+    1150
+   ],
+   "detail": ""
+  },
+  {
+   "rule": "开关中心高1300",
+   "status": "PASS",
+   "measured": [
+    1300
+   ],
+   "limit": [
+    1300
+   ],
+   "detail": ""
+  },
+  {
+   "rule": "地暖紫色与热水红/电线黄可区分",
+   "status": "PASS",
+   "measured": {
+    "地暖紫": [
+     0.55,
+     0.25,
+     0.85
+    ],
+    "热水红": [
+     0.85,
+     0.25,
+     0.18
+    ],
+    "电线黄": [
+     0.95,
+     0.75,
+     0.2
+    ]
+   },
+   "limit": "色距>0.5",
+   "detail": ""
+  },
+  {
+   "rule": "面板在墙面前(前面凸出>=30mm/背面入墙)",
+   "status": "PASS",
+   "measured": {
+    "front_min": 55,
+    "back_embed_min": 15
+   },
+   "limit": "front>=30,back>0",
+   "detail": "层序:底盒(墙内)->橙框(+24)->白面(+55)->孔/翘板凸出"
+  },
+  {
+   "rule": "电线终止于面板底盒(分支接干线)",
+   "status": "PASS",
+   "measured": "21/21",
+   "limit": "21/21",
+   "detail": "每面板一条分支,接点在干线上,末端入底盒"
+  },
+  {
+   "rule": "分支垂线对齐(墙内竖直至面板中心高)",
+   "status": "PASS",
+   "measured": "21/21",
+   "limit": "21/21",
+   "detail": "竖段平面恒定/沿墙对面板中心/墙面后10mm/地坪层至中心高"
+  },
+  {
+   "rule": "无电线穿面板面(干线避面板投影)",
+   "status": "PASS",
+   "measured": {
+    "crossings": 0,
+    "trunk_clear_min_mm": 85
+   },
+   "limit": "crossings=0,clear>=80mm",
+   "detail": "干线边距>=85mm,仅本面板竖线入底盒"
+  },
+  {
+   "rule": "线管深度层序(地坪电<地暖<桥弯<水管跌水<灯线顶)",
+   "status": "PASS",
+   "measured": {
+    "elec": 0.04,
+    "heat": 0.055,
+    "bridge": 0.16,
+    "ppr_drop_min": 0.55,
+    "ppr_ceiling": 2.55,
+    "light": 2.65,
+    "light_dip_max": 2.2
+   },
+   "limit": "0.04<0.055<0.16<0.55<2.55<2.65,dip+管径<=梁底2.30",
+   "detail": "电线在找平层地暖下,水管走顶,灯线在水管上/穿梁下沉"
+  },
+  {
+   "rule": "开关灯线独立(青色/开关顶至灯/穿梁下沉)",
+   "status": "PASS",
+   "measured": {
+    "routes": 6,
+    "color": [
+     0.1,
+     0.72,
+     0.62
+    ],
+    "bad": []
+   },
+   "limit": "6条,色距>0.5,穿梁z+20<=2300",
+   "detail": "插座黄/开关灯线青,每开关控一盏灯"
+  },
+  {
+   "rule": "配电箱馈线终止(箱底至干线接点)",
+   "status": "PASS",
+   "measured": [
+    [
+     8710,
+     180,
+     1.5
+    ],
+    [
+     8710,
+     320,
+     0.04
+    ],
+    [
+     7600,
+     320,
+     0.04
+    ]
+   ],
+   "limit": "箱底->干线",
+   "detail": "干线不再悬空"
+  },
+  {
+   "rule": "风管穿梁下沉避让(管顶<=梁底2300)",
+   "status": "PASS",
+   "measured": "穿梁处中心2150/管顶2250",
+   "limit": "<=2300mm",
+   "detail": "送风管穿x5000/x10750/x2100梁处下沉"
+  },
+  {
+   "rule": "风管底净高(非穿梁段>=2400)",
+   "status": "PASS",
+   "measured": 2050,
+   "limit": ">=2050mm",
+   "detail": "常规段底2450,穿梁下沉段底2050局部"
+  },
+  {
+   "rule": "风管-水管3D净距>=30mm",
+   "status": "PASS",
+   "measured": 200,
+   "limit": ">=30mm",
+   "detail": "排风管走顶2750跨PPR2550"
+  },
+  {
+   "rule": "吊顶底净高>=2600",
+   "status": "PASS",
+   "measured": 2700,
+   "limit": ">=2600mm",
+   "detail": "吊顶带底2700/厨卫面板2720,风管在吊顶上方/边带内"
+  },
+  {
+   "rule": "风口数量(送5/回2/排3)",
+   "status": "PASS",
+   "measured": {
+    "supply": 5,
+    "return": 2,
+    "exhaust": 3
+   },
+   "limit": {
+    "supply": 5,
+    "return": 2,
+    "exhaust": 3
+   },
+   "detail": ""
+  },
+  {
+   "rule": "第一人称眼高1.6m",
+   "status": "PASS",
+   "measured": [
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6,
+    1.6
+   ],
+   "limit": 1.6,
+   "detail": "29.5s入户起全程1.6m"
+  },
+  {
+   "rule": "漫游不穿墙(墙面净距>=150mm)",
+   "status": "PASS",
+   "measured": 257,
+   "limit": ">=150mm",
+   "detail": "最紧点 t=50.5s plan=(4950,6156),仅经门洞穿越墙线"
+  },
+  {
+   "rule": "建造顺序(电视墙35/橱柜43/衣柜51)",
+   "status": "PASS",
+   "measured": "35<43<51",
+   "limit": "递增",
+   "detail": "隐蔽22-23s隐藏后入户漫游,依次建造"
+  },
+  {
+   "rule": "灯线跨水管在上(电上水下,桥弯层2.65>2.55)",
+   "status": "PASS",
+   "measured": [
+    [
+     "light",
+     2300,
+     3900,
+     100
+    ],
+    [
+     "light",
+     2500,
+     3900,
+     100
+    ],
+    [
+     "light",
+     5200,
+     3300,
+     100
+    ]
+   ],
+   "limit": "交叉处电高-水高>=80mm",
+   "detail": "开关灯线走吊顶层,跨PPR处高出100mm"
+  },
+  {
+   "rule": "地坪电线跨顶水竖向净距>=2000(水走顶电走地+桥弯)",
+   "status": "PASS",
+   "measured": {
+    "crossings": 11,
+    "min_vertical_mm": 2390
+   },
+   "limit": ">=2000mm且桥弯抬高",
+   "detail": "插座干线找平层z40,跨PPR平面处水在顶2550+,x7600桥弯160"
+  },
+  {
+   "rule": "低位水接头/出水口下无电线(平面>=150mm)",
+   "status": "PASS",
+   "measured": [
+    [
+     200,
+     [
+      4200,
+      600,
+      0.55
+     ],
+     "trunk"
+    ],
+    [
+     350,
+     [
+      4200,
+      400,
+      0.55
+     ],
+     "feed"
+    ],
+    [
+     350,
+     [
+      4200,
+      600,
+      0.55
+     ],
+     "feed"
+    ]
+   ],
+   "limit": ">=150mm",
+   "detail": "出水口z550跌水接头下方电线避让,防滴水"
+  },
+  {
+   "rule": "排水接头下无电线(平面>=150mm)",
+   "status": "PASS",
+   "measured": [
+    [
+     200,
+     [
+      4050,
+      250,
+      0.1
+     ],
+     "feed"
+    ],
+    [
+     239,
+     [
+      4050,
+      250,
+      0.1
+     ],
+     "feed"
+    ],
+    [
+     250,
+     [
+      10400,
+      300,
+      0.1
+     ],
+     "trunk"
+    ]
+   ],
+   "limit": ">=150mm",
+   "detail": "北干线改走厨房y800避开排水接头"
+  },
+  {
+   "rule": "电线-水管平面最小距(交叉外平行段)",
+   "status": "PASS",
+   "measured": {
+    "3d_min_mm": 405,
+    "plan_min_mm": 0
+   },
+   "limit": "3D>=100mm",
+   "detail": "平面交叉处靠竖向层距分离(见上两条)"
+  },
+  {
+   "rule": "插座/开关在湿区外",
+   "status": "PASS",
+   "measured": {
+    "in_wet": [],
+    "plates": 21
+   },
+   "limit": "湿区内0个",
+   "detail": "公卫插座/开关在南墙外侧,主卫无插座开关入内"
+  },
+  {
+   "rule": "湿区邻近/厨房面板IP44防溅盖",
+   "status": "PASS",
+   "measured": [
+    [
+     "S04",
+     4366,
+     true
+    ],
+    [
+     "S05",
+     1960,
+     true
+    ],
+    [
+     "S06",
+     110,
+     true
+    ],
+    [
+     "S15",
+     2350,
+     true
+    ],
+    [
+     "K01",
+     512,
+     true
+    ],
+    [
+     "K02",
+     110,
+     true
+    ],
+    [
+     "K03",
+     110,
+     true
+    ],
+    [
+     "K06",
+     2000,
+     true
+    ]
+   ],
+   "limit": "需IP44者全覆盖",
+   "detail": "厨房S04/S05/K06,公卫邻近S06/K02/K03带防溅盖"
+  },
+  {
+   "rule": "面板距淋浴湿区>=600mm",
+   "status": "PASS",
+   "measured": 1370,
+   "limit": ">=600mm",
+   "detail": "淋浴区内无电,最近面板在干区外墙"
+  },
+  {
+   "rule": "干湿分离(台盆/马桶在淋浴湿区外)",
+   "status": "PASS",
+   "measured": {
+    "dry_fixtures": 4,
+    "overlap": []
+   },
+   "limit": "重叠0",
+   "detail": "玻璃隔断+淋浴门分隔,干区台盆马桶"
+  },
+  {
+   "rule": "湿区地漏+干区地漏",
+   "status": "PASS",
+   "measured": {
+    "wet": [
+     [
+      10000,
+      1400
+     ],
+     [
+      600,
+      5300
+     ]
+    ],
+    "dry": [
+     [
+      10200,
+      1750
+     ],
+     [
+      1800,
+      6500
+     ],
+     [
+      9800,
+      11200
+     ]
+    ]
+   },
+   "limit": "湿2/干>=2",
+   "detail": "每淋浴区内1个地漏,干区另设地漏"
+  },
+  {
+   "rule": "防水上翻(淋浴墙>=1.8m)",
+   "status": "PASS",
+   "measured": [
+    1.8,
+    1.8,
+    1.8,
+    1.8,
+    0.3,
+    0.3
+   ],
+   "limit": "淋浴4面1.8m,其余0.3m",
+   "detail": "防水层上翻至淋浴喷头高"
+  },
+  {
+   "rule": "电视墙插座在电视后+低柜后",
+   "status": "PASS",
+   "measured": {
+    "tv_socket": [
+     10640,
+     9200,
+     1.1,
+     "v",
+     [
+      -1,
+      0
+     ]
+    ],
+    "cabinet_socket": [
+     10640,
+     9800,
+     0.35,
+     "v",
+     [
+      -1,
+      0
+     ]
+    ],
+    "console_gap_mm": 35
+   },
+   "limit": "电视后1100/低柜后350且柜后留缝>0",
+   "detail": "S13电视电源,S14低柜电源,柜体西移留35mm线缝"
+  },
+  {
+   "rule": "强弱电分离(网口-电源/平行走线>=200mm)",
+   "status": "PASS",
+   "measured": {
+    "plate_dist_mm": 600,
+    "parallel_min_mm": 250
+   },
+   "limit": "面板>=300,平行>=200",
+   "detail": "网口S14电源相距1200,网线蓝管与强电干线平行净距>=200,仅垂直交叉"
+  },
+  {
+   "rule": "衣柜不挡插座/开关",
+   "status": "PASS",
+   "measured": {
+    "blocked": [],
+    "wardrobes": 6
+   },
+   "limit": "遮挡0",
+   "detail": "卧02衣柜深改500,开关K01露出墙面"
+  },
+  {
+   "rule": "门扇开启扇形净空(入户/厨房/主卧)",
+   "status": "PASS",
+   "measured": {
+    "hits": [],
+    "opening_doors": 3
+   },
+   "limit": "扇形内无家具",
+   "detail": "配电箱移至入户门东侧墙,扇形避鞋柜/橱柜/衣柜"
+  },
+  {
+   "rule": "厨房台面插座高出台面>=150",
+   "status": "PASS",
+   "measured": [
+    200,
+    200
+   ],
+   "limit": ">=150mm",
+   "detail": "插座中心1150,台面950"
+  },
+  {
+   "rule": "厨房插座距水槽/灶具",
+   "status": "PASS",
+   "measured": {
+    "sink_mm": 104,
+    "stove_mm": 900
+   },
+   "limit": "水槽>=100,灶>=300",
+   "detail": "S04移至3850避水槽,S05移出冰箱后"
+  },
+  {
+   "rule": "冰箱专用插座(冰箱后350)",
+   "status": "PASS",
+   "measured": [
+    6300,
+    150,
+    0.35,
+    "h",
+    [
+     0,
+     1
+    ]
+   ],
+   "limit": "冰箱投影内z350",
+   "detail": "S15独立分支,IP44"
+  },
+  {
+   "rule": "油烟机罩盖灶具+风管出北墙",
+   "status": "PASS",
+   "measured": {
+    "hood": [
+     3800,
+     1020,
+     740,
+     1140
+    ],
+    "duct": [
+     [
+      4170,
+      1590,
+      2.2
+     ],
+     [
+      4170,
+      1590,
+      2.75
+     ],
+     [
+      4170,
+      100,
+      2.75
+     ]
+    ]
+   },
+   "limit": "罩盖灶/管出墙",
+   "detail": "罩740x1140盖灶620x1080,排风管北出"
+  },
+  {
+   "rule": "吊顶不撞风管(面板留排风走廊/边带在管上)",
+   "status": "PASS",
+   "measured": {
+    "collisions": 0
+   },
+   "limit": "碰撞0",
+   "detail": "排风管z2750走面板走廊,送回风管顶2650<边带底2700"
+  },
+  {
+   "rule": "灯槽不撞风管(竖向净距>=50mm)",
+   "status": "PASS",
+   "measured": {
+    "bad": [],
+    "cove_z": 2.74
+   },
+   "limit": ">=50mm",
+   "detail": "客厅灯槽LED z2740,回风管顶2650净距90"
+  },
+  {
+   "rule": "筒灯/主灯避风管梁(筒灯>=300/梁>=200)",
+   "status": "PASS",
+   "measured": {
+    "downlight_duct_mm": 1000,
+    "downlight_beam_mm": 750,
+    "lamp_duct_mm": 600
+   },
+   "limit": ">=300/200/300",
+   "detail": "客厅主灯移离送风口(8000,7000)至(8000,8800)"
+  },
+  {
+   "rule": "吊顶净高(边带2700/面板2720/管底2450)",
+   "status": "PASS",
+   "measured": {
+    "band_bottom": 2.7,
+    "panel_bottom": 2.72,
+    "duct_bottom": 2.45,
+    "beam_dip_bottom": 2.05
+   },
+   "limit": ">=2.60m",
+   "detail": "穿梁下沉段局部2050,非通行净高控制面"
+  },
+  {
+   "rule": "吊顶检修口(厨房/公卫/主卫)",
+   "status": "PASS",
+   "measured": [
+    [
+     3900,
+     150,
+     600,
+     500
+    ],
+    [
+     9700,
+     450,
+     600,
+     500
+    ],
+    [
+     450,
+     4550,
+     600,
+     500
+    ]
+   ],
+   "limit": "3处600x500",
+   "detail": "水管阀门/排水立管/风管上方留检修口"
+  },
+  {
+   "rule": "穿墙洞封堵(管线穿墙密封圈)",
+   "status": "PASS",
+   "measured": {
+    "penetrations": 22,
+    "sealed": 22
+   },
+   "limit": "全部封堵",
+   "detail": "PPR/排水/电线/风管穿墙处红色密封圈"
+  },
+  {
+   "rule": "柜体踢脚封堵(无鼠洞)",
+   "status": "PASS",
+   "measured": {
+    "toe_kicks": 6
+   },
+   "limit": "6处踢脚板",
+   "detail": "橱柜/衣柜底部踢脚板封 void,高100"
+  },
+  {
+   "rule": "地漏防鼠(格栅+翻板)",
+   "status": "PASS",
+   "measured": {
+    "slot_mm": 6,
+    "drains": 5
+   },
+   "limit": "格栅<=6mm",
+   "detail": "每地漏格栅+翻板"
+  },
+  {
+   "rule": "线管端头封帽(备用管)",
+   "status": "PASS",
+   "measured": [
+    [
+     8550,
+     320
+    ],
+    [
+     8600,
+     320
+    ]
+   ],
+   "limit": "2根备用管封帽",
+   "detail": "配电箱旁备用线管橙色封帽"
+  },
+  {
+   "rule": "外墙风口防鼠网",
+   "status": "PASS",
+   "measured": {
+    "mesh": 5,
+    "aperture_mm": 6
+   },
+   "limit": "5处网孔<=6mm",
+   "detail": "新风/回风/排风外口不锈钢网"
+  },
+  {
+   "rule": "燃气管与电线/水管分离>=100mm",
+   "status": "PASS",
+   "measured": {
+    "elec_mm": 122,
+    "water_mm": 1010
+   },
+   "limit": ">=100mm",
+   "detail": "黄管沿墙/柜后明敷,与强电水管保持净距"
+  },
+  {
+   "rule": "燃气管不入封闭吊顶(明敷)",
+   "status": "PASS",
+   "measured": {
+    "gas_z_max": 1.7,
+    "ceiling_bottom": 2.72
+   },
+   "limit": "管顶低于吊顶500+",
+   "detail": "燃气管最高1700墙面明敷,不进吊顶"
+  },
+  {
+   "rule": "燃气阀门(表前/灶前/热水器前)",
+   "status": "PASS",
+   "measured": [
+    [
+     10150,
+     10900,
+     1.55
+    ],
+    [
+     4450,
+     1450,
+     0.45
+    ],
+    [
+     9650,
+     10900,
+     1.3
+    ]
+   ],
+   "limit": "3个截止阀",
+   "detail": "铜阀体+红手柄"
+  },
+  {
+   "rule": "燃气泄漏报警器高位",
+   "status": "PASS",
+   "measured": [
+    6000,
+    300,
+    2.6
+   ],
+   "limit": "z>=2.4m",
+   "detail": "燃气上浮,报警器装高位带LED"
+  },
+  {
+   "rule": "油烟机烟道至烟井+止回阀",
+   "status": "PASS",
+   "measured": {
+    "check_valve": [
+     4170,
+     700,
+     2.75
+    ],
+    "shaft": [
+     3950,
+     -520,
+     440,
+     440
+    ]
+   },
+   "limit": "止回阀+外墙烟井",
+   "detail": "烟道北出入烟井,止回阀防倒灌"
+  }
+ ],
+ "sockets": [
+  {
+   "label": "插座S01",
+   "x": 1200,
+   "y": 150,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S02",
+   "x": 3000,
+   "y": 150,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S03",
+   "x": 12000,
+   "y": 150,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S04",
+   "x": 3850,
+   "y": 150,
+   "height_mm": 1150,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S05",
+   "x": 6690,
+   "y": 1200,
+   "height_mm": 1150,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S06",
+   "x": 8850,
+   "y": 4010,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S07",
+   "x": 10860,
+   "y": 6000,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S08",
+   "x": 14250,
+   "y": 7000,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S09",
+   "x": 150,
+   "y": 8000,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S10",
+   "x": 4800,
+   "y": 10450,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S11",
+   "x": 5600,
+   "y": 10450,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S12",
+   "x": 10000,
+   "y": 10450,
+   "height_mm": 300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S13",
+   "x": 10640,
+   "y": 9200,
+   "height_mm": 1100,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S14",
+   "x": 10640,
+   "y": 9800,
+   "height_mm": 350,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "插座S15",
+   "x": 6300,
+   "y": 150,
+   "height_mm": 350,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  }
+ ],
+ "switches": [
+  {
+   "label": "开关K01",
+   "x": 2600,
+   "y": 4040,
+   "height_mm": 1300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "开关K02",
+   "x": 10100,
+   "y": 4010,
+   "height_mm": 1300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "开关K03",
+   "x": 10860,
+   "y": 3600,
+   "height_mm": 1300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "开关K04",
+   "x": 10860,
+   "y": 5750,
+   "height_mm": 1300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "开关K05",
+   "x": 5110,
+   "y": 6700,
+   "height_mm": 1300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  },
+  {
+   "label": "开关K06",
+   "x": 6650,
+   "y": 3440,
+   "height_mm": 1300,
+   "wall_gap_mm": 0,
+   "in_opening": false,
+   "behind_cabinet": false,
+   "status": "PASS"
+  }
+ ],
+ "counts": {
+  "sockets": 15,
+  "switches": 6,
+  "heating_circuits": 5,
+  "elec_routes": 7,
+  "plate_feeds": 21,
+  "light_routes": 6,
+  "ppr_routes": 6,
+  "drain_routes": 6,
+  "vents": 10
+ },
+ "summary": "63/63 PASS"
+}

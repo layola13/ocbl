@@ -14,7 +14,8 @@ open Math
 type part = {
   name : string;
   mesh : Mesh.mesh;
-  (* OBJ vt per face corner, aligned with mesh.faces; [] none *)
+  (* OBJ vt / glTF TEXCOORD_0 per face corner, aligned with
+     mesh.faces, v up (glTF v flipped on load); [] none *)
   uv : (float * float) list list;
   color : v3;
   alpha : float;
@@ -549,18 +550,35 @@ let gltf j files bin (a : acc) =
     let ids = Array.of_list ids in
     let mode = json_int j prim (key_index "mode") in
     let flip = mat_det at < 0. in
-    let faces = ref [] in
+    (* TEXCOORD_0 kept like OBJ vt (was dropped): per-vertex
+       uv, glTF v down -> internal v up, corners follow the
+       same flip as faces *)
+    let tex = values
+      (json_int j (json_get j prim (key_index "attributes"))
+         (key_index "TEXCOORD_0")) 2 in
+    let tex = Array.of_list tex in
+    let have_tex = Array.length tex = Array.length verts
+                   && Array.length tex > 0 in
+    let faces = ref [] and uvs = ref [] in
     let i = ref 2 in
     while !i < Array.length ids && mode > 3 do
       let a0 = ids.(if mode = 6 then 0 else !i - 2) in
       let b0 = ids.(!i - 1) and c0 = ids.(!i) in
-      if flip <> (mode = 5 && !i land 1 = 1)
-      then faces := [ a0; c0; b0 ] :: !faces
-      else faces := [ a0; b0; c0 ] :: !faces;
+      let (f, g) =
+        if flip <> (mode = 5 && !i land 1 = 1)
+        then ([ a0; c0; b0 ], [ a0; c0; b0 ])
+        else ([ a0; b0; c0 ], [ a0; b0; c0 ]) in
+      faces := f :: !faces;
+      if have_tex then
+        uvs := List.map (fun k ->
+          if k >= 0 && k < Array.length tex
+          then (tex.(k).x, 1. -. tex.(k).y) else (0., 0.)) g
+          :: !uvs;
       i := !i + if mode = 5 || mode = 6 then 1 else 3
     done;
     ({ Mesh.verts; faces = List.rev !faces },
-     Array.length verts > 0 && Array.length ids > 0) in
+     Array.length verts > 0 && Array.length ids > 0,
+     if have_tex then List.rev !uvs else []) in
   let place o =
     let t, _ = json_nums j o (key_index "translation") 0. in
     let qv, qw = json_nums j o (key_index "rotation") 0. in
@@ -585,11 +603,11 @@ let gltf j files bin (a : acc) =
                else name in
     List.iter (fun prim ->
       if not a.bad then begin
-        let m, ok = primitive prim at in
+        let m, ok, uv = primitive prim at in
         a.bad <- a.bad || not ok;
         if not a.bad then begin
           let mk = item 4 (json_int j prim (key_index "material")) in
-          add_part a (material mk (plain_part name m))
+          add_part a (material mk { (plain_part name m) with uv })
         end
       end) (json_list j k (key_index "primitives")) in
   let scene = item 5 (int_of_float (json_real j 0 (key_index "scene") 0.)) in

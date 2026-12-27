@@ -1,0 +1,206 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1000" data-unit="mm" data-scale="1:100">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<rect x="12" y="12" width="1476" height="976" fill="none" stroke="#111" stroke-width="1.5"/>
+<polygon points="935.2,566.5 1261.3,566.5 1261.3,370.9 935.2,370.9" fill="#f4f7fb" stroke="#b9c6d6" stroke-width="1" opacity="1"/>
+<polygon points="1261.3,762.2 1261.3,566.5 935.2,566.5 935.2,762.2" fill="#f4f7fb" stroke="#b9c6d6" stroke-width="1" opacity="1"/>
+<polygon points="609.1,110.0 217.8,110.0 217.8,762.2 609.1,762.2 609.1,370.9" fill="#f4f7fb" stroke="#b9c6d6" stroke-width="1" opacity="1"/>
+<polygon points="935.2,370.9 1261.3,370.9 1261.3,110.0 935.2,110.0" fill="#f4f7fb" stroke="#b9c6d6" stroke-width="1" opacity="1"/>
+<polygon points="935.2,370.9 935.2,110.0 609.1,110.0 609.1,370.9" fill="#f4f7fb" stroke="#b9c6d6" stroke-width="1" opacity="1"/>
+<polygon points="609.1,762.2 935.2,762.2 935.2,566.5 935.2,370.9 609.1,370.9" fill="#f4f7fb" stroke="#b9c6d6" stroke-width="1" opacity="1"/>
+<polygon points="217.8,754.3 1261.3,754.3 1261.3,770.0 217.8,770.0" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="1253.5,762.2 1253.5,110.0 1269.1,110.0 1269.1,762.2" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="1261.3,117.8 217.8,117.8 217.8,102.2 1261.3,102.2" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="225.7,110.0 225.7,762.2 210.0,762.2 210.0,110.0" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="605.2,762.2 605.2,110.0 613.0,110.0 613.0,762.2" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="609.1,367.0 1261.3,367.0 1261.3,374.8 609.1,374.8" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="931.3,370.9 931.3,110.0 939.1,110.0 939.1,370.9" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="931.3,762.2 931.3,370.9 939.1,370.9 939.1,762.2" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="935.2,562.6 1261.3,562.6 1261.3,570.4 935.2,570.4" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="216.0,106.6 224.2,102.1 232.5,98.1 240.8,94.5 249.1,91.4 257.4,88.6 265.8,86.3 274.1,84.4 282.4,82.8 290.7,81.6 299.0,80.7 307.3,80.2 315.7,80.0 324.0,80.2 332.3,80.7 340.6,81.6 348.9,82.8 357.2,84.4 365.5,86.3 373.9,88.6 382.2,91.4 390.5,94.5 398.8,98.1 407.1,102.1 415.3,106.6 411.6,113.4 403.5,109.1 395.5,105.2 387.6,101.8 379.6,98.7 371.6,96.1 363.6,93.9 355.6,92.0 347.6,90.5 339.6,89.3 331.6,88.5 323.6,88.0 315.7,87.8 307.7,88.0 299.7,88.5 291.7,89.3 283.7,90.5 275.7,92.0 267.7,93.9 259.7,96.1 251.7,98.7 243.7,101.8 235.8,105.2 227.8,109.1 219.7,113.4" fill="#333" stroke="#111" stroke-width="1" opacity="1"/>
+<polygon points="613.0,631.7 613.0,573.0 605.2,573.0 605.2,631.7" fill="#ffffff" stroke="#888" stroke-width="1" opacity="1"/>
+<polygon points="609.1,631.7 609.1,629.1 550.4,629.1 550.4,631.7" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polyline points="609.1,573.0 605.3,573.2 601.5,573.5 597.7,574.2 593.9,575.0 590.3,576.2 586.7,577.5 583.2,579.1 579.8,580.9 576.5,582.9 573.4,585.2 570.4,587.6 567.6,590.2 565.0,593.0 562.6,596.0 560.3,599.1 558.3,602.4 556.5,605.8 554.9,609.3 553.5,612.9 552.4,616.5 551.6,620.3 550.9,624.1 550.6,627.9 550.4,631.7" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polygon points="674.3,374.8 791.7,374.8 791.7,367.0 674.3,367.0" fill="#ffffff" stroke="#888" stroke-width="1" opacity="1"/>
+<polygon points="674.3,372.2 738.9,372.2 738.9,369.6 674.3,369.6" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polygon points="727.2,369.6 791.7,369.6 791.7,367.0 727.2,367.0" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polyline points="674.3,370.9 791.7,370.9" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polygon points="348.3,770.0 413.5,770.0 413.5,754.3 348.3,754.3" fill="#ffffff" stroke="#888" stroke-width="1" opacity="1"/>
+<polygon points="348.3,762.2 350.9,762.2 350.9,697.0 348.3,697.0" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polyline points="413.5,762.2 413.3,757.9 412.9,753.7 412.2,749.5 411.3,745.3 410.0,741.2 408.5,737.2 406.8,733.3 404.7,729.6 402.5,725.9 400.0,722.5 397.3,719.2 394.4,716.1 391.3,713.1 388.0,710.4 384.5,707.9 380.9,705.7 377.1,703.7 373.2,701.9 369.2,700.4 365.1,699.2 361.0,698.2 356.8,697.5 352.5,697.1 348.3,697.0" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polygon points="804.8,102.2 609.1,102.2 609.1,117.8 804.8,117.8" fill="#ffffff" stroke="#888" stroke-width="1" opacity="1"/>
+<polygon points="804.8,102.2 800.9,102.2 800.9,117.8 804.8,117.8" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polygon points="613.0,102.2 609.1,102.2 609.1,117.8 613.0,117.8" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polyline points="804.8,110.0 609.1,110.0" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="804.8,108.7 609.1,108.7" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="804.8,111.3 609.1,111.3" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="739.6,102.2 739.6,117.8" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="674.3,102.2 674.3,117.8" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polygon points="739.6,770.0 857.0,770.0 857.0,754.3 739.6,754.3" fill="#ffffff" stroke="#888" stroke-width="1" opacity="1"/>
+<polygon points="739.6,770.0 743.5,770.0 743.5,754.3 739.6,754.3" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polygon points="853.0,770.0 857.0,770.0 857.0,754.3 853.0,754.3" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polyline points="739.6,762.2 857.0,762.2" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="739.6,763.5 857.0,763.5" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="739.6,760.9 857.0,760.9" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="853.0,762.2 852.9,757.2 852.6,752.3 852.1,747.4 851.3,742.5 850.4,737.6 849.2,732.8 847.8,728.1 846.2,723.4 844.4,718.7 842.4,714.2 840.2,709.8 837.8,705.4 835.3,701.2 832.5,697.1 829.6,693.1 826.5,689.2 823.2,685.5 819.8,681.9 816.2,678.5 812.5,675.2 808.6,672.1 804.7,669.2 800.5,666.5 796.3,663.9" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="739.6,762.2 796.3,663.9" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polygon points="1269.1,566.5 1269.1,468.7 1253.5,468.7 1253.5,566.5" fill="#ffffff" stroke="#888" stroke-width="1" opacity="1"/>
+<polygon points="1269.1,566.5 1269.1,562.6 1253.5,562.6 1253.5,566.5" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polygon points="1269.1,472.6 1269.1,468.7 1253.5,468.7 1253.5,472.6" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polyline points="1261.3,566.5 1261.3,468.7" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="1262.6,566.5 1262.6,468.7" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="1260.0,566.5 1260.0,468.7" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="1269.1,517.6 1253.5,517.6" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polygon points="210.0,305.7 210.0,423.0 225.7,423.0 225.7,305.7" fill="#ffffff" stroke="#888" stroke-width="1" opacity="1"/>
+<polygon points="210.0,305.7 210.0,309.6 225.7,309.6 225.7,305.7" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polygon points="210.0,419.1 210.0,423.0 225.7,423.0 225.7,419.1" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polyline points="217.8,305.7 217.8,423.0" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="216.5,305.7 216.5,423.0" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polyline points="219.1,305.7 219.1,423.0" fill="none" stroke="#0057b8" stroke-width="1.5"/>
+<polygon points="225.7,305.7 225.7,423.0 264.8,423.0 264.8,305.7" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polygon points="939.1,664.3 939.1,612.2 931.3,612.2 931.3,664.3" fill="#ffffff" stroke="#888" stroke-width="1" opacity="1"/>
+<polygon points="939.1,664.3 939.1,612.2 931.3,612.2 931.3,664.3" fill="none" stroke="#0057b8" stroke-width="1.5" opacity="1"/>
+<polyline points="609.1,370.9 1261.3,370.9" fill="none" stroke="#b8860b" stroke-width="13.043478260869565"/>
+<polygon points="596.1,383.9 622.2,383.9 622.2,357.8 596.1,357.8" fill="#e8e8e8" stroke="#222" stroke-width="1" opacity="1"/>
+<text x="609.1" y="374.9" font-size="10" text-anchor="middle" fill="#111" >柱 400x400</text>
+<polygon points="922.2,383.9 948.3,383.9 948.3,357.8 922.2,357.8" fill="#e8e8e8" stroke="#222" stroke-width="1" opacity="1"/>
+<text x="935.2" y="374.9" font-size="10" text-anchor="middle" fill="#111" >柱 400x400</text>
+<polygon points="1215.7,742.6 1241.7,742.6 1241.7,716.5 1215.7,716.5" fill="#f5e6b8" stroke="#222" stroke-width="1" opacity="1"/>
+<text x="1228.7" y="733.6" font-size="10" text-anchor="middle" fill="#111" >烟道</text>
+<polygon points="240.7,152.4 260.2,152.4 260.2,132.8 240.7,132.8" fill="#f5e6b8" stroke="#222" stroke-width="1" opacity="1"/>
+<text x="250.4" y="146.6" font-size="10" text-anchor="middle" fill="#111" >包管</text>
+<text x="1098.3" y="468.7" font-size="17" text-anchor="middle" fill="#111" >厨房</text>
+<text x="1098.3" y="489.7" font-size="13" text-anchor="middle" fill="#111" >净面积 14.05㎡</text>
+<text x="1098.3" y="664.3" font-size="17" text-anchor="middle" fill="#111" >卫生间</text>
+<text x="1098.3" y="685.3" font-size="13" text-anchor="middle" fill="#111" >净面积 14.05㎡</text>
+<text x="452.6" y="423.0" font-size="17" text-anchor="middle" fill="#111" >客厅</text>
+<text x="452.6" y="444.0" font-size="13" text-anchor="middle" fill="#111" >净面积 56.16㎡</text>
+<text x="1098.3" y="240.4" font-size="17" text-anchor="middle" fill="#111" >次卧</text>
+<text x="1098.3" y="261.4" font-size="13" text-anchor="middle" fill="#111" >净面积 18.93㎡</text>
+<text x="772.2" y="240.4" font-size="17" text-anchor="middle" fill="#111" >主卧</text>
+<text x="772.2" y="261.4" font-size="13" text-anchor="middle" fill="#111" >净面积 18.93㎡</text>
+<text x="804.8" y="566.5" font-size="17" text-anchor="middle" fill="#111" >餐厅</text>
+<text x="804.8" y="587.5" font-size="13" text-anchor="middle" fill="#111" >净面积 28.02㎡</text>
+<text x="739.6" y="734.8" font-size="10" text-anchor="middle" fill="#555" data-wall-thickness="240">墙厚240</text>
+<text x="1233.9" y="436.1" font-size="10" text-anchor="middle" fill="#555" data-wall-thickness="240">墙厚240</text>
+<text x="739.6" y="137.4" font-size="10" text-anchor="middle" fill="#555" data-wall-thickness="240">墙厚240</text>
+<text x="245.2" y="436.1" font-size="10" text-anchor="middle" fill="#555" data-wall-thickness="240">墙厚240</text>
+<text x="581.7" y="436.1" font-size="10" text-anchor="middle" fill="#555" data-wall-thickness="120">墙厚120</text>
+<text x="935.2" y="343.5" font-size="10" text-anchor="middle" fill="#555" data-wall-thickness="120">墙厚120</text>
+<text x="907.8" y="240.4" font-size="10" text-anchor="middle" fill="#555" data-wall-thickness="120">墙厚120</text>
+<text x="907.8" y="566.5" font-size="10" text-anchor="middle" fill="#555" data-wall-thickness="120">墙厚120</text>
+<text x="1098.3" y="539.1" font-size="10" text-anchor="middle" fill="#555" data-wall-thickness="120">墙厚120</text>
+<text x="651.5" y="602.4" font-size="10" text-anchor="middle" fill="#0057b8" data-opening="O11" data-width="900" data-edge="2000">平开门 900 离边2000</text>
+<text x="733.0" y="413.3" font-size="10" text-anchor="middle" fill="#0057b8" data-opening="O12" data-width="1800" data-edge="1000">推拉门 1800 离边1000</text>
+<text x="380.9" y="804.6" font-size="10" text-anchor="middle" fill="#0057b8" data-opening="O13" data-width="1000" data-edge="2000">平开门 1000 离边2000</text>
+<text x="707.0" y="67.6" font-size="10" text-anchor="middle" fill="#0057b8" data-opening="O14" data-width="3000" data-edge="7000">落地窗 3000 离边7000</text>
+<text x="798.3" y="804.6" font-size="10" text-anchor="middle" fill="#0057b8" data-opening="O15" data-width="1800" data-edge="8000">平开窗 1800 离边8000</text>
+<text x="1303.7" y="517.6" font-size="10" text-anchor="middle" fill="#0057b8" data-opening="O16" data-width="1500" data-edge="3000">推拉窗 1500 离边3000</text>
+<text x="175.4" y="364.3" font-size="10" text-anchor="middle" fill="#0057b8" data-opening="O17" data-width="1800" data-edge="3000">飘窗 1800 离边3000</text>
+<text x="977.6" y="638.3" font-size="10" text-anchor="middle" fill="#0057b8" data-opening="O18" data-width="800" data-edge="1500">洞口 800 离边1500</text>
+<g class="dim-row" data-axis="x" data-row="洞口定位">
+<line x1="209.8" y1="804.2" x2="1269.3" y2="804.2" stroke="#111" stroke-width="0.8"/>
+<line class="extension" x1="217.8" y1="768.2" x2="217.8" y2="811.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="212.8" y1="809.2" x2="222.8" y2="799.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="348.3" y1="768.2" x2="348.3" y2="811.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="343.3" y1="809.2" x2="353.3" y2="799.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="413.5" y1="768.2" x2="413.5" y2="811.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="408.5" y1="809.2" x2="418.5" y2="799.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="739.6" y1="768.2" x2="739.6" y2="811.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="734.6" y1="809.2" x2="744.6" y2="799.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="857.0" y1="768.2" x2="857.0" y2="811.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="852.0" y1="809.2" x2="862.0" y2="799.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="1261.3" y1="768.2" x2="1261.3" y2="811.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="1256.3" y1="809.2" x2="1266.3" y2="799.2" stroke="#111" stroke-width="1.6"/>
+<text x="283.0" y="798.2" font-size="12" text-anchor="middle" fill="#111" data-dim-value="2000">2000</text>
+<text x="380.9" y="798.2" font-size="12" text-anchor="middle" fill="#111" data-dim-value="1000">1000</text>
+<text x="576.5" y="798.2" font-size="12" text-anchor="middle" fill="#111" data-dim-value="5000">5000</text>
+<text x="798.3" y="798.2" font-size="12" text-anchor="middle" fill="#111" data-dim-value="1800">1800</text>
+<text x="1059.1" y="798.2" font-size="12" text-anchor="middle" fill="#111" data-dim-value="6200">6200</text>
+<text x="203.8" y="808.2" font-size="10" text-anchor="end" fill="#555" >洞口定位</text>
+</g>
+<g class="dim-row" data-axis="x" data-row="轴线">
+<line x1="209.8" y1="848.2" x2="1269.3" y2="848.2" stroke="#111" stroke-width="0.8"/>
+<line class="extension" x1="217.8" y1="768.2" x2="217.8" y2="855.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="212.8" y1="853.2" x2="222.8" y2="843.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="609.1" y1="768.2" x2="609.1" y2="855.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="604.1" y1="853.2" x2="614.1" y2="843.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="935.2" y1="768.2" x2="935.2" y2="855.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="930.2" y1="853.2" x2="940.2" y2="843.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="1261.3" y1="768.2" x2="1261.3" y2="855.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="1256.3" y1="853.2" x2="1266.3" y2="843.2" stroke="#111" stroke-width="1.6"/>
+<text x="413.5" y="842.2" font-size="12" text-anchor="middle" fill="#111" data-dim-value="6000">6000</text>
+<text x="772.2" y="842.2" font-size="12" text-anchor="middle" fill="#111" data-dim-value="5000">5000</text>
+<text x="1098.3" y="842.2" font-size="12" text-anchor="middle" fill="#111" data-dim-value="5000">5000</text>
+<text x="203.8" y="852.2" font-size="10" text-anchor="end" fill="#555" >轴线</text>
+</g>
+<g class="dim-row" data-axis="x" data-row="总尺寸">
+<line x1="209.8" y1="892.2" x2="1269.3" y2="892.2" stroke="#111" stroke-width="0.8"/>
+<line class="extension" x1="217.8" y1="768.2" x2="217.8" y2="899.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="212.8" y1="897.2" x2="222.8" y2="887.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="1261.3" y1="768.2" x2="1261.3" y2="899.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="1256.3" y1="897.2" x2="1266.3" y2="887.2" stroke="#111" stroke-width="1.6"/>
+<text x="739.6" y="886.2" font-size="12" text-anchor="middle" fill="#111" data-dim-value="16000">16000</text>
+<text x="203.8" y="896.2" font-size="10" text-anchor="end" fill="#555" >总尺寸</text>
+</g>
+<g class="dim-row" data-axis="y" data-row="洞口定位">
+<line x1="175.8" y1="770.2" x2="175.8" y2="102.0" stroke="#111" stroke-width="0.8"/>
+<line class="extension" x1="211.8" y1="762.2" x2="168.8" y2="762.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="170.8" y1="767.2" x2="180.8" y2="757.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="211.8" y1="423.0" x2="168.8" y2="423.0" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="170.8" y1="428.0" x2="180.8" y2="418.0" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="211.8" y1="305.7" x2="168.8" y2="305.7" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="170.8" y1="310.7" x2="180.8" y2="300.7" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="211.8" y1="110.0" x2="168.8" y2="110.0" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="170.8" y1="115.0" x2="180.8" y2="105.0" stroke="#111" stroke-width="1.6"/>
+<text x="169.8" y="592.6" font-size="12" text-anchor="middle" fill="#111" transform="rotate(-90 169.8 592.6)" data-dim-value="5200">5200</text>
+<text x="169.8" y="364.3" font-size="12" text-anchor="middle" fill="#111" transform="rotate(-90 169.8 364.3)" data-dim-value="1800">1800</text>
+<text x="169.8" y="207.8" font-size="12" text-anchor="middle" fill="#111" transform="rotate(-90 169.8 207.8)" data-dim-value="3000">3000</text>
+<text x="175.8" y="786.2" font-size="10" text-anchor="middle" fill="#555" >洞口定位</text>
+</g>
+<g class="dim-row" data-axis="y" data-row="轴线">
+<line x1="131.8" y1="770.2" x2="131.8" y2="102.0" stroke="#111" stroke-width="0.8"/>
+<line class="extension" x1="211.8" y1="762.2" x2="124.8" y2="762.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="126.8" y1="767.2" x2="136.8" y2="757.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="211.8" y1="566.5" x2="124.8" y2="566.5" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="126.8" y1="571.5" x2="136.8" y2="561.5" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="211.8" y1="370.9" x2="124.8" y2="370.9" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="126.8" y1="375.9" x2="136.8" y2="365.9" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="211.8" y1="110.0" x2="124.8" y2="110.0" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="126.8" y1="115.0" x2="136.8" y2="105.0" stroke="#111" stroke-width="1.6"/>
+<text x="125.8" y="664.3" font-size="12" text-anchor="middle" fill="#111" transform="rotate(-90 125.8 664.3)" data-dim-value="3000">3000</text>
+<text x="125.8" y="468.7" font-size="12" text-anchor="middle" fill="#111" transform="rotate(-90 125.8 468.7)" data-dim-value="3000">3000</text>
+<text x="125.8" y="240.4" font-size="12" text-anchor="middle" fill="#111" transform="rotate(-90 125.8 240.4)" data-dim-value="4000">4000</text>
+<text x="131.8" y="786.2" font-size="10" text-anchor="middle" fill="#555" >轴线</text>
+</g>
+<g class="dim-row" data-axis="y" data-row="总尺寸">
+<line x1="87.8" y1="770.2" x2="87.8" y2="102.0" stroke="#111" stroke-width="0.8"/>
+<line class="extension" x1="211.8" y1="762.2" x2="80.8" y2="762.2" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="82.8" y1="767.2" x2="92.8" y2="757.2" stroke="#111" stroke-width="1.6"/>
+<line class="extension" x1="211.8" y1="110.0" x2="80.8" y2="110.0" stroke="#888" stroke-width="0.6"/>
+<line class="dim-tick" x1="82.8" y1="115.0" x2="92.8" y2="105.0" stroke="#111" stroke-width="1.6"/>
+<text x="81.8" y="436.1" font-size="12" text-anchor="middle" fill="#111" transform="rotate(-90 81.8 436.1)" data-dim-value="10000">10000</text>
+<text x="87.8" y="786.2" font-size="10" text-anchor="middle" fill="#555" >总尺寸</text>
+</g>
+<text x="413.5" y="175.2" font-size="13" text-anchor="start" fill="#111" >160㎡手绘户型</text>
+<polygon points="1430,44 1419,96 1430,84 1441,96" fill="#111"/>
+<text x="1430.0" y="36.0" font-size="14" text-anchor="middle" fill="#111" >N 北</text>
+<text x="210.0" y="932.0" font-size="11" text-anchor="start" fill="#111" >比例尺 1:100 / 1:50</text>
+<rect x="210.0" y="942" width="65.2" height="7" fill="#111" stroke="#111"/>
+<text x="210.0" y="964.0" font-size="10" text-anchor="middle" fill="#111" >0</text>
+<rect x="275.2" y="942" width="65.2" height="7" fill="#ffffff" stroke="#111"/>
+<text x="275.2" y="964.0" font-size="10" text-anchor="middle" fill="#111" >1</text>
+<rect x="340.4" y="942" width="65.2" height="7" fill="#111" stroke="#111"/>
+<text x="340.4" y="964.0" font-size="10" text-anchor="middle" fill="#111" >2</text>
+<rect x="405.7" y="942" width="65.2" height="7" fill="#ffffff" stroke="#111"/>
+<text x="405.7" y="964.0" font-size="10" text-anchor="middle" fill="#111" >3</text>
+<rect x="470.9" y="942" width="65.2" height="7" fill="#111" stroke="#111"/>
+<text x="470.9" y="964.0" font-size="10" text-anchor="middle" fill="#111" >4</text>
+<text x="536.1" y="964.0" font-size="10" text-anchor="middle" fill="#111" >5m</text>
+<g class="title-block"><rect x="1140" y="914" width="332" height="62" fill="#fff" stroke="#111"/>
+<line x1="1140" y1="945" x2="1472" y2="945" stroke="#111"/>
+<line x1="1306" y1="945" x2="1306" y2="976" stroke="#111"/>
+<text x="1148.0" y="935.0" font-size="14" text-anchor="start" fill="#111" >图名：户型平面图</text>
+<text x="1148.0" y="966.0" font-size="12" text-anchor="start" fill="#111" >比例 1:100</text>
+<text x="1314.0" y="966.0" font-size="12" text-anchor="start" fill="#111" >单位 mm</text>
+</g>
+</svg>

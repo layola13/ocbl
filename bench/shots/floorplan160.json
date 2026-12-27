@@ -1,0 +1,712 @@
+{
+ "storey_height": 3000,
+ "unit": "mm",
+ "floors": {
+  "1F": {
+   "height": 3000,
+   "slab": 120.0
+  },
+  "2F": {
+   "height": 2800.0,
+   "slab": 120.0
+  }
+ },
+ "current_floor": "1F",
+ "walls": [
+  {
+   "id": "W1",
+   "p1": [
+    0.0,
+    0.0
+   ],
+   "p2": [
+    16000.0,
+    0.0
+   ],
+   "thickness": 240.0,
+   "wall_type": "外墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "straight",
+   "radius": null,
+   "bulge_side": 1,
+   "load_bearing": true,
+   "encloses": true,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  },
+  {
+   "id": "W2",
+   "p1": [
+    16000.0,
+    0.0
+   ],
+   "p2": [
+    16000.0,
+    10000.0
+   ],
+   "thickness": 240.0,
+   "wall_type": "外墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "straight",
+   "radius": null,
+   "bulge_side": 1,
+   "load_bearing": true,
+   "encloses": true,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  },
+  {
+   "id": "W3",
+   "p1": [
+    16000.0,
+    10000.0
+   ],
+   "p2": [
+    0.0,
+    10000.0
+   ],
+   "thickness": 240.0,
+   "wall_type": "外墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "straight",
+   "radius": null,
+   "bulge_side": 1,
+   "load_bearing": true,
+   "encloses": true,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  },
+  {
+   "id": "W4",
+   "p1": [
+    0.0,
+    10000.0
+   ],
+   "p2": [
+    0.0,
+    0.0
+   ],
+   "thickness": 240.0,
+   "wall_type": "外墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "straight",
+   "radius": null,
+   "bulge_side": 1,
+   "load_bearing": true,
+   "encloses": true,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  },
+  {
+   "id": "W5",
+   "p1": [
+    6000.0,
+    0.0
+   ],
+   "p2": [
+    6000.0,
+    10000.0
+   ],
+   "thickness": 120.0,
+   "wall_type": "内墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "straight",
+   "radius": null,
+   "bulge_side": 1,
+   "load_bearing": false,
+   "encloses": true,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  },
+  {
+   "id": "W6",
+   "p1": [
+    6000.0,
+    6000.0
+   ],
+   "p2": [
+    16000.0,
+    6000.0
+   ],
+   "thickness": 120.0,
+   "wall_type": "内墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "straight",
+   "radius": null,
+   "bulge_side": 1,
+   "load_bearing": false,
+   "encloses": true,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  },
+  {
+   "id": "W7",
+   "p1": [
+    11000.0,
+    6000.0
+   ],
+   "p2": [
+    11000.0,
+    10000.0
+   ],
+   "thickness": 120.0,
+   "wall_type": "内墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "straight",
+   "radius": null,
+   "bulge_side": 1,
+   "load_bearing": false,
+   "encloses": true,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  },
+  {
+   "id": "W8",
+   "p1": [
+    11000.0,
+    0.0
+   ],
+   "p2": [
+    11000.0,
+    6000.0
+   ],
+   "thickness": 120.0,
+   "wall_type": "内墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "straight",
+   "radius": null,
+   "bulge_side": 1,
+   "load_bearing": false,
+   "encloses": true,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  },
+  {
+   "id": "W9",
+   "p1": [
+    11000.0,
+    3000.0
+   ],
+   "p2": [
+    16000.0,
+    3000.0
+   ],
+   "thickness": 120.0,
+   "wall_type": "内墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "straight",
+   "radius": null,
+   "bulge_side": 1,
+   "load_bearing": false,
+   "encloses": true,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  },
+  {
+   "id": "W10",
+   "p1": [
+    0.0,
+    10000.0
+   ],
+   "p2": [
+    3000.0,
+    10000.0
+   ],
+   "thickness": 120.0,
+   "wall_type": "内墙",
+   "height": 3000,
+   "location": "中",
+   "kind": "arc",
+   "radius": 3012.5,
+   "bulge_side": 1,
+   "load_bearing": null,
+   "encloses": false,
+   "layer": "current",
+   "floor": "1F",
+   "locked": false,
+   "join": "平接"
+  }
+ ],
+ "openings": [
+  {
+   "id": "O11",
+   "host": "W5",
+   "kind": "平开门",
+   "offset": 2000,
+   "width": 900,
+   "height": 2100.0,
+   "sill": 0.0,
+   "flip": false,
+   "style": "",
+   "locked": false
+  },
+  {
+   "id": "O12",
+   "host": "W6",
+   "kind": "推拉门",
+   "offset": 1000,
+   "width": 1800,
+   "height": 2100.0,
+   "sill": 0.0,
+   "flip": false,
+   "style": "",
+   "locked": false
+  },
+  {
+   "id": "O13",
+   "host": "W1",
+   "kind": "平开门",
+   "offset": 2000,
+   "width": 1000,
+   "height": 2100.0,
+   "sill": 0.0,
+   "flip": false,
+   "style": "",
+   "locked": false
+  },
+  {
+   "id": "O14",
+   "host": "W3",
+   "kind": "落地窗",
+   "offset": 7000,
+   "width": 3000,
+   "height": 2400,
+   "sill": 0.0,
+   "flip": false,
+   "style": "",
+   "locked": false
+  },
+  {
+   "id": "O15",
+   "host": "W1",
+   "kind": "平开窗",
+   "offset": 8000,
+   "width": 1800,
+   "height": 1500.0,
+   "sill": 900.0,
+   "flip": false,
+   "style": "",
+   "locked": false
+  },
+  {
+   "id": "O16",
+   "host": "W2",
+   "kind": "推拉窗",
+   "offset": 3000,
+   "width": 1500,
+   "height": 1500.0,
+   "sill": 900.0,
+   "flip": false,
+   "style": "",
+   "locked": false
+  },
+  {
+   "id": "O17",
+   "host": "W4",
+   "kind": "飘窗",
+   "offset": 3000,
+   "width": 1800,
+   "height": 1500.0,
+   "sill": 900.0,
+   "flip": false,
+   "style": "",
+   "locked": false
+  },
+  {
+   "id": "O18",
+   "host": "W8",
+   "kind": "洞口",
+   "offset": 1500,
+   "width": 800,
+   "height": 2100.0,
+   "sill": 0.0,
+   "flip": false,
+   "style": "",
+   "locked": false
+  }
+ ],
+ "structures": [
+  {
+   "id": "S19",
+   "kind": "beam",
+   "p1": [
+    6000.0,
+    6000.0
+   ],
+   "p2": [
+    16000.0,
+    6000.0
+   ],
+   "width": 200,
+   "depth": 200.0,
+   "height": 400,
+   "shape": "rect",
+   "polygon_pts": [],
+   "elevation": 0,
+   "ref": "顶面",
+   "floor": "1F",
+   "locked": false
+  },
+  {
+   "id": "S20",
+   "kind": "column",
+   "p1": [
+    6000.0,
+    6000.0
+   ],
+   "p2": [
+    6000.0,
+    6000.0
+   ],
+   "width": 400,
+   "depth": 400,
+   "height": 3000,
+   "shape": "rect",
+   "polygon_pts": [],
+   "elevation": 0.0,
+   "ref": "顶面",
+   "floor": "1F",
+   "locked": false
+  },
+  {
+   "id": "S21",
+   "kind": "column",
+   "p1": [
+    11000.0,
+    6000.0
+   ],
+   "p2": [
+    11000.0,
+    6000.0
+   ],
+   "width": 400,
+   "depth": 400,
+   "height": 3000,
+   "shape": "rect",
+   "polygon_pts": [],
+   "elevation": 0.0,
+   "ref": "顶面",
+   "floor": "1F",
+   "locked": false
+  },
+  {
+   "id": "S22",
+   "kind": "flue",
+   "p1": [
+    15500.0,
+    500.0
+   ],
+   "p2": [
+    15500.0,
+    500.0
+   ],
+   "width": 400,
+   "depth": 400,
+   "height": 3000,
+   "shape": "rect",
+   "polygon_pts": [],
+   "elevation": 0.0,
+   "ref": "顶面",
+   "floor": "1F",
+   "locked": false
+  },
+  {
+   "id": "S23",
+   "kind": "pipe",
+   "p1": [
+    500.0,
+    9500.0
+   ],
+   "p2": [
+    500.0,
+    9500.0
+   ],
+   "width": 300,
+   "depth": 300,
+   "height": 2800.0,
+   "shape": "L",
+   "polygon_pts": [],
+   "elevation": 0.0,
+   "ref": "顶面",
+   "floor": "1F",
+   "locked": false
+  }
+ ],
+ "room_names": [
+  [
+   [
+    3000,
+    5000
+   ],
+   "客厅",
+   "房间",
+   true
+  ],
+  [
+   [
+    8500,
+    8000
+   ],
+   "主卧",
+   "房间",
+   true
+  ],
+  [
+   [
+    13500,
+    8000
+   ],
+   "次卧",
+   "房间",
+   true
+  ],
+  [
+   [
+    8500,
+    3000
+   ],
+   "餐厅",
+   "房间",
+   true
+  ],
+  [
+   [
+    13500,
+    4500
+   ],
+   "厨房",
+   "房间",
+   true
+  ],
+  [
+   [
+    13500,
+    1500
+   ],
+   "卫生间",
+   "房间",
+   true
+  ]
+ ],
+ "outdoor": [],
+ "splits": [],
+ "dimensions": [
+  {
+   "p1": [
+    0,
+    -800
+   ],
+   "p2": [
+    16000,
+    -800
+   ],
+   "mode": "线性",
+   "value": 16000,
+   "drives_wall": false
+  },
+  {
+   "p1": [
+    -800,
+    0
+   ],
+   "p2": [
+    -800,
+    10000
+   ],
+   "mode": "线性",
+   "value": 10000,
+   "drives_wall": false
+  }
+ ],
+ "annotations": [
+  {
+   "pt": [
+    3000,
+    9000
+   ],
+   "text": "160㎡手绘户型"
+  }
+ ],
+ "ref_lines": [],
+ "rooms": [
+  {
+   "name": "厨房",
+   "kind": "房间",
+   "net_area_m2": 14.054,
+   "gross_area_m2": 15.0,
+   "polygon": [
+    [
+     11000.0,
+     3000.0
+    ],
+    [
+     16000.0,
+     3000.0
+    ],
+    [
+     16000.0,
+     6000.0
+    ],
+    [
+     11000.0,
+     6000.0
+    ]
+   ]
+  },
+  {
+   "name": "卫生间",
+   "kind": "房间",
+   "net_area_m2": 14.054,
+   "gross_area_m2": 15.0,
+   "polygon": [
+    [
+     16000.0,
+     0.0
+    ],
+    [
+     16000.0,
+     3000.0
+    ],
+    [
+     11000.0,
+     3000.0
+    ],
+    [
+     11000.0,
+     0.0
+    ]
+   ]
+  },
+  {
+   "name": "客厅",
+   "kind": "房间",
+   "net_area_m2": 56.16,
+   "gross_area_m2": 60.0,
+   "polygon": [
+    [
+     6000.0,
+     10000.0
+    ],
+    [
+     0.0,
+     10000.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     6000.0,
+     0.0
+    ],
+    [
+     6000.0,
+     6000.0
+    ]
+   ]
+  },
+  {
+   "name": "次卧",
+   "kind": "房间",
+   "net_area_m2": 18.934,
+   "gross_area_m2": 20.0,
+   "polygon": [
+    [
+     11000.0,
+     6000.0
+    ],
+    [
+     16000.0,
+     6000.0
+    ],
+    [
+     16000.0,
+     10000.0
+    ],
+    [
+     11000.0,
+     10000.0
+    ]
+   ]
+  },
+  {
+   "name": "主卧",
+   "kind": "房间",
+   "net_area_m2": 18.934,
+   "gross_area_m2": 20.0,
+   "polygon": [
+    [
+     11000.0,
+     6000.0
+    ],
+    [
+     11000.0,
+     10000.0
+    ],
+    [
+     6000.0,
+     10000.0
+    ],
+    [
+     6000.0,
+     6000.0
+    ]
+   ]
+  },
+  {
+   "name": "餐厅",
+   "kind": "房间",
+   "net_area_m2": 28.02,
+   "gross_area_m2": 30.0,
+   "polygon": [
+    [
+     6000.0,
+     0.0
+    ],
+    [
+     11000.0,
+     0.0
+    ],
+    [
+     11000.0,
+     3000.0
+    ],
+    [
+     11000.0,
+     6000.0
+    ],
+    [
+     6000.0,
+     6000.0
+    ]
+   ]
+  }
+ ]
+}

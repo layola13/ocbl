@@ -12,3 +12,6 @@ __pycache__/
 *.mp4
 *.gif
 speed-report/
+*_frames/
+*_work/
+_build/

@@ -2309,6 +2309,26 @@ let uv_soup_regen m s =
   let nt = Array.length tidx / 3 in
   let out = Array.make (nt * 6) zero in
   let near = uv_near_new s in
+  (* exact-corner hash: reordered-but-identical triangles
+     (cleanup after load) hit here instead of the near
+     search, which is quadratic on large loaded meshes *)
+  let exact = ref None in
+  let exact_find corners =
+    let tbl = match !exact with
+      | Some t -> t
+      | None ->
+          let t = Hashtbl.create 4096 in
+          let i = ref 0 in
+          while !i + 5 < Array.length s do
+            let a = s.(!i) and b = s.(!i + 1) and c = s.(!i + 2) in
+            Hashtbl.replace t
+              (a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z) !i;
+            i := !i + 6
+          done;
+          exact := Some t; t in
+    let a = corners.(0) and b = corners.(1) and c = corners.(2) in
+    Hashtbl.find_opt tbl
+      (a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z) in
   let j = ref 0 in
   for ti = 0 to nt - 1 do
     let at = ti * 6 in
@@ -2327,10 +2347,17 @@ let uv_soup_regen m s =
       out.(at + 4) <- uv_soup_get s (!j + 4);
       out.(at + 5) <- uv_soup_get s (!j + 5)
     end else begin
-      let (found, uvs) = uv_near_look near corners in
-      j := found;
-      out.(at + 3) <- uvs.(0); out.(at + 4) <- uvs.(1);
-      out.(at + 5) <- uvs.(2)
+      match exact_find corners with
+      | Some found ->
+          j := found;
+          out.(at + 3) <- uv_soup_get s (found + 3);
+          out.(at + 4) <- uv_soup_get s (found + 4);
+          out.(at + 5) <- uv_soup_get s (found + 5)
+      | None ->
+          let (found, uvs) = uv_near_look near corners in
+          j := found;
+          out.(at + 3) <- uvs.(0); out.(at + 4) <- uvs.(1);
+          out.(at + 5) <- uvs.(2)
     end;
     j := !j + 6
   done;

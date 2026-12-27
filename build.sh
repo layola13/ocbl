@@ -12,7 +12,7 @@ cp "$LIB/json.ml" "$LIB/plugin_sdk.ml" blender_common.ml server.ml bob_cli.ml sp
 cp src/*.ml src/bvh_kernel.c src/denoise_kernel.c src/trace_kernel.c src/eval_hot_kernel.c src/fast_kernel.c "$stage/"
 if [ -z "${BOB_SKIP_SERVER:-}" ]; then
 (cd "$stage" && ocamlopt -ccopt -static -ccopt -s -ccopt -Wl,--no-export-dynamic -ccopt -O3 -ccopt -ffp-contract=off -ccopt -fno-math-errno -thread -o "$OLDPWD/server" unix.cmxa \
-  threads.cmxa json.ml plugin_sdk.ml math.ml eval_kernel.ml mesh.ml csg.ml num.ml real.ml rig.ml anim.ml at.ml blend.ml cli.ml conv.ml decimate.ml export.ml fbx.ml files.ml flat.ml gauge.ml inset.ml lang.ml main.ml mend.ml ops.ml packed.ml read.ml render.ml text.ml unwrap.ml uv.ml blender_common.ml server.ml bvh_kernel.c denoise_kernel.c trace_kernel.c eval_hot_kernel.c fast_kernel.c -cclib -lm -cclib -lpthread)
+  threads.cmxa json.ml plugin_sdk.ml math.ml eval_kernel.ml mesh.ml csg.ml num.ml real.ml rig.ml anim.ml at.ml blend.ml cli.ml conv.ml decimate.ml export.ml fbx.ml files.ml flat.ml gauge.ml inset.ml lang.ml main.ml mend.ml ops.ml packed.ml read.ml render.ml text.ml unwrap.ml uv.ml vector2d.ml constraint_engine.ml blender_common.ml server.ml bvh_kernel.c denoise_kernel.c trace_kernel.c eval_hot_kernel.c fast_kernel.c -cclib -lm -cclib -lpthread)
 chmod +x server
 echo "built: server"
 ls -la server
@@ -369,6 +369,8 @@ int main(int argc, char **argv) {
   } else if (!strcmp(argv[1], "convert")) {
     int r = lazy_convert(argc, argv);
     if (r >= 0) return r;
+  } else if (!strcmp(argv[1], "vector2d")) {
+    /* fall through to caml_main */
   } else if (!strcmp(argv[1], "eval")
              || !strcmp(argv[1], "render")) {
     int r = lazy_eval(argc, argv);
@@ -388,7 +390,7 @@ int main(int argc, char **argv) {
   return 0;
 }
 EOF
-(cd "$stage" && ocamlopt -w -11 -ccopt -static -ccopt -s -ccopt -Wl,--no-export-dynamic -ccopt -O3 -ccopt -ffp-contract=off -ccopt -fno-math-errno -thread -o "$OLDPWD/bob" bob_main.c unix.cmxa threads.cmxa math.ml eval_kernel.ml mesh.ml csg.ml num.ml real.ml rig.ml anim.ml at.ml blend.ml cli.ml conv.ml decimate.ml export.ml fbx.ml files.ml flat.ml gauge.ml inset.ml lang.ml main.ml mend.ml ops.ml packed.ml read.ml render.ml text.ml unwrap.ml uv.ml spec_text.ml blender_common.ml bob_cli.ml bvh_kernel.c denoise_kernel.c trace_kernel.c eval_hot_kernel.c fast_kernel.c -cclib -lm -cclib -lpthread)
+(cd "$stage" && ocamlopt -w -11 -ccopt -static -ccopt -s -ccopt -Wl,--no-export-dynamic -ccopt -O3 -ccopt -ffp-contract=off -ccopt -fno-math-errno -thread -o "$OLDPWD/bob" bob_main.c unix.cmxa threads.cmxa math.ml eval_kernel.ml mesh.ml csg.ml num.ml real.ml rig.ml anim.ml at.ml blend.ml cli.ml conv.ml decimate.ml export.ml fbx.ml files.ml flat.ml gauge.ml inset.ml lang.ml main.ml mend.ml ops.ml packed.ml read.ml render.ml text.ml unwrap.ml uv.ml vector2d.ml constraint_engine.ml spec_text.ml blender_common.ml bob_cli.ml bvh_kernel.c denoise_kernel.c trace_kernel.c eval_hot_kernel.c fast_kernel.c -cclib -lm -cclib -lpthread)
 chmod +x bob
 echo "built: bob"
 ls -la bob

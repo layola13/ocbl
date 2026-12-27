@@ -856,6 +856,7 @@ type scene = { mutable parts : (string * part) list;
                mutable light_at : vec; mutable light_power : float;
                mutable cam_at : vec; mutable cam_look : vec; mutable fov : float;
                mutable cam_set : bool; mutable cam_ortho : bool;
+               mutable cam_ortho_h : float;
                mutable transparent : bool; mutable view : int;
                mutable held_bbox : (Math.v3 * Math.v3) option;
                mutable held_view : Math.v3 option;
@@ -874,7 +875,8 @@ type scene = { mutable parts : (string * part) list;
                mutable air_low : float; mutable air_wet : float;
                mutable air_t : float; mutable air_fps : float;
                mutable gain : float;
-               mutable hdri_rot : float; mutable denoise : bool;
+               mutable hdri_rot : float; mutable skybox_strength : float;
+               mutable denoise : bool;
                mutable ground_shader : string; mutable ground_color2 : vec;
                mutable ground_scale : float; mutable ground_bump : float;
                mutable ground_clearcoat : float;
@@ -913,7 +915,7 @@ let default_rworld : Render.world =
     sweep = Math.zero; room = Math.zero }
 let scene = { parts=[]; light_at=(-3.,-4.,5.); light_power=900.;
               cam_at=(4.,-6.,4.); cam_look=(0.,0.,0.); fov=40.; cam_set=false;
-              cam_ortho=false; transparent=false; view=0;
+              cam_ortho=false; cam_ortho_h=0.; transparent=false; view=0;
               held_bbox=None; held_view=None; stats_spp_mul=1;
               cam_aperture=0.; cam_focus=0.;
               render_size=(640,480); spp=32; frames=1; fps=30.; shutter=0.; clips=[];
@@ -921,7 +923,7 @@ let scene = { parts=[]; light_at=(-3.,-4.,5.); light_power=900.;
               hdri_path=""; air_much=0.; air_size=1.; air_rain=false;
               air_wind=(0.,0.,0.); air_gust=0.4; air_lit=false; air_low=0.;
               air_wet=0.; air_t=0.; air_fps=30.; gain=0.;
-              hdri_rot=0.; denoise=true; ground_shader="";
+              hdri_rot=0.; skybox_strength=1.; denoise=true; ground_shader="";
               ground_color2=(0.1,0.1,0.1); ground_scale=(-4.); ground_bump=0.;
               ground_clearcoat=0.; ground_snow=0.; ground_lit=0.;
               ground_wear=0.; ground_rough_var=0.;
@@ -1532,6 +1534,44 @@ let part_of = function
   | VPart p -> settle_part p | _ -> failwith "expected part"
 let kw args k d = match List.assoc_opt k args with Some v -> v | None -> d
 let kwnum args k d = num (kw args k (VNum d))
+
+(* vector2d (Flash-like) inside the plugin: scene is a
+   Vector2d.symbol; export/render go through the plugin paths
+   (Export.png/gif/y4m, SVG text), not standalone PIL. *)
+let vector2d_export (sym : Vector2d.symbol) ~out_dir ~prefix =
+  (try Unix.mkdir out_dir 0o755 with Unix.Unix_error _ -> ());
+  let frames_dir = Filename.concat out_dir (prefix ^ "_frames") in
+  (try Unix.mkdir frames_dir 0o755 with Unix.Unix_error _ -> ());
+  let write path data =
+    let oc = open_out_bin path in output_string oc data; close_out oc in
+  for f = 0 to sym.Vector2d.duration - 1 do
+    write (Filename.concat frames_dir
+             (Printf.sprintf "frame_%03d.svg" f))
+      (Vector2d.frame_svg sym f)
+  done;
+  let anim = Filename.concat out_dir (prefix ^ "_animated.svg") in
+  write anim (Vector2d.animated_svg sym);
+  let poster = Filename.concat out_dir (prefix ^ "_poster.png") in
+  let mid = Vector2d.rasterise sym (sym.Vector2d.duration / 2) in
+  write poster (Export.png 640 360 3 (Bytes.to_string mid));
+  let gif = Filename.concat out_dir (prefix ^ "_demo.gif") in
+  let oc = open_out_bin gif in
+  for f = 0 to sym.Vector2d.duration - 1 do
+    let img = Vector2d.rasterise sym f in
+    output_string oc (Export.gif 640 360 sym.Vector2d.fps
+                        (Bytes.to_string img) f);
+    if f + 1 = sym.Vector2d.duration then output_string oc "\x3b"
+  done;
+  close_out oc;
+  let y4m = Filename.concat out_dir (prefix ^ "_demo.y4m") in
+  let oc = open_out_bin y4m in
+  for f = 0 to sym.Vector2d.duration - 1 do
+    let img = Vector2d.rasterise sym f in
+    output_string oc (Export.y4m 640 360 sym.Vector2d.fps
+                        (Bytes.to_string img) (f = 0))
+  done;
+  close_out oc;
+  [frames_dir; anim; poster; gif; y4m]
 (* script colour value -> linear vec (sRGB vec / #rrggbb) *)
 let color_value v default = match v with
   | VVec c -> lin_color c
@@ -1792,6 +1832,8 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("world", [], ["top"; "horizon"; "bottom"; "color"; "strength"; "sun";
       "sun_strength"; "sun_color"; "sun_size"; "fog"; "fog_color";
       "fog_height"; "glow"; "glow_height"; "physical"; "hdri"; "rotation"]);
+    ("skybox", [s "path"], ["path"; "rotation"; "strength"]);
+    ("vector2d", [s "name"], ["out"; "prefix"]);
     ("render", [], ["size"; "spp"; "bounces"; "denoise"; "exposure";
       "ground"; "view"; "tonemap"; "studio"; "clamp"; "bloom"; "round";
       "lens"; "transparent"; "seed"; "threads"; "frames"; "fps";
@@ -4024,7 +4066,7 @@ and pose_then () : value =
                done;
                let timed = ["cycle";"pose";"jiggle";"reach";"rand";
                  "time";"frame";"fps";"frames";"clip";"t";
-                 "light";"camera";"render";"world";"ground";"sun";
+                 "light";"camera";"render";"world";"ground";"sun";"skybox";
                  "inst";"group";"del";"clips";"print";"load"] in
                let cacheable =
                  not (List.exists (fun nm -> List.mem nm timed) !ids)
@@ -5158,6 +5200,30 @@ and call name (args, kwargs) : value =
   | "len", [VStr str] -> VNum (float_of_int (String.length str))
   | "rand", [a] ->
       VNum (rand01 (num a) (kwnum kwargs "seed" 0.))
+  | "skybox", _ ->
+      (* equirectangular panorama backdrop: PNG (sRGB) or .hdr.
+         skybox(path, rotation=deg, strength=0..1): strength
+         blends the picture over the world gradient (0 = plain
+         gradient, 1 = full picture), so a film can fade the
+         sky in.  Sampled by the fast rasteriser, the path
+         tracer (env) and the legacy raymarcher alike. *)
+      let path = match args with
+        | VStr p :: _ -> p
+        | _ -> (match kw kwargs "path" VNone with
+                | VStr p -> p
+                | _ -> (match kw kwargs "hdri" VNone with
+                        | VStr p -> p
+                        | _ -> failwith (Printf.sprintf
+                            "%s: skybox: give the panorama path in quotes, skybox(\"sky.png\")"
+                            (pos_str !call_at)))) in
+      if path = "" then failwith (Printf.sprintf
+        "%s: skybox: empty panorama path" (pos_str !call_at));
+      scene.hdri_path <- path; scene.hdri <- None;
+      scene.hdri_rot <- kwnum kwargs "rotation" scene.hdri_rot;
+      scene.skybox_strength <-
+        clamp (kwnum kwargs "strength" 1.) 0. 1.;
+      scene.world_set <- true;
+      VNone
   | "world", _ ->
       (* upstream lang.rt world: sky=false, colours sRGB->linear *)
       let w = scene.rworld in
@@ -6344,8 +6410,29 @@ and call name (args, kwargs) : value =
        | _ -> ());
       scene.cam_focus <- kwnum kwargs "focus" scene.cam_focus;
       (match kw kwargs "ortho" VNone with
-       | VNum g -> scene.cam_ortho <- g <> 0. | _ -> ());
+       | VNum g -> scene.cam_ortho <- g <> 0.;
+           (* ortho=<extent m> (>1): explicit vertical extent, for
+              pixel-registered plan->3D; ortho=true: auto radius*1.1 *)
+           scene.cam_ortho_h <- (if g > 1. then g /. 2. else 0.)
+       | _ -> ());
       scene.cam_set <- true;
+      VNone
+  | "vector2d", targs ->
+      let name = match targs with
+        | VStr t :: _ -> t
+        | _ -> (match kw kwargs "name" VNone with
+                | VStr t -> t | _ -> "sa_sla_intro") in
+      let out = match kw kwargs "out" VNone with
+        | VStr t -> t | _ -> "bench/shots" in
+      let prefix = match kw kwargs "prefix" VNone with
+        | VStr t -> t | _ -> name in
+      let sym = match name with
+        | "sa_sla_intro" | "intro" -> Vector2d.intro_scene ()
+        | _ -> failwith ("vector2d: unknown scene " ^ name) in
+      let paths = vector2d_export sym ~out_dir:out ~prefix in
+      scene.log <- scene.log @
+        [Printf.sprintf "vector2d %s: %s" name
+           (String.concat " " paths)];
       VNone
   | "render", _ ->
       (match kw kwargs "size" VNone with
@@ -9369,7 +9456,7 @@ let run_script s =
                      done;
                      Hashtbl.replace ids_tbl start !ids;
                      !ids) in
-               let side = ["light";"camera";"render";"world";
+               let side = ["light";"camera";"render";"world";"skybox";
                  "ground";"sun";"photo";"fog";"snow";"rain";
                  "wind";"inst";"instance";"group";"del";
                  "remove";"clips";"jiggle";"print";"assert";
@@ -9974,7 +10061,7 @@ let render_legacy () =
     else vnorm right0 in
   let up = vcross right fwd in
   let ortho_h =
-    if scene.cam_ortho then radius *. 1.1 else 0. in
+    if scene.cam_ortho then (if scene.cam_ortho_h > 0. then scene.cam_ortho_h else radius *. 1.1) else 0. in
   let spp = max 1 scene.spp in
   (* deterministic per-pixel RNG *)
   let rng_state = ref 0 in
@@ -9990,15 +10077,20 @@ let render_legacy () =
     | Some path -> Some (picture_bytes path) | None -> None)
     (render_parts ()) in
   let sky rd =
+    let grad =
+      let t = clamp ((let (_,_,z)=rd in z) *. 0.5 +. 0.5) 0. 1. in
+      (0.75+.0.2*.t, 0.80+.0.15*.t, 0.88+.0.10*.t) in
     match hdri_bytes with
     | Some tex ->
         let (x,y,z) = rd in
-        let u = (atan2 y x /. (2.*.Float.pi)) +. 0.5 in
+        let u = (atan2 y x /. (2.*.Float.pi)) +. 0.5
+                +. scene.hdri_rot /. 360. in
         let v = acos (clamp z (-1.) 1.) /. Float.pi in
-        sample_tex tex u v
-    | None ->
-        let t = clamp ((let (_,_,z)=rd in z) *. 0.5 +. 0.5) 0. 1. in
-        (0.75+.0.2*.t, 0.80+.0.15*.t, 0.88+.0.10*.t) in
+        let (r,g,b) = sample_tex tex u v in
+        let k = scene.skybox_strength in
+        let (gr,gg,gb) = grad in
+        (gr +. (r-.gr)*.k, gg +. (g-.gg)*.k, gb +. (b-.gb)*.k)
+    | None -> grad in
   let shade p part n rd depth =
     (* soft shadow: jitter light position when spp > 1 *)
     let lp = if spp > 1 then
@@ -10189,8 +10281,36 @@ let grain_of (p : part) (plo : Math.v3) (phi : Math.v3) =
    warned loudly once, as upstream.  Hair strands are not drawn
    as segments yet (fur parts draw as their skin; labelled). *)
 external fast_render_c : float array -> float array -> float array ->
-  float array -> Bytes.t -> float array -> unit
+  float array -> Bytes.t -> float array -> float array -> unit
   = "caml_fast_render_bc" "caml_fast_render"
+(* skybox picture cache across frames: (path, size, mtime) ->
+   (w, h, linear rgb floats).  Reloading + converting a
+   1774x887 panorama per frame would dwarf the raster. *)
+let sky_cache : (string * int * float * int * int * float array)
+    option ref = ref None
+let sky_pixels () =
+  if scene.hdri_path = "" || scene.skybox_strength <= 0.
+  then (0, 0, [||])
+  else begin
+    let st = try Unix.stat scene.hdri_path
+      with Unix.Unix_error _ ->
+        failwith (Printf.sprintf
+          "can't read the picture %s: No such file or directory (os error 2)"
+          scene.hdri_path) in
+    match !sky_cache with
+    | Some (p, sz, mt, w, h, px)
+      when p = scene.hdri_path && sz = st.Unix.st_size
+           && mt = st.Unix.st_mtime -> (w, h, px)
+    | _ ->
+        let (w, h, px) = load_picture ~srgb:true scene.hdri_path in
+        let arr = Array.make (w * h * 3) 0. in
+        Array.iteri (fun i c ->
+          arr.(i*3) <- c.Math.x; arr.(i*3+1) <- c.Math.y;
+          arr.(i*3+2) <- c.Math.z) px;
+        sky_cache := Some (scene.hdri_path, st.Unix.st_size,
+                           st.Unix.st_mtime, w, h, arr);
+        (w, h, arr)
+  end
 let render_fast () =
   let t0 = Unix.gettimeofday () in
   if (scene.shutter > 0. || scene.air_much > 0.
@@ -10531,6 +10651,7 @@ let render_fast () =
   let nthreads = if !Render.threads_want > 0
                  then min !Render.threads_want 16
                  else min (Render.core_count ()) 16 in
+  let (sky_w, sky_h, sky_px) = sky_pixels () in
   let params = [|
     float_of_int w; float_of_int h;
     pos.Math.x; pos.Math.y; pos.Math.z;
@@ -10538,7 +10659,7 @@ let render_fast () =
     up.Math.x; up.Math.y; up.Math.z;
     fwd.Math.x; fwd.Math.y; fwd.Math.z;
     tan (scene.fov *. Float.pi /. 360.); aspect;
-    (if scene.cam_ortho then radius *. 1.1 else 0.);
+    (if scene.cam_ortho then (if scene.cam_ortho_h > 0. then scene.cam_ortho_h else radius *. 1.1) else 0.);
     gz; (if ground_on then 1. else 0.); gcr; gcg; gcb;
     scene.ground_rough;
     world.Render.top.Math.x; world.Render.top.Math.y;
@@ -10555,10 +10676,12 @@ let render_fast () =
     (let (_, g, _) = scene.sun_color in g);
     (let (_, _, b) = scene.sun_color in b);
     exposure; (if scene.transparent then 1. else 0.);
-    float_of_int nthreads; 1.0 |] in
+    float_of_int nthreads; 1.0;
+    float_of_int sky_w; float_of_int sky_h;
+    scene.hdri_rot /. 360.; scene.skybox_strength |] in
   let ch = if scene.transparent then 4 else 3 in
   let img = Bytes.create (w * h * ch) in
-  fast_render_c tris mats lights_arr params img insts;
+  fast_render_c tris mats lights_arr params img insts sky_px;
   scene.render_stats <- Printf.sprintf
     "render %dx%d drawn (--fast) spp=%d bounces=%d tris=%d lights=%d threads=%d bvh=0.0ms trace=%.1fms denoise=0.0ms"
     w h (max 1 scene.spp * scene.stats_spp_mul) scene.bounces
@@ -11057,7 +11180,7 @@ let render () =
                   else Math.norm right0 in
       let up = Math.norm (Math.cross right fwd) in
       let focus0 = Math.len (Math.sub target pos) in
-      let ortho_h = ref (radius *. 1.1) and pos = ref pos in
+      let ortho_h = ref (if scene.cam_ortho_h > 0. then scene.cam_ortho_h else radius *. 1.1) and pos = ref pos in
       if not scene.cam_set && have_parts && scene.frames <= 1
          && scene.shutter <= 0. then begin
         let ty = tan (scene.fov *. 0.5 *. Float.pi /. 180.) *. 0.8 in
@@ -11252,7 +11375,8 @@ let render () =
        let (ew, eh, px) = load_picture ~srgb:false scene.hdri_path in
        scene.hdri <- Some (ew, eh, px);
        Render.set_env (Some (Render.make_env ew eh px
-         scene.rworld.Render.strength scene.hdri_rot))
+         (scene.rworld.Render.strength *. scene.skybox_strength)
+         scene.hdri_rot))
      end else Render.set_env None);
     let rscene : Render.scene =
       { Render.bvh;
@@ -11416,7 +11540,7 @@ let visibility () =
     Math.norm (if Math.len right0 < 1e-6 then Math.v3 1. 0. 0.
                else right0) in
   let up = Math.norm (Math.cross right fwd) in
-  let ortho_h = ref (radius *. 1.1) and pos = ref pos in
+  let ortho_h = ref (if scene.cam_ortho_h > 0. then scene.cam_ortho_h else radius *. 1.1) and pos = ref pos in
   if not scene.cam_set && ntris > 0 && scene.frames <= 1
      && scene.shutter <= 0. then begin
     let ty = tan (deg (scene.fov *. 0.5)) *. 0.8 in
@@ -11675,7 +11799,7 @@ let reset () =
   scene.light_at <- (-3.,-4.,5.);
   scene.light_power <- 900.; scene.cam_at <- (4.,-6.,4.);
   scene.cam_look <- (0.,0.,0.); scene.fov <- 40.; scene.cam_set <- false;
-  scene.cam_ortho <- false; scene.transparent <- false;
+  scene.cam_ortho <- false; scene.cam_ortho_h <- 0.; scene.transparent <- false;
   scene.view <- 0; scene.stats_spp_mul <- 1;
   (* held_bbox/held_view survive reset: film frames/moments
      re-run the script; eval_script clears them per call *)
@@ -11686,7 +11810,7 @@ let reset () =
   clip_index := 0; done_stmts := []; jiggle_again := 0;
   jiggle_asked := None; call_depth := 0;
   scene.hdri <- None; scene.hdri_path <- "";
-  scene.hdri_rot <- 0.; scene.gain <- 0.;
+  scene.hdri_rot <- 0.; scene.skybox_strength <- 1.; scene.gain <- 0.;
   scene.air_much <- 0.; scene.air_size <- 1.; scene.air_rain <- false;
   scene.air_wind <- (0.,0.,0.); scene.air_gust <- 0.4;
   scene.air_lit <- false; scene.air_low <- 0.; scene.air_wet <- 0.;

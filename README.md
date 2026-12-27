@@ -2369,3 +2369,245 @@ Round 26 (2026-12-27, speed first, CPU only, no GPU):
   convert FBX units default, glTF TEXCOORD still dropped
   on load, no Blender import check (fbx_blender.py needs
   Blender, absent). CPU only, uncommitted, SA doc only.
+
+## vector2d Flash-like vector 2D animation (2026-12-27)
+
+`bench/shots/vector2d.py`: Flash/Animate-style model - vector shapes
+(rect/circle/ellipse/polygon/bezier path, solid/linear-gradient fill,
+stroke), symbols/movieclips with nested timelines (instance plays its
+own loop/clamped timeline inside parent), layers, keyframes, motion
+tween (position/scale/rotation/opacity + easing linear/ease-in/out/
+in-out/bounce/back), shape tween (polygon point interpolation, point
+count mismatch loudly rejected), frame labels, loop, onion-skin
+sampling. Export SVG per frame, animated SVG (CSS frame stepping),
+GIF/MP4 via PIL rasterisation + ffmpeg at 640x360.
+Demo 5s/60f/12fps: character symbol (12f walk cycle, nested) walks/
+bounces across, sun rays rotate, clouds parallax two speeds, ball
+shape-tweens square<->round with bounce easing. Products
+`vector2d_demo.gif` 309,982B, `vector2d_demo.mp4` 87,900B (5.0s),
+`vector2d_animated.svg` 253,009B, `vector2d_frames/` 60 SVG,
+`vector2d_poster.png`. `test_vector2d.py` PASS (tween values, easing,
+shape-tween points, nesting/loop/clamp, labels, onion skin, SVG
+content, export files). Residuals: no GUI editor, no ActionScript,
+no bone IK yet, rasterisation approximation (bezier flattening,
+gradient mask clip, stroke joins). CPU only, uncommitted, ocbl
+submission postponed.
+
+## 手绘户型矢量编辑器 H001-H150 + 门窗素材 (2026-12-27)
+
+`bench/shots/floorplan_editor.py` 按酷家乐手动画户型图规则手册
+(H001-H150, 24验收) 实现矢量层编辑器, 集成 vector2d
+(`to_vector2d()` 墙/门窗转 Polygon Symbol)。
+**所有墙都有厚度** (用户令): 外墙默认240/内墙120/矮墙120mm,
+零/负厚响亮拒绝, SVG 墙为厚多边形非线, 房间净面积扣墙厚
+(inset), 洞口贯穿全墙厚切割。
+墙: 直/矩形/弧(半径/弦高, R<c/2无解拒)/斜, 定位线中内外交替,
+正交锁, 吸附端点/交点/参考线, 拆分(端点/穿洞拒, 门窗重锚)/
+连接(厚高承重不一致拒)/对齐/锁定(墙门窗混锁拒), 改长固定端/
+改厚锚面/表达式/矮墙转换/超层高同步确认。
+房间闭合检测: 平面面提取(T接/交点拆边), 自由端诊断, 房名/类型/
+默认无顶, 仅地面/顶墙地分房, 楼板分割/降板, 外部区域穿越拒。
+**门窗矢量素材** `Asset`: 平开门(单/双, 开启弧线+门扇厚40)/
+推拉门/折叠门/口袋门/洞口; 平开窗/推拉窗/固定窗/落地窗/飘窗/
+弧窗, 每种参数化平面+立面符号, 锚定宿主墙(凭空/穿墙/重叠/
+异形墙开洞拒), 开启净空 swing_check, SVG 用素材绘制。
+梁/柱(方圆)/烟道/包管(L/U/回字), 尺寸线性/对齐(标注不驱动墙),
+多层增层/对齐平移+残差, 整户翻转(门手性翻, 定制件另验清单),
+复制基点落位, 原始/新建/拆除层+同位拆建保留两项, undo/redo。
+H001-H150 全注册: 可执行真判, 需GUI/账号/底图/素材/三维的
+UNKNOWN 带因, 无假PASS。160㎡验收 `build_home160()` 程序化绘制:
+10墙8洞口6房(客厅净56.16/主卧18.93/次卧18.93/餐厅28.02/
+厨房14.05/卫生间14.05, 毛合计160), 封闭无自由端,
+`floorplan160.svg` 10516B + `floorplan160.json` 9746B,
+evaluate PASS78/UNKNOWN62/NA10。`test_floorplan_editor.py` PASS
+(B01净10.80/B02弧/B03斜5000/B05拆穿洞/B06对齐, 素材14种)。
+残差: 无GUI拖拽/底图临摹/异形墙轮廓/异形柱/跨层洞窗实测,
+净面积 inset 近似(非凸房), 单价/素材库无。CPU only, 未提交,
+ocbl 提交延后。
+
+## 彩平图质量户型图 + 家具矢量素材库 (2026-12-27)
+
+用户给参考图要这种质量: `bench/shots/furniture_assets.py` 家具
+参数化平面素材库 (双人床/床头柜/衣柜/书桌/沙发L形/餐桌椅/
+电视柜/绿植/马桶/面盆/淋浴/灶台/水槽/阳台桌椅/房名面积卡)
++ 木地板条纹/客厅地砖/湿区砖填充 + 双后端画布 (同一场景
+SVG矢量 + PIL PNG 逐几何一致, 无 rsvg/inkscape/cairosvg 时
+PNG 由 PIL 出)。`gen_floorplan_hq.py` 南向四居160㎡
+14400x10600+阳台4600x1600 四房两厅两卫, 厚深墙/门开启弧/
+窗双线符号/四边真mm尺寸 (顶3650+3150+1850+2100+3650=14400,
+左4150+2600+3850=10600, 右4650+5950, 底5000+5750+3650)/
+指北针/比例尺/页脚面积注。产物 `floorplan_hq160.svg` +
+`floorplan_hq160.png` 2380x2352, 目检迭代两轮无重叠黑块。
+test_floorplan_editor PASS, test_vector2d PASS。未提交, ocbl延后。
+
+vector2d integrated into plugin (2026-12-27): canonical engine now
+`src/vector2d.ml` (OCaml, compiled by build.sh into server+bob),
+Python bench file is reference mirror only. Scene/export/render path:
+`Blender_common.vector2d_export` writes frame SVGs + animated SVG +
+poster PNG (Export.png) + GIF (Export.gif) + Y4M (Export.y4m);
+DSL builtin `vector2d("sa_sla_intro", out=..., prefix=...)` in .pipe
+scripts; CLI `bob vector2d sa_sla_intro --out-dir DIR --prefix P`.
+SA/SLA intro made with our Blender: `Vector2d.intro_scene` 72f/12fps/
+6s 640x360 - SA back-ease title, SLA slide-in, SAFE ASM, SLA > SA,
+COMPILE FAST, shape-tween morph, particles symbol, bars; stroke-font
+text. Products bench/shots/sa_sla_intro_demo.gif 1,268,219B,
+sa_sla_intro.mp4 146,688B 6.0s (ffmpeg from plugin Y4M),
+sa_sla_intro_animated.svg 788,292B, sa_sla_intro_frames/ 72 SVG,
+sa_sla_intro_poster.png 18,021B. Raster scanline+stroke-stamp:
+export 62s -> 10.7s wall under load. Residuals: no GUI editor, no
+ActionScript, no bone IK, stroke-font text, raster approximation.
+CPU only, uncommitted, ocbl submission postponed.
+
+## 2D vector engine = SVG encapsulated (2026-12-27)
+`bench/shots/vector_engine.py`: display-list Recorder (section marks)
+-> animated SVG directly (CSS keyframes, transform-box fill-box;
+growth scale-extrude/pop/fade, hand-draw stroke-dash trace + colour
+fade), static SVG via SvgCanvas, PNG via PIL raster of same geometry,
+GIF/MP4 via ffmpeg. Support matrix `bench/shots/VECTOR_ENGINE_SUPPORT.md`
+(32 features PASS/PASS-lite/subset, GUI/ActionScript/native-CJK UNKNOWN).
+HQ floorplan animations: `floorplan_growth.svg` 92,850B,
+`floorplan_handdraw.svg` 132,788B, 15s, 673 ops. test_vector_engine PASS.
+一笔一划全彩: `gen_floorplan_stroke.py` draws every one of the 673 HQ
+ops stroke-by-stroke (walls thick centreline -> windows -> doors ->
+furniture outlines -> flooring wash/plank lines -> furniture colour ->
+labels -> dims -> title/footer), pen tip following; one schedule ->
+`floorplan_stroke.svg` (animated SVG CSS dash/opacity/pen track,
+457,003B) + `floorplan_stroke.mp4` 584,374B 720x712 12fps 40.2s +
+`floorplan_stroke.gif` 894,479B. Final frame pixel-identical to
+all-ops replay of the HQ scene (pen gone).
+
+## physics2d Box2D-like 2D physics (2026-12-27)
+`bench/shots/physics2d.py`: encapsulated API World/add_ball/add_box/
+add_static_box/add_spring/step. Backend pymunk 7.4.0 (Chipmunk2D,
+Box2D-class) via `pip install pymunk pillow` in venv; built-in
+box2d-lite fallback (gravity/collision/restitution/friction/spring)
+when pymunk absent, verified ball rests y=317. Demo
+`gen_physics_demo.py`: 26 bodies fall/stack/bounce in room + SA spring
+pair, 640x360 8s 24fps, physics_demo.svg (SMIL) / .gif / .mp4.
+
+## round32 fast speed + glTF TEXCOORD load (2026-12-27)
+- Plain meaning: fast preview renders the same picture
+  (PNG byte-identical before/after on both scenes) about
+  10-14% quicker on the bigger workloads; small 360p
+  Cornell is startup/eval-bound and flat. Not 1:1.
+- Profile (BOB_FAST_TIMING=1, new env-gated per-phase log
+  to /tmp/bob_fast_timing.log; stderr is captured by the
+  CLI): Cornell 480x360 shadow ~3ms / raster ~29-61ms /
+  shade ~22-43ms; game 320x320 shadow ~7ms / raster
+  ~19-32ms / shade ~7-9ms (load 1.2-1.7, 4 threads).
+- C kernel wins (src/fast_kernel.c): shadow-map build
+  row-band parallel when tris < 8192 (fill dominates;
+  many-tri scenes stay single-threaded because bands
+  re-project every tri), per-instance glass flag hoisted
+  out of the tri loop, per-light constants (normalised
+  dir, spot cos) hoisted out of shade_point, PCF integer
+  sum with row pointers, tri/inst id buffers memset -1,
+  bary/hdr malloc instead of calloc (written before read).
+  Rejected after measuring: to_byte threshold binary
+  search replacing exp2f/log2f (no win, changed bytes).
+- Same-machine alternating medians, load ~1.6-4.8
+  (shared box, indicative): Cornell 800x600 fast
+  0.456 -> 0.393s (-14%), game 320x320 12f fast
+  1.982 -> 1.729s (-13%), game 320x320 1f
+  0.281 -> 0.254s (-10%), Cornell 360p 0.193 -> 0.191s
+  (flat). Oracle Bob 1.3.1 dist --preview (upstream has
+  no --fast; preview is its drawing mode): Cornell
+  480x360 3.901s, game 320x320 0.753s, load ~6.4.
+- Residual fixed: glTF TEXCOORD_0 was dropped on load.
+  src/read.ml now keeps it like OBJ vt (per-face-corner,
+  v flipped to internal v-up, flip/strip/fan order follows
+  faces). Synthetic 1-tri GLB roundtrip: uv
+  (0,1)(1,1)(0,0) preserved exactly; before-binary export
+  had no TEXCOORD_0. src/mesh.ml uv_soup_regen gained an
+  exact-corner hash so reordered identical triangles skip
+  the near search. Note: load(parts=true) of the full
+  game GLB is >60s both before and after (pre-existing
+  cleanup cost, not this change).
+- Checks: 42/42 examples verbatim vs 3cf03907 oracle;
+  game_character --scene GLB byte-identical 863,264B cmp
+  clean vs oracle dist; upstream test_fbx.py 19/19;
+  Cornell/game fast PNG byte-identical before/after.
+  Full build.sh incl server OK. CPU only, default fast
+  360p, uncommitted, SA kernel doc only, ocbl submission
+  postponed by user.
+- Residuals: true GI still ambient/bounce-floor approx,
+  hair curl/clump/tip, film flicker, denoiser right edge,
+  large-GLB load cleanup cost, no Blender FBX import check.
+
+## scene display-list format v1 + JSON round-trip (2026-12-27)
+`bench/shots/SCENE_FORMAT.md`: format spec for the recorded display
+list (format/version fields, units mm vs px, top-left origin y-down,
+angle degrees east/clockwise, canvas, ops with id/seq/section/layer,
+kind rect/ellipse/circle-alias/line/polygon/arc/text/text_rot/path,
+named geometry, style fill/stroke/stroke_width/opacity/radius/
+font_size/anchor/bold; image ops not serialisable in v1, loud error).
+Implementation in `bench/shots/vector_engine.py`
+(ops_to_scene_dict/scene_dict_to_ops/export_scene_json/
+import_scene_json). HQ plan exported `bench/shots/floorplan_hq160.json`
+182,114B, 673 ops; `test_scene_format.py` PASS: reimport -> re-export
+JSON identical, replayed SVG element-for-element identical to direct
+replay and present in shipped floorplan_hq160.svg.
+test_vector_engine PASS. Uncommitted, ocbl submission postponed.
+
+## skybox + glass + detailed doors/windows + safety constraints (2026-12-27)
+- Engine `skybox(path, rotation=deg, strength=0..1)`: equirect
+  panorama (PNG sRGB or .hdr) as background + dampened ambient in
+  fast rasteriser (bilinear, u wrap, picture cache across frames),
+  path tracer env, and legacy raymarcher; strength blends over the
+  world gradient and accepts keys() fades. Spec text updated.
+  User Shanghai panorama (JPEG bytes under .png name, converted to
+  true PNG) at `bench/shots/assets/shanghai_skybox.png`; test
+  `bench/shots/skybox_test.png` skyline through transparent glass.
+- Fast glass alpha semantics fixed: alpha is opacity (blend weight
+  alpha+fresnel, was inverted 1-alpha). Window/shower glass
+  alpha=0.18/0.25, see skybox/outside through windows.
+- Fast near-plane triangle clipping: big floor/wall triangles with
+  a vertex behind the eye now draw their visible part (was whole
+  tri skipped, blue skybox floor hole in first-person frames).
+- Film generator: detailed window units (outer frame, mullions,
+  transom, sash rails, lever handle, sill board), detailed doors
+  (frame, architrave both faces, threshold, raised panels both
+  faces, lever handles + escutcheon, 3 hinges; front/kitchen/
+  main-bed swing for camera), shower glass partition + door
+  (dry/wet), IP44 splash covers, TV/cabinet/fridge/network
+  sockets, ceiling panels with duct corridors + light cove +
+  downlights + access panels, rodent prevention (22 penetration
+  seal collars, toe-kick plinths, drain grates/flaps, capped spare
+  conduits, vent mesh), gas meter on balcony + yellow exposed pipe
+  to stove/water heater, shutoff valves, leak detector, hood flue
+  check valve + shaft.
+- Checker `check_concealed_constraints.py`: 63/63 PASS (plate
+  layering/termination/vertical drops, water-electric separation
+  and crossing order, low-joint drip avoidance, wet-zone/IP44,
+  dry/wet separation, TV/wardrobe/door-swing/kitchen detail,
+  ceiling/cove/downlight/access, rodent, gas/flue). Violations
+  found and fixed in geometry, not thresholds: north trunk rerouted
+  off ceiling-PPR parallel, K06 light circuit above water, kitchen
+  socket out of window opening/fridge, wardrobe depth vs switch,
+  DB out of door swing, basin vs shower overlap, lamp/downlight
+  off ducts.
+
+## constraint engine OCaml port (2026-12-27)
+- `src/constraint_engine.ml` (in build.sh server+bob lists): rule
+  registry parsed from manual+supplement with I1-I12 corrections
+  (248 base -> 341 total / 23 cats), parameter-contract missing
+  inputs, geometry/tolerance primitives (cmp_min/max uncertainty,
+  aabb, seg_cross, swept_sector_hit, grid_path/reachable,
+  pipe_slope/datum, drainage pits, support_trace, sound_sum),
+  Engine evaluate (no checker / checker error / PASS-with-missing
+  -> UNKNOWN, never fake green), incremental dependency closure,
+  release gate, repair trial/permission/apply + undo/redo, five
+  solver tiers, summarise/conflict set. Minimal JSON parser for
+  scene/contract input.
+- `Concealed` module: the film's 63 concealed-works rules
+  recomputed in OCaml from the generator scene JSON
+  (`bench/shots/export_concealed_scene.py` exporter,
+  `concealed_scene.json`).
+- Python is oracle only: `bench/shots/test_constraint_ocaml.py`
+  compiles `bench/shots/constraint_ocaml_test.ml` against
+  `src/constraint_engine.ml` and asserts identical rule names in
+  order and identical counts: concealed 63/63 PASS, registry
+  no-checker PASS0/FAIL0/UNKNOWN341/NA0. ORACLE_MATCH verified.
+- Residual: the 174 home160 scene checkers and contract-pack
+  evaluator remain Python (oracle); engine core + concealed
+  checker are OCaml.
