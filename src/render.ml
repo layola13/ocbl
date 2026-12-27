@@ -1694,6 +1694,40 @@ let windows m ex p n d fp wall =
 (* upstream uv.rt sheet()/around()/pixel() + render bil/texel/tri/photo *)
 let img_smaller (at, w, h) =
   (at + w * h, max (w / 2) 1, max (h / 2) 1)
+(* Store levels contiguously, in linear colour space. Partition odd
+   edges as well: the last row/column must not silently disappear. *)
+let with_mips im =
+  let rec size ((at,w,h) as level) =
+    if w = 1 && h = 1 then at+1 else size (img_smaller level) in
+  let top = (0,im.iw,im.ih) in
+  if im.iw < 1 || im.ih < 1 || Array.length im.ipx <> im.iw * im.ih
+     || im.iw * im.ih = 1 then im
+  else begin
+    let px = Array.make (size top) zero in
+    Array.blit im.ipx 0 px 0 (Array.length im.ipx);
+    let rec build ((at,w,h) as level) =
+      if w > 1 || h > 1 then begin
+        let ((dest,nw,nh) as next) = img_smaller level in
+        for y=0 to nh-1 do
+          let y0 = y*h/nh and y1 = (y+1)*h/nh in
+          for x=0 to nw-1 do
+            let x0 = x*w/nw and x1 = (x+1)*w/nw in
+            let acc = ref zero in
+            for j=y0 to y1-1 do
+              for i=x0 to x1-1 do
+                acc := add !acc px.(at+j*w+i)
+              done
+            done;
+            px.(dest+y*nw+x) <-
+              mul !acc (1. /. float_of_int ((x1-x0)*(y1-y0)))
+          done
+        done;
+        build next
+      end in
+    build top;
+    { im with ipx = px }
+  end
+
 let img_pixel im (at, w, h) x y =
   let i = at + (int_of_float y mod h) * w + (int_of_float x mod w) in
   im.ipx.(min i (Array.length im.ipx - 1))
@@ -1711,12 +1745,13 @@ let img_sheet im uv off =
   let u = uv.(0).x +. dot off uv.(1) /. w in
   let v = uv.(0).y +. dot off uv.(2) /. h in
   let n = ref (uv.(0).z *. max w h) in
-  let at = ref (0, im.iw, im.ih) in
-  while !n >= 2. && (let (a,_,_) = !at in a < Array.length im.ipx) do
-    at := img_smaller !at; n := !n *. 0.5
-  done;
-  lerpv (img_around im !at u v) (img_around im (img_smaller !at) u v)
-        (max (!n -. 1.) 0.)
+  let rec sample ((_,w,h) as level) =
+    let ((offset,nw,nh) as next) = img_smaller level in
+    if !n <= 1. || (w=1 && h=1) || offset + nw * nh > Array.length im.ipx
+    then img_around im level u v
+    else if !n >= 2. then (n := !n *. 0.5; sample next)
+    else lerpv (img_around im level u v) (img_around im next u v) (!n -. 1.)
+  in sample (0, im.iw, im.ih)
 let bil px w h x y =
   let fx = clamp (x -. 0.5) 0. (float_of_int w -. 1.001) in
   let fy = clamp (y -. 0.5) 0. (float_of_int h -. 1.001) in

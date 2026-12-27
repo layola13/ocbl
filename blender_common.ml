@@ -642,7 +642,7 @@ let inflate data start =
     if bfinal = 0 then block () in
   block ();
   Buffer.to_bytes out
-let load_png data =
+let load_png ?(height16=false) data =
   try
     let len = Bytes.length data in
     if len < 8 || Bytes.sub_string data 0 8 <> "\x89PNG\r\n\x1a\n"
@@ -668,7 +668,7 @@ let load_png data =
         | 4 -> 2 | 6 -> 4 | _ -> 3 in
       let bpp = channels * (!depth / 8) in
       let stride = !w * bpp in
-      let img = Bytes.create (!w * !h * 3) in
+      let img = Bytes.create (!w * !h * (if height16 then 2 else 3)) in
       let prev = Bytes.make stride '\000' in
       for y = 0 to !h - 1 do
         let row_off = y * (stride + 1) in
@@ -695,7 +695,11 @@ let load_png data =
         Bytes.blit row 0 prev 0 stride;
         for x = 0 to !w - 1 do
           let si = x * bpp and di = (y * !w + x) * 3 in
-          if channels >= 3 then begin
+          if height16 then begin
+            let sample = if !depth = 16 then Bytes.get_uint16_be row si
+              else Bytes.get_uint8 row si * 257 in
+            Bytes.set_uint16_be img ((y * !w + x) * 2) sample
+          end else if channels >= 3 then begin
             let step = max 1 (!depth / 8) in
             Bytes.set img di (Bytes.get row si);
             Bytes.set img (di+1) (Bytes.get row (si+step));
@@ -3180,7 +3184,18 @@ and heightmap_apply p args kwargs =
   let path = map_path "heightmap" args kwargs "path" in
   let amp = kwnum kwargs "amp" 0.16 in
   let neutral = kwnum kwargs "neutral" 0.52 in
-  let (w, h, px) = load_picture ~srgb:false path in
+  (* Height is linear data. Retain both bytes of 16-bit PNGs, and
+     avoid allocating a boxed RGB vector for every scalar pixel. *)
+  let w,h,read =
+    let ic = open_in_bin path in
+    let data = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+        (fun () -> Bytes.of_string (really_input_string ic (in_channel_length ic))) in
+    match load_png ~height16:true data with
+    | Some (w,h,red) ->
+        w,h,(fun i -> float_of_int (Bytes.get_uint16_be red (2*i)) /. 65535.)
+    | None ->
+        let w,h,px = load_picture ~srgb:false path in
+        w,h,(fun i -> px.(i).Math.x) in
   let sample u v =
     let fx = (u -. floor u) *. float_of_int w -. 0.5 in
     let fy = v *. float_of_int h -. 0.5 in
@@ -3189,7 +3204,7 @@ and heightmap_apply p args kwargs =
     let at xx yy =
       let xx = ((xx mod w) + w) mod w in
       let yy = max 0 (min (h - 1) yy) in
-      (px.(yy * w + xx)).Math.x in
+      read (yy * w + xx) in
     (at x0 y0 *. (1. -. tx) +. at (x0+1) y0 *. tx) *. (1. -. ty)
     +. (at x0 (y0+1) *. (1. -. tx) +. at (x0+1) (y0+1) *. tx) *. ty in
   let f = clay_field_of_part "heightmap" p kwargs in
@@ -11217,7 +11232,7 @@ let render () =
       | Some (_, _, i) -> i
       | None ->
           let (iw, ih, px) = load_picture ~srgb path in
-          images := { Render.iw; ih; ipx = px } :: !images;
+          images := Render.with_mips { Render.iw; ih; ipx = px } :: !images;
           incr images_n;
           let i = !images_n in
           image_cache := (path, srgb, i) :: !image_cache; i in
