@@ -13544,11 +13544,14 @@ let export_glb_anim path script =
          the source vertex each one is; not one with points
          that only its triangles have *)
       if still then begin
-        let from = ref [] in
+        let from = ref [] and next_id = ref 0 in
         Array.iteri (fun corner c ->
-          if c = List.length !from
+          if c = !next_id
              && corner < Array.length sh0.Export.idx
-          then from := sh0.Export.idx.(corner) :: !from)
+          then begin
+            from := sh0.Export.idx.(corner) :: !from;
+            incr next_id
+          end)
           sh.Export.idx;
         let from = List.rev !from in
         if not (List.exists (fun v ->
