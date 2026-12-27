@@ -156,7 +156,7 @@ def scene(raw, mark=None, scale_ratio=None):
     bed(D, 170, 1180, 2100, 1600, head="left", blanket="#b7cdc0")
     nightstand(D, 170, 620)
     nightstand(D, 170, 2880)
-    wardrobe(D, 170, 3480, 2400, 500)
+    wardrobe(D, 170, 3650, 2300, 500)
     # 厨房
     kitchen_counter(D, 3820, 130, 2800, 640)
     sink(D, 4520, 190, 1150, 520)
@@ -172,9 +172,9 @@ def scene(raw, mark=None, scale_ratio=None):
     bed(D, 11880, 1280, 2150, 1600, head="right", blanket="#dcb894")
     nightstand(D, 13860, 700)
     nightstand(D, 13860, 2980)
-    wardrobe(D, 11800, 3880, 2400, 600)
+    wardrobe(D, 12100, 4050, 2100, 600)
     # 卧室04
-    wardrobe(D, 11800, 4820, 2400, 600)
+    wardrobe(D, 12100, 4650, 2100, 600)
     desk(D, 12580, 5680, 1500, 600)
     bed(D, 11880, 7920, 2150, 1600, head="right", blanket="#b9c9d6")
     nightstand(D, 13860, 7340)
@@ -185,15 +185,16 @@ def scene(raw, mark=None, scale_ratio=None):
     basin(D, 1240, 4420, 740, 520)
     toilet(D, 280, 5620, rot=0)
     # dressing wardrobes
-    wardrobe(D, 2280, 4320, 1800, 580)
-    wardrobe(D, 2280, 5050, 1500, 580)
+    wardrobe(D, 2100, 4150, 600, 580)
+    wardrobe(D, 2100, 4750, 600, 550)
+    wardrobe(D, 4400, 4150, 600, 1200)
     # 主卧
     bed(D, 170, 7920, 2200, 1700, head="left", blanket="#aec6c9")
     nightstand(D, 170, 7340)
     nightstand(D, 170, 9720)
     plant(D, 4580, 10180, 280)
     # 玄关 shoe cabinet
-    wardrobe(D, 8220, 2050, 400, 1650, doors=2)
+    wardrobe(D, 8250, 2050, 400, 1650, doors=2)
     # 餐厅
     dining(D, 5900, 5050)
     # 客厅 rug + sofa + coffee table + TV

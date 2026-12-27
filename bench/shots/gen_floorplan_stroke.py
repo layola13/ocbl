@@ -520,8 +520,9 @@ def main():
     scene(rec, mark=rec.mark)
     ops = rec.ops
     sched = Sched(ops)
-    print("ops", len(ops), "draw_end %.1fs duration %.1fs"
-          % (sched.draw_end, sched.duration))
+    print("ops", len(ops), "scale %.1fs draw_end %.1fs duration %.1fs"
+          % (SCALE_ANIM_S, sched.draw_end,
+             SCALE_ANIM_S + sched.draw_end + 1.2))
     for (section, mode), (a, b) in sched.phase_span.items():
         print("  %-10s %-8s %5.1f -> %5.1f" % (section, mode, a, b))
 

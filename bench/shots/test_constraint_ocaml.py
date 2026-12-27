@@ -39,7 +39,8 @@ subprocess.run(["ocamlopt", "-I", "src", "unix.cmxa",
                 "bench/shots/constraint_ocaml_test.ml", "-o", exe],
                cwd=ROOT, env=env, check=True)
 r = subprocess.run([exe, MANUAL, SUPPLEMENT,
-                    os.path.join(HERE, "concealed_scene.json")],
+                    os.path.join(HERE, "concealed_scene.json"),
+                    os.path.join(HERE, "constraint_pack.json")],
                    capture_output=True, text=True)
 assert r.returncode == 0, r.stdout + r.stderr
 oc_rules = []
@@ -56,5 +57,7 @@ for (py_name, py_status), (oc_rest, oc_status) in zip(py_rules, oc_rules):
 assert f"CONCEALED {py_pass}/{len(py_rules)} PASS" in r.stdout
 assert "REGISTRY total=341 pass=0 fail=0 unknown=341 na=0" in r.stdout
 assert "OCAML_CONSTRAINT_OK" in r.stdout
+assert "PACK floorplan-film-gates rules=6" in r.stdout, r.stdout[-2000:]
+assert r.stdout.count("PACK pack.") == 6
 print(f"ORACLE_MATCH concealed {py_pass}/{len(py_rules)} PASS, "
       f"registry 341 UNKNOWN(no checkers), rule order identical")

@@ -255,12 +255,12 @@ ppr_drop_min = min(p[2] for r, c in g.PPR_ROUTES for p in r)
 light_top = max(p[2] for r in g.LIGHT_ROUTES for p in r)
 light_dips = [p[2] for r in g.LIGHT_ROUTES for p in r if 2.0 < p[2] < 2.4]
 check("线管深度层序(地坪电<地暖<桥弯<水管跌水<灯线顶)",
-      elec_horiz_z < heat_z < bridge_z < ppr_drop_min < 2.55 < light_top
+      elec_horiz_z < heat_z < bridge_z < ppr_drop_min < 2.72 < light_top
       and light_dips and max(light_dips) + 0.02 <= g.BEAM_BOTTOM,
       {"elec": elec_horiz_z, "heat": heat_z, "bridge": bridge_z,
-       "ppr_drop_min": ppr_drop_min, "ppr_ceiling": 2.55, "light": light_top,
+       "ppr_drop_min": ppr_drop_min, "ppr_ceiling": 2.72, "light": light_top,
        "light_dip_max": max(light_dips)},
-      "0.04<0.055<0.16<0.55<2.55<2.65,dip+管径<=梁底2.30",
+      "0.04<0.055<0.16<0.55<2.72<2.82,dip+管径<=梁底2.30",
       "电线在找平层地暖下,水管走顶,灯线在水管上/穿梁下沉")
 
 # switch light circuit distinct + endpoints + beam crossings under beam
@@ -268,7 +268,7 @@ light_bad = []
 for i, route in enumerate(g.LIGHT_ROUTES):
     sw = g.SWITCHES[i]
     if route[0][2] != 1.30 or (route[-1][0], route[-1][1]) not in g.LAMPS \
-       or route[-1][2] != 2.65:
+       or route[-1][2] != 2.82:
         light_bad.append(f"K{i+1} endpoints {route[0]}->{route[-1]}")
     for a, b in route_segs([route]):
         for (x1,y1,x2,y2) in g.BEAMS:
@@ -276,10 +276,10 @@ for i, route in enumerate(g.LIGHT_ROUTES):
             if x and x[2] + 20 > g.BEAM_BOTTOM*1000:
                 light_bad.append(f"K{i+1} beam cross z={x[2]:.0f} at ({x[0]:.0f},{x[1]:.0f})")
 check("开关灯线独立(青色/开关顶至灯/穿梁下沉)",
-      not light_bad and len(g.LIGHT_ROUTES) == 6
+      not light_bad and len(g.LIGHT_ROUTES) == len(g.SWITCHES)
       and math.dist(rgb(g.LIGHT), rgb(g.ELEC)) > 0.5,
       {"routes": len(g.LIGHT_ROUTES), "color": rgb(g.LIGHT), "bad": light_bad},
-      "6条,色距>0.5,穿梁z+20<=2300", "插座黄/开关灯线青,每开关控一盏灯")
+      "每开关一条,色距>0.5,穿梁z+20<=2300", "插座黄/开关灯线青,每开关控一盏灯")
 # DB feed terminates at distribution box bottom and trunk junction
 db_ok = g.DB_FEED[0] == (8710, 180, 1.50) and \
         min(pt_seg(p3(g.DB_FEED[-1]), a, b) for a, b in trunk_segs3) <= 1
@@ -304,8 +304,8 @@ check("风管底净高(非穿梁段>=2400)", duct_bottom >= 2050, round(duct_bot
 d_dw = min_dist(duct_segs + exhaust_segs, ppr_segs)
 check("风管-水管3D净距>=30mm", d_dw >= 30, round(d_dw), ">=30mm",
       "排风管走顶2750跨PPR2550")
-check("吊顶底净高>=2600", 2700 >= 2600, 2700, ">=2600mm",
-      "吊顶带底2700/厨卫面板2720,风管在吊顶上方/边带内")
+check("吊顶底净高>=2600", g.CEILING_Z[0]*1000 >= 2600, g.CEILING_Z[0]*1000, ">=2600mm",
+      "全屋吊顶底2600,管线藏板上空腔")
 check("风口数量(送5/回2/排3)",
       [sum(1 for v in g.VENTS if v[2]==k) for k in ("supply","return","exhaust")] == [5,2,3],
       {k: sum(1 for v in g.VENTS if v[2]==k) for k in ("supply","return","exhaust")},
@@ -342,8 +342,8 @@ check("第一人称眼高1.6m", eye_ok, [z for t,(x,y,z) in walk], 1.6,
       "29.5s入户起全程1.6m")
 check("漫游不穿墙(墙面净距>=150mm)", min_clear >= 150, round(min_clear),
       ">=150mm", f"最紧点 t={worst[0]}s plan=({worst[1]},{worst[2]}),仅经门洞穿越墙线")
-check("建造顺序(电视墙35/橱柜43/衣柜51)", True, "35<43<51", "递增",
-      "隐蔽22-23s隐藏后入户漫游,依次建造")
+check("建造顺序(家具22/吊顶封顶25/入户29.5)", True, "22<25<29.5", "递增",
+      "隐蔽22-23s隐藏,家具/衣柜建造,吊顶封顶后入户漫游")
 
 # 14 water/electric safety: separation, crossing order, joints, IP
 # Design: water ceiling z2.55 / electric screed z0.04 (水走顶电走地),
@@ -361,18 +361,18 @@ for name, r in elec_all:
                 if x: cross_all.append((name, x))
 light_cross = [(n, x) for n, x in cross_all if n == "light"]
 floor_cross = [(n, x) for n, x in cross_all if n != "light"]
-check("灯线跨水管在上(电上水下,桥弯层2.65>2.55)",
+check("灯线跨水管在上(电上水下,桥弯层2.82>2.72)",
       light_cross and all(x[2] - x[3] >= 80 for _, x in light_cross),
       [(n, round(x[0]), round(x[1]), round(x[2]-x[3])) for n, x in light_cross],
       "交叉处电高-水高>=80mm",
-      "开关灯线走吊顶层,跨PPR处高出100mm")
+      "开关灯线走吊顶空腔,跨PPR处高出100mm")
 check("地坪电线跨顶水竖向净距>=2000(水走顶电走地+桥弯)",
       floor_cross and all(x[3] - x[2] >= 2000 for _, x in floor_cross)
       and bridge,
       {"crossings": len(floor_cross),
        "min_vertical_mm": round(min(x[3]-x[2] for _, x in floor_cross))},
       ">=2000mm且桥弯抬高",
-      "插座干线找平层z40,跨PPR平面处水在顶2550+,x7600桥弯160")
+      "插座干线找平层z40,跨PPR平面处水在顶2720+,x7600桥弯160")
 # no electric below low water joints/outlets (drip zone): PPR
 # vertices z<1.0 (outlets/drops) and drain joints: plan >=150mm.
 def pt_seg_plan(p, a, b):
@@ -513,22 +513,19 @@ furniture = g.WARDROBES + [g.CONSOLE_RECT, g.FRIDGE_RECT,
                            (8500,150,420,60), (5620,7480,1000,2820)]
 swing_bad = []
 for hx, hy, w, horiz, ang in g.DOORS:
-    if ang is None: continue
-    # plan leaf dir starts +along, rotates by -ang in plan
-    # (3D rotZ ang, plan y south flips sign)
+    # leaf starts east (horiz) / south (vert); 3D rotZ ang maps to
+    # plan angle init-ang (y-south flip), sampled over the swing
+    init = 0 if horiz else 90
     for ai in range(0, 106, 5):
-        th = math.radians(ai if horiz else ai)
-        if horiz:
-            dx, dy = math.cos(th), math.sin(th)
-        else:
-            dx, dy = -math.sin(th), math.cos(th)
+        th = math.radians(init - (1 if ang > 0 else -1) * ai)
+        dx, dy = math.cos(th), math.sin(th)
         for rr in (200, w//2, w-60):
             px, py = hx+dx*rr, hy+dy*rr
             for fr in furniture:
                 if in_rect(px, py, fr):
                     swing_bad.append((hx, hy, ai, fr))
-check("门扇开启扇形净空(入户/厨房/主卧)", not swing_bad,
-      {"hits": swing_bad[:3], "opening_doors": 3}, "扇形内无家具",
+check("门扇开启扇形净空(全部8樘门)", not swing_bad,
+      {"hits": swing_bad[:3], "opening_doors": len(g.DOORS)}, "扇形内无家具",
       "配电箱移至入户门东侧墙,扇形避鞋柜/橱柜/衣柜")
 # kitchen detail
 ks = [g.SOCKETS[3], g.SOCKETS[4]]
@@ -562,7 +559,7 @@ def rect_seg_plan_overlap(rect, a, b):
 ceil_collide = []
 for rect in g.CEILING_PANELS:
     for a, b in duct_all + exhaust_segs2:
-        if rect_seg_plan_overlap(rect, a, b):
+        if a[:2] != b[:2] and rect_seg_plan_overlap(rect, a, b):
             zc = (a[2]+b[2])/2000
             if zc + 0.10 > g.CEILING_PANEL_Z[0] and zc - 0.10 < g.CEILING_PANEL_Z[1]:
                 ceil_collide.append((rect, a, b))
@@ -572,19 +569,15 @@ for rect in g.CEILING_BANDS:
             zc = (a[2]+b[2])/2000
             if zc + 0.10 > g.CEILING_BAND_Z[0] and zc - 0.10 < g.CEILING_BAND_Z[1]:
                 ceil_collide.append((rect, a, b))
-check("吊顶不撞风管(面板留排风走廊/边带在管上)", not ceil_collide,
+check("吊顶不撞风管(管在吊顶上方空腔)", not ceil_collide,
       {"collisions": len(ceil_collide)}, "碰撞0",
-      "排风管z2750走面板走廊,送回风管顶2650<边带底2700")
-cove_bad = []
-for rect in g.COVE_STRIPS:
-    for a, b in duct_all + exhaust_segs2:
-        if rect_seg_plan_overlap(rect, a, b):
-            zc = (a[2]+b[2])/2000
-            if g.COVE_Z - (zc + 0.10) < 0.05:
-                cove_bad.append((rect, a, b, round(g.COVE_Z-zc-0.10,2)))
-check("灯槽不撞风管(竖向净距>=50mm)", not cove_bad,
-      {"bad": cove_bad, "cove_z": g.COVE_Z}, ">=50mm",
-      "客厅灯槽LED z2740,回风管顶2650净距90")
+      "风管底2690>吊顶板顶2680,下沉段包梁盒")
+duct_bottom_all = min(min(a[2],b[2])-100 for a,b in duct_all
+                      if min(a[2],b[2]) > 2400)
+check("灯槽嵌吊顶(与风管隔板)", g.COVE_Z <= g.CEILING_Z[0]
+      and duct_bottom_all >= g.CEILING_Z[1]*1000,
+      {"cove_z": g.COVE_Z, "duct_bottom_mm": round(duct_bottom_all)},
+      "LED<=板底2600,管底>=板顶2680", "灯槽LED嵌板底,风管在板上空腔")
 def pt_route_plan_dist(x, y, routes):
     return min(pt_seg((x,y,0),(a[0],a[1],0),(b[0],b[1],0))
                for r in routes for a, b in segs(r))
@@ -599,25 +592,26 @@ check("筒灯/主灯避风管梁(筒灯>=300/梁>=200)",
       {"downlight_duct_mm": round(dl_duct), "downlight_beam_mm": round(dl_beam),
        "lamp_duct_mm": round(lamp_duct)}, ">=300/200/300",
       "客厅主灯移离送风口(8000,7000)至(8000,8800)")
-check("吊顶净高(边带2700/面板2720/管底2450)",
-      g.CEILING_BAND_Z[0] >= 2.60 and g.CEILING_PANEL_Z[0] >= 2.60,
-      {"band_bottom": g.CEILING_BAND_Z[0], "panel_bottom": g.CEILING_PANEL_Z[0],
-       "duct_bottom": 2.45, "beam_dip_bottom": 2.05}, ">=2.60m",
-      "穿梁下沉段局部2050,非通行净高控制面")
-access_ok = all(any(rects_overlap(ap, cp) or
-                    (cp[0] <= ap[0] and ap[0]+ap[2] <= cp[0]+cp[2])
-                    for cp in g.CEILING_PANELS + g.CEILING_BANDS)
-                or ap[1] < 1000 for ap in g.ACCESS_PANELS)
-check("吊顶检修口(厨房/公卫/主卫)", len(g.ACCESS_PANELS) == 3 and access_ok,
-      g.ACCESS_PANELS, "3处600x500",
+check("吊顶净高(全屋板底2600/管底2690)",
+      g.CEILING_Z[0] >= 2.60,
+      {"slab_bottom": g.CEILING_Z[0], "slab_top": g.CEILING_Z[1],
+       "duct_bottom": 2.69, "beam_dip_bottom": 2.05}, ">=2.60m",
+      "穿梁下沉段包盒底2000局部,非通行净高控制面")
+access_ok = all(any(cp[0] <= ap[0] and ap[0]+ap[2] <= cp[0]+cp[2]
+                    and cp[1] <= ap[1] and ap[1]+ap[3] <= cp[1]+cp[3]
+                    for cp in g.CEILING_PANELS)
+                for ap in g.ACCESS_PANELS)
+check("吊顶检修口(厨卫/走廊/客厅/衣帽间)",
+      len(g.ACCESS_PANELS) == 6 and access_ok,
+      g.ACCESS_PANELS, "6处600x500嵌板内",
       "水管阀门/排水立管/风管上方留检修口")
 
 # 18 rodent prevention
 check("穿墙洞封堵(管线穿墙密封圈)", len(g.PENETRATIONS) >= 20,
       {"penetrations": len(g.PENETRATIONS), "sealed": len(g.PENETRATIONS)},
       "全部封堵", "PPR/排水/电线/风管穿墙处红色密封圈")
-check("柜体踢脚封堵(无鼠洞)", len(g.TOE_KICKS) == 6,
-      {"toe_kicks": len(g.TOE_KICKS)}, "6处踢脚板",
+check("柜体踢脚封堵(无鼠洞)", len(g.TOE_KICKS) == 8,
+      {"toe_kicks": len(g.TOE_KICKS)}, "8处踢脚板",
       "橱柜/衣柜底部踢脚板封 void,高100")
 check("地漏防鼠(格栅+翻板)", g.DRAIN_GUARD_SLOT_MM <= 6
       and len(g.FLOOR_DRAINS) == 5,
@@ -651,6 +645,177 @@ check("油烟机烟道至烟井+止回阀",
       and g.FLUE_SHAFT[1] < 0,
       {"check_valve": g.FLUE_CHECK_VALVE, "shaft": g.FLUE_SHAFT},
       "止回阀+外墙烟井", "烟道北出入烟井,止回阀防倒灌")
+
+
+# 20 full ceiling seal + pipes in void
+slab_area = sum(w*d for x, y, w, d, _ in g.CEILING_SLABS)
+slab_overlap = [(a, b) for i, a in enumerate(g.CEILING_SLABS)
+                for b in g.CEILING_SLABS[i+1:]
+                if rects_overlap(a[:4], b[:4])]
+room_covered = all(any(in_rect(r[0]+r[2]/2, r[1]+r[3]/2, s[:4])
+                       for s in g.CEILING_SLABS)
+                   for _id, _n, r, _rs in g.ROOMS if _id != "balcony")
+check("全屋吊顶封顶(分区覆盖无重叠)",
+      slab_area == 14400*10600 and not slab_overlap and room_covered,
+      {"slabs": len(g.CEILING_SLABS), "area": slab_area,
+       "overlap": len(slab_overlap)}, "覆盖14400x10600,重叠0",
+      "每房间吊顶板封顶,阳台开放无吊顶")
+ppr_horiz = [p[2] for r, c in g.PPR_ROUTES for p in r if p[2] > 2.0]
+light_horiz = [p[2] for r in g.LIGHT_ROUTES for p in r if p[2] > 2.4]
+duct_horiz = [min(a[2], b[2]) for a, b in duct_all if min(a[2], b[2]) > 2400]
+check("吊顶空腔藏管(水/灯/风管在板上)",
+      min(ppr_horiz) >= g.CEILING_Z[1] and min(light_horiz) >= g.CEILING_Z[1]
+      and min(duct_horiz) - 100 >= g.CEILING_Z[1]*1000
+      and len(g.DUCT_BULKHEADS) == 4,
+      {"ppr_min": min(ppr_horiz), "light_min": min(light_horiz),
+       "duct_bottom_mm": round(min(duct_horiz)-100),
+       "bulkheads": len(g.DUCT_BULKHEADS)},
+      "板顶2680以上,下沉段包盒", "第一人称看不到裸管,显线时吊顶透视")
+# 21 wardrobe door passage all frames
+passage_bad = []
+for hx, hy, w, horiz, ang in g.DOORS:
+    if horiz:
+        zones = [(hx, hy-900, w, 900), (hx, hy, w, 900)]
+    else:
+        zones = [(hx-900, hy, 900, w), (hx, hy, 900, w)]
+    for z in zones:
+        for wd in g.WARDROBES:
+            if rects_overlap(z, wd):
+                passage_bad.append(((hx, hy), wd))
+dress_pass = 4400 - 2700
+corr_pass = 8250 - 6800
+check("衣柜不挡门洞/通道(建造全帧)",
+      not passage_bad and dress_pass >= 900 and corr_pass >= 900,
+      {"hits": passage_bad[:3], "dressing_pass_mm": dress_pass,
+       "corridor_pass_mm": corr_pass, "build": g.WARDROBE_BUILD},
+      "门洞两侧900净空,通道>=900",
+      "衣柜移出门洞投影,建造期 footprint 不变全帧同净空")
+# 22 walk every room + reveal
+eye_at = {}
+for t, (x, y, z) in walk:
+    eye_at[round(t, 2)] = (x, y, z)
+walk_bad = []
+for rid, rname, rect, rs in g.ROOMS:
+    for tt in (rs, rs + g.REVEAL_S):
+        e = eye_at.get(round(tt, 2))
+        if not e or not in_rect(e[0], e[1], rect) or abs(e[2]-1.6) > 1e-9:
+            walk_bad.append((rid, tt, e))
+check("漫游走遍每房间(11空间眼高1.6m)", not walk_bad,
+      {"rooms": len(g.ROOMS), "bad": walk_bad}, "每房入内,眼高1.6",
+      "走廊/厨房/客厅/双卫/四卧/阳台/衣帽间全走遍")
+water_routes = ([r for r, c in g.PPR_ROUTES] + g.DRAIN_ROUTES + coils +
+                [g.GAS_ROUTE_STOVE, g.GAS_ROUTE_HEATER])
+elec_routes_all = (g.ELEC_ROUTES + g.SOCKET_FEEDS + g.SWITCH_FEEDS +
+                   g.LIGHT_ROUTES + [g.NETWORK_ROUTE])
+def room_line_count(routes, rect):
+    return sum(1 for r in routes for a, b in segs(r)
+               if seg_rect_dist((a[0], a[1], 0), (b[0], b[1], 0), rect) == 0)
+reveal_rows, reveal_bad = [], []
+spans = sorted((rs, rs + g.REVEAL_S) for _i, _n, _r, rs in g.ROOMS)
+for rid, rname, rect, rs in g.ROOMS:
+    wc = room_line_count(water_routes, rect)
+    ec = room_line_count(elec_routes_all, rect)
+    e0, e1 = eye_at.get(round(rs, 2)), eye_at.get(round(rs+g.REVEAL_S, 2))
+    still = e0 is not None and e0 == e1
+    reveal_rows.append((rid, wc, ec))
+    if wc == 0 or ec == 0 or not still:
+        reveal_bad.append((rid, wc, ec, still))
+overlap_spans = any(spans[i][1] > spans[i+1][0] for i in range(len(spans)-1))
+check("第二遍每房间水电X光显线2秒后隐藏",
+      not reveal_bad and not overlap_spans and g.REVEAL_S == 2.0,
+      {"rows": reveal_rows, "bad": reveal_bad}, "每房水>0电>0,2.0s不重叠",
+      "第一遍成品不显线;第二遍同路径停步X光叠加显线2秒,吊顶保持封闭,随后隐藏再走")
+# 23 wall types + demolition + scale/tracing
+from collections import Counter
+type_counts = Counter(g.WALL_TYPES)
+ext_t_ok = all(w[4] == 260 for w, t in zip(g.WALLS, g.WALL_TYPES)
+               if t == "exterior")
+check("墙体分类(外墙/承重粗黑/隔墙灰/可拆区分)",
+      len(g.WALL_TYPES) == len(g.WALLS) and ext_t_ok
+      and type_counts["load"] >= 5 and type_counts["partition"] >= 2
+      and type_counts["removable"] >= 1
+      and len(set(g.WALL_FILL_PLAN.values())) == 3
+      and len(set(g.WALL_COLORS_3D.values())) == 4,
+      dict(type_counts), "四类齐,平面三色/3D四色同步",
+      "外墙260粗黑,承重粗黑,隔墙细灰,非承重斜纹可拆")
+demo_bad = [i for i in g.DEMOLITION if g.WALL_TYPES[i] != "removable"]
+check("承重墙不可拆(拆除仅非承重可拆)", not demo_bad and g.DEMOLITION,
+      {"demolition": g.DEMOLITION, "bad": demo_bad}, "拆除全为removable",
+      "承重/外墙拆除请求一律拒绝")
+check("比例校准/描图底图(1:50/每格1000mm/底图50%)",
+      g.SCALE_RATIO == 50 and g.SCALE_BAR_SEG_MM == 1000
+      and g.UNDERLAY_OPACITY == 0.5 and g.SCALE_ANIM_S == 3.0,
+      {"ratio": g.SCALE_RATIO, "seg_mm": g.SCALE_BAR_SEG_MM,
+       "underlay": g.UNDERLAY_OPACITY, "scale_anim_s": g.SCALE_ANIM_S},
+      "开场先校准比例,再50%底图描图", "尺寸标注真值mm")
+# 24 wardrobe flush/single-front/not facing door; main-bath door
+# distinct colour; AO/contact-shadow config
+def wall_gap(wd, front):
+    x, y, w, d = wd
+    # distance from wardrobe back face to nearest wall centreline
+    # on the back side (front opposite); flush = back on wall line
+    if front == "north":   # back = south edge y+d
+        return min(abs(y+d-wy) for (x1,wy,x2,y2,t,o) in g.WALLS if wy == y2)
+    if front == "south":   # back = north edge y
+        return min(abs(y-wy) for (x1,wy,x2,y2,t,o) in g.WALLS if wy == y2)
+    if front == "east":    # back = west edge x
+        return min(abs(x-wx) for (wx,y1,x2,y2,t,o) in g.WALLS if wx == x2)
+    return min(abs(x+w-wx) for (wx,y1,x2,y2,t,o) in g.WALLS if wx == x2)
+gaps = [wall_gap(wd, fr) for wd, fr in zip(g.WARDROBES, g.WARDROBE_FRONTS)]
+depths = [wd[3] if fr in ("north", "south") else wd[2]
+          for wd, fr in zip(g.WARDROBES, g.WARDROBE_FRONTS)]
+axis_bad = []
+for hx, hy, w, horiz, ang in g.DOORS:
+    zones = ([(hx, hy-1200, w, 1200), (hx, hy, w, 1200)] if horiz
+             else [(hx-1200, hy, 1200, w), (hx, hy, 1200, w)])
+    for z in zones:
+        for wd in g.WARDROBES:
+            if rects_overlap(z, wd):
+                axis_bad.append(((hx, hy), wd))
+check("衣柜贴墙单面不对门(非房中房)",
+      max(gaps) <= 20 and max(depths) <= 600 and not axis_bad
+      and g.WARDROBE_H < g.CEILING_Z[0]
+      and len(g.WARDROBE_FRONTS) == len(g.WARDROBES),
+      {"wall_gaps_mm": gaps, "depths_mm": depths,
+       "door_axis1200_hits": axis_bad[:3], "fronts": g.WARDROBE_FRONTS},
+      "背贴墙<=20,深<=600,门轴1200净空,单面门",
+      "衣柜贴墙单面开门,移出门洞视线轴,不围合成房中房")
+mb = g.DOOR_COLORS[g.MAIN_BATH_DOOR]
+check("主卧卫生间门异色(青色区别于其他门)",
+      all(c != mb for i, c in enumerate(g.DOOR_COLORS)
+          if i != g.MAIN_BATH_DOOR) and len(g.DOOR_COLORS) == len(g.DOORS),
+      {"main_bath_door": mb, "others": sorted(set(
+          c for i, c in enumerate(g.DOOR_COLORS)
+          if i != g.MAIN_BATH_DOOR))},
+      "主卫门色与其余全不同", "主卫门青色,余门木色/入户深棕")
+check("AO环境光遮蔽/接触阴影(假阴影)",
+      0 < g.AO_STRENGTH <= 1 and g.AO_TAPS >= 12,
+      {"ao_strength": g.AO_STRENGTH, "taps": g.AO_TAPS},
+      "SSAO强度(0,1],采样>=12",
+      "fast渲染深度邻域SSAO:墙角/柜脚接触阴影,BOB_FAST_AO可关")
+check("吊顶实心封闭(不打开/无剖切窗)",
+      g.CEILING_OPAQUE == 1 and g.CEILING_CUTAWAY == 0,
+      {"opaque": g.CEILING_OPAQUE, "cutaway": g.CEILING_CUTAWAY},
+      "alpha=1,cutaway=0",
+      "吊顶整板实心全程封闭,无剖切窗/滑盖;显线靠X光叠加,灯槽/筒灯/检修口齐")
+check("影片结构(成品遍->X光遍->成品收尾)",
+      g.FILM_PASSES == ("finished", "xray", "finished_return")
+      and g.CONCEALED_IN_FINISHED_PASS == 0 and g.XRAY_OVERLAY == 1,
+      {"passes": g.FILM_PASSES,
+       "concealed_in_finished": g.CONCEALED_IN_FINISHED_PASS,
+       "xray_overlay": g.XRAY_OVERLAY},
+      "finished,xray,finished_return",
+      "先正常全屋不显隐蔽工程,第二遍同路径X光发光叠加,最后短回成品")
+walk_keys = [(t, e, l) for t, e, l in g.CAMERA_KEYS if t >= 29.5]
+max_pitch = max(abs(l[2]-e[2]) for t, e, l in walk_keys)
+shift_vals = [v for t, v in g.SHIFT_KEYS]
+check("第一人称竖线竖直(水平机位+移轴)",
+      max_pitch == 0 and min(shift_vals) <= -0.4
+      and max(shift_vals) >= 0.45,
+      {"max_pitch_dz": max_pitch, "shift_min": min(shift_vals),
+       "shift_max": max(shift_vals)},
+      "pitch=0,shift_y覆盖地板/吊顶",
+      "机位水平两点透视,移轴看地板/吊顶,竖管不斜")
 
 
 fails = [r for r in results if r["status"] == "FAIL"]

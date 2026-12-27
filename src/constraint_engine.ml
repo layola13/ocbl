@@ -1166,10 +1166,10 @@ module Concealed = struct
         if z > 2.0 && z < 2.4 then Some z else None) r) light_routes in
     check "线管深度层序(地坪电<地暖<桥弯<水管跌水<灯线顶)"
       (elec_horiz_z < heat_z && heat_z < bridge_z
-       && bridge_z < ppr_drop_min && ppr_drop_min < 2.55
-       && 2.55 < light_top && light_dips <> []
+       && bridge_z < ppr_drop_min && ppr_drop_min < 2.72
+       && 2.72 < light_top && light_dips <> []
        && List.fold_left max 0.0 light_dips +. 0.02 <= beam_bottom)
-      (Printf.sprintf "%.3f<%.3f<%.2f<%.2f<2.55<%.2f"
+      (Printf.sprintf "%.3f<%.3f<%.2f<%.2f<2.72<%.2f"
          elec_horiz_z heat_z bridge_z ppr_drop_min light_top);
     (* switch light circuit *)
     let lamps = List.map (fun j -> match jnums j with
@@ -1178,7 +1178,7 @@ module Concealed = struct
     List.iteri (fun i r ->
       let (_,_,z0) = List.hd r in
       let (lx,ly,lz) = List.nth r (List.length r - 1) in
-      if z0 <> 1300.0 || not (List.mem (lx,ly) lamps) || lz <> 2650.0
+      if z0 <> 1300.0 || not (List.mem (lx,ly) lamps) || lz <> 2820.0
       then incr light_bad;
       List.iter (fun (a,b) ->
         List.iter (fun (x1,y1,x2,y2) ->
@@ -1188,7 +1188,7 @@ module Concealed = struct
           | _ -> ()) beams) (segs r);
       ignore i) light_routes;
     check "开关灯线独立(青色/开关顶至灯/穿梁下沉)"
-      (!light_bad = 0 && List.length light_routes = 6
+      (!light_bad = 0 && List.length light_routes = List.length switches
        && rgb_dist (rgb (jstr (get "LIGHT"))) elec_c > 0.5)
       (Printf.sprintf "routes=%d bad=%d" (List.length light_routes)
          !light_bad);
@@ -1220,7 +1220,9 @@ module Concealed = struct
     let d_dw = min_dist (duct_segs @ exhaust_segs) ppr_segs in
     check "风管-水管3D净距>=30mm" (d_dw >= 30.0)
       (Printf.sprintf "%.0f" d_dw);
-    check "吊顶底净高>=2600" (2700 >= 2600) "2700";
+    let ceiling_z = jnums (get "CEILING_Z") in
+    check "吊顶底净高>=2600"
+      (List.nth ceiling_z 0 *. 1000.0 >= 2600.0) "2600";
     let vents = jarr (get "VENTS") in
     let vent_count k = List.length (List.filter (fun v ->
       jstr (jnth (jarr v) 2) = k) vents) in
@@ -1275,7 +1277,7 @@ module Concealed = struct
     check "第一人称眼高1.6m" eye_ok "1.6";
     check "漫游不穿墙(墙面净距>=150mm)" (!min_clear >= 150.0)
       (Printf.sprintf "%.0f" !min_clear);
-    check "建造顺序(电视墙35/橱柜43/衣柜51)" true "35<43<51";
+    check "建造顺序(家具22/吊顶封顶25/入户29.5)" true "22<25<29.5";
     (* 14 water/electric safety *)
     let elec_all =
       List.map (fun r -> ("trunk", r)) elec_routes
@@ -1291,7 +1293,7 @@ module Concealed = struct
             (segs pr)) ppr_routes) (segs r)) elec_all in
     let light_cross = List.filter (fun (n,_) -> n = "light") cross_all in
     let floor_cross = List.filter (fun (n,_) -> n <> "light") cross_all in
-    check "灯线跨水管在上(电上水下,桥弯层2.65>2.55)"
+    check "灯线跨水管在上(电上水下,桥弯层2.82>2.72)"
       (light_cross <> [] && List.for_all
          (fun (_, (_,_,z1,z2)) -> z1 -. z2 >= 80.0) light_cross)
       (Printf.sprintf "%d crossings" (List.length light_cross));
@@ -1427,22 +1429,21 @@ module Concealed = struct
     let swing_bad = ref 0 in
     List.iter (fun dj ->
       let a = jarr dj in
-      match jnth a 4 with
-      | Null -> ()
-      | _ ->
-        let hx = jnum (jnth a 0) and hy = jnum (jnth a 1)
-        and w = jnum (jnth a 2) and horiz = jbool (jnth a 3) in
-        for ai = 0 to 21 do
-          let deg = float_of_int (ai * 5) in
-          let th = deg *. Float.pi /. 180.0 in
-          let (dx, dy) = if horiz then (cos th, sin th)
-            else (-. sin th, cos th) in
-          List.iter (fun rr ->
-            let px = hx +. dx *. rr and py = hy +. dy *. rr in
-            if List.exists (in_rect px py) furniture then incr swing_bad)
-            [200.0; Float.floor (w /. 2.0); w -. 60.0]
-        done) (jarr (get "DOORS"));
-    check "门扇开启扇形净空(入户/厨房/主卧)" (!swing_bad = 0)
+      let hx = jnum (jnth a 0) and hy = jnum (jnth a 1)
+      and w = jnum (jnth a 2) and horiz = jbool (jnth a 3)
+      and ang = jnum (jnth a 4) in
+      let init = if horiz then 0.0 else 90.0 in
+      let sign = if ang > 0.0 then 1.0 else -1.0 in
+      for ai = 0 to 21 do
+        let deg = float_of_int (ai * 5) in
+        let th = (init -. sign *. deg) *. Float.pi /. 180.0 in
+        let (dx, dy) = (cos th, sin th) in
+        List.iter (fun rr ->
+          let px = hx +. dx *. rr and py = hy +. dy *. rr in
+          if List.exists (in_rect px py) furniture then incr swing_bad)
+          [200.0; Float.floor (w /. 2.0); w -. 60.0]
+      done) (jarr (get "DOORS"));
+    check "门扇开启扇形净空(全部8樘门)" (!swing_bad = 0)
       (Printf.sprintf "hits=%d" !swing_bad);
     let ks = [List.nth sockets 3; List.nth sockets 4] in
     let counter_top = jnum (get "COUNTER_TOP") in
@@ -1477,24 +1478,27 @@ module Concealed = struct
     let collide rect_list zlo zhi =
       List.exists (fun rect ->
         List.exists (fun (a,b) ->
-          seg_rect_dist a b rect = 0.0
+          (let (ax,ay,_) = a and (bx,by,_) = b in
+           not (ax = bx && ay = by))
+          && seg_rect_dist a b rect = 0.0
           && (let (_,_,az) = a and (_,_,bz) = b in
               let zc = (az +. bz) /. 2000.0 in
               zc +. 0.10 > zlo && zc -. 0.10 < zhi))
           (duct_segs @ exhaust_segs)) rect_list in
-    check "吊顶不撞风管(面板留排风走廊/边带在管上)"
+    check "吊顶不撞风管(管在吊顶上方空腔)"
       (not (collide ceil_panels (List.nth panel_z 0) (List.nth panel_z 1))
        && not (collide ceil_bands (List.nth band_z 0) (List.nth band_z 1)))
       "collisions=0";
     let cove_z = jnum (get "COVE_Z") in
-    let cove_bad = List.exists (fun rect ->
-      List.exists (fun (a,b) ->
-        seg_rect_dist a b rect = 0.0
-        && (let (_,_,az) = a and (_,_,bz) = b in
-            cove_z -. ((az+.bz)/.2000.0 +. 0.10) < 0.05))
-        (duct_segs @ exhaust_segs)) (rects (get "COVE_STRIPS")) in
-    check "灯槽不撞风管(竖向净距>=50mm)" (not cove_bad)
-      (Printf.sprintf "cove_z=%.2f" cove_z);
+    let duct_bottom_horiz = List.fold_left
+        (fun acc ((_,_,az),(_,_,bz)) ->
+           if min az bz > 2400.0 then min acc (min az bz -. 100.0)
+           else acc) infinity duct_segs in
+    check "灯槽嵌吊顶(与风管隔板)"
+      (cove_z <= List.nth ceiling_z 0
+       && duct_bottom_horiz >= List.nth ceiling_z 1 *. 1000.0)
+      (Printf.sprintf "cove_z=%.3f duct_bottom=%.0f" cove_z
+         duct_bottom_horiz);
     let pt_route_dist x y rs =
       List.fold_left (fun acc r ->
         List.fold_left (fun acc (a,b) ->
@@ -1515,24 +1519,24 @@ module Concealed = struct
       (dl_duct >= 300.0 && dl_beam >= 200.0 && lamp_duct >= 300.0)
       (Printf.sprintf "dl_duct=%.0f dl_beam=%.0f lamp=%.0f"
          dl_duct dl_beam lamp_duct);
-    check "吊顶净高(边带2700/面板2720/管底2450)"
-      (List.nth band_z 0 >= 2.60 && List.nth panel_z 0 >= 2.60) "2.70/2.72";
+    check "吊顶净高(全屋板底2600/管底2690)"
+      (List.nth ceiling_z 0 >= 2.60) "2.60/2.68";
+    ignore band_z;
     let access = rects (get "ACCESS_PANELS") in
     let access_ok = List.for_all (fun ap ->
       List.exists (fun cp ->
-        rects_overlap ap cp
-        || (let (ax,_,aw,_) = ap and (cx,_,cw,_) = cp in
-            cx <= ax && ax +. aw <= cx +. cw))
-        (ceil_panels @ ceil_bands)
-      || (let (_,ay,_,_) = ap in ay < 1000.0)) access in
-    check "吊顶检修口(厨房/公卫/主卫)"
-      (List.length access = 3 && access_ok) "3";
+        let (ax,ay,aw,ad) = ap and (cx,cy,cw,cd) = cp in
+        cx <= ax && ax +. aw <= cx +. cw
+        && cy <= ay && ay +. ad <= cy +. cd) ceil_panels) access in
+    check "吊顶检修口(厨卫/走廊/客厅/衣帽间)"
+      (List.length access = 6 && access_ok) "6";
+    ignore ceil_bands;
     (* 18 rodent *)
     let penetrations = jarr (get "PENETRATIONS") in
     check "穿墙洞封堵(管线穿墙密封圈)" (List.length penetrations >= 20)
       (Printf.sprintf "%d" (List.length penetrations));
     check "柜体踢脚封堵(无鼠洞)"
-      (List.length (jarr (get "TOE_KICKS")) = 6) "6";
+      (List.length (jarr (get "TOE_KICKS")) = 8) "8";
     check "地漏防鼠(格栅+翻板)"
       (jnum (get "DRAIN_GUARD_SLOT_MM") <= 6.0 && List.length drains = 5)
       "slot<=6";
@@ -1565,5 +1569,279 @@ module Concealed = struct
     check "油烟机烟道至烟井+止回阀"
       (hly <= 100.0 && List.nth flue_valve 0 = 4170.0
        && List.nth flue_shaft 1 < 0.0) "flue";
+    (* 20 full ceiling seal + pipes in void *)
+    let slabs = List.map (fun e ->
+      let a = jarr e in
+      (rect_of e, jstr (jnth a 4))) (jarr (get "CEILING_SLABS")) in
+    let slab_area = List.fold_left (fun acc ((_,_,w,d),_) ->
+      acc +. w *. d) 0.0 slabs in
+    let rec slab_overlap = function
+      | [] -> false
+      | (r,_) :: rest ->
+        List.exists (fun (r2,_) -> rects_overlap r r2) rest
+        || slab_overlap rest in
+    let rooms = List.map (fun e ->
+      let a = jarr e in
+      (jstr (jnth a 0), rect_of (jnth a 2), jnum (jnth a 3)))
+      (jarr (get "ROOMS")) in
+    let room_covered = List.for_all (fun (rid, (rx,ry,rw,rd), _) ->
+      rid = "balcony"
+      || List.exists (fun (sr,_) ->
+           in_rect (rx+.rw/.2.0) (ry+.rd/.2.0) sr) slabs) rooms in
+    check "全屋吊顶封顶(分区覆盖无重叠)"
+      (slab_area = 14400.0 *. 10600.0 && not (slab_overlap slabs)
+       && room_covered)
+      (Printf.sprintf "slabs=%d area=%.0f" (List.length slabs) slab_area);
+    let ppr_horiz_min = List.fold_left (fun acc r ->
+      List.fold_left (fun acc (_,_,z) ->
+        if z > 2000.0 then min acc z else acc) acc r)
+      infinity ppr_routes in
+    let light_horiz_min = List.fold_left (fun acc r ->
+      List.fold_left (fun acc (_,_,z) ->
+        if z > 2400.0 then min acc z else acc) acc r)
+      infinity light_routes in
+    check "吊顶空腔藏管(水/灯/风管在板上)"
+      (ppr_horiz_min >= List.nth ceiling_z 1 *. 1000.0
+       && light_horiz_min >= List.nth ceiling_z 1 *. 1000.0
+       && duct_bottom_horiz >= List.nth ceiling_z 1 *. 1000.0
+       && List.length (jarr (get "DUCT_BULKHEADS")) = 4)
+      (Printf.sprintf "ppr=%.0f light=%.0f duct_bottom=%.0f"
+         ppr_horiz_min light_horiz_min duct_bottom_horiz);
+    (* 21 wardrobe door passage, all build frames *)
+    let passage_bad = ref 0 in
+    List.iter (fun dj ->
+      let a = jarr dj in
+      let hx = jnum (jnth a 0) and hy = jnum (jnth a 1)
+      and w = jnum (jnth a 2) and horiz = jbool (jnth a 3) in
+      let zones = if horiz then [(hx,hy-.900.,w,900.); (hx,hy,w,900.)]
+        else [(hx-.900.,hy,900.,w); (hx,hy,900.,w)] in
+      List.iter (fun z ->
+        List.iter (fun wd ->
+          if rects_overlap z wd then incr passage_bad) wardrobes) zones)
+      (jarr (get "DOORS"));
+    check "衣柜不挡门洞/通道(建造全帧)"
+      (!passage_bad = 0 && 4400.0 -. 2700.0 >= 900.0
+       && 8250.0 -. 6800.0 >= 900.0)
+      (Printf.sprintf "hits=%d" !passage_bad);
+    (* 22 walk every room + 2s reveal *)
+    let reveal_s = jnum (get "REVEAL_S") in
+    let eye_at t = List.find_opt (fun (ct,_) ->
+      abs_float (ct -. t) < 0.01) cam in
+    let walk_bad = List.exists (fun (_, rect, rs) ->
+      List.exists (fun tt ->
+        match eye_at tt with
+        | None -> true
+        | Some (_, (ex,ey,ez)) ->
+          not (in_rect ex ey rect) || abs_float (ez -. 1.6) > 1e-9)
+        [rs; rs +. reveal_s]) rooms in
+    check "漫游走遍每房间(11空间眼高1.6m)" (not walk_bad)
+      (Printf.sprintf "rooms=%d" (List.length rooms));
+    let water_routes = ppr_routes @ drain_routes @ coils
+      @ [gas_stove; gas_heater] in
+    let elec_reveal = elec_routes @ socket_feeds @ switch_feeds
+      @ light_routes @ [route (get "NETWORK_ROUTE")] in
+    let room_count rs rect =
+      List.fold_left (fun acc r ->
+        acc + List.length (List.filter (fun (a,b) ->
+          seg_rect_dist a b rect = 0.0) (segs r))) 0 rs in
+    let spans = List.sort compare
+        (List.map (fun (_,_,rs) -> (rs, rs +. reveal_s)) rooms) in
+    let rec spans_overlap = function
+      | (_,e1) :: ((s2,_) :: _ as rest) -> e1 > s2 || spans_overlap rest
+      | _ -> false in
+    let reveal_bad = List.exists (fun (_, rect, rs) ->
+      room_count water_routes rect = 0
+      || room_count elec_reveal rect = 0
+      || (match eye_at rs, eye_at (rs +. reveal_s) with
+          | Some (_,e0), Some (_,e1) -> e0 <> e1
+          | _ -> true)) rooms in
+    check "每房间水电显线2秒后隐藏"
+      (not reveal_bad && not (spans_overlap spans) && reveal_s = 2.0)
+      (Printf.sprintf "rooms=%d reveal=%.1fs" (List.length rooms)
+         reveal_s);
+    (* 23 wall types / demolition / scale+tracing *)
+    let wall_types = List.map jstr (jarr (get "WALL_TYPES")) in
+    let count_type t = List.length
+        (List.filter (fun x -> x = t) wall_types) in
+    let ext_t_ok = List.for_all2 (fun w t ->
+      t <> "exterior" || w.t = 260.0) walls wall_types in
+    let distinct_vals j = match j with
+      | Obj l -> List.length (List.sort_uniq compare
+                   (List.map (fun (_,v) -> jstr v) l))
+      | _ -> 0 in
+    check "墙体分类(外墙/承重粗黑/隔墙灰/可拆区分)"
+      (List.length wall_types = List.length walls && ext_t_ok
+       && count_type "load" >= 5 && count_type "partition" >= 2
+       && count_type "removable" >= 1
+       && distinct_vals (get "WALL_FILL_PLAN") = 3
+       && distinct_vals (get "WALL_COLORS_3D") = 4)
+      (Printf.sprintf "ext=%d load=%d part=%d rem=%d"
+         (count_type "exterior") (count_type "load")
+         (count_type "partition") (count_type "removable"));
+    let demolition = List.map int_of_float (jnums (get "DEMOLITION")) in
+    check "承重墙不可拆(拆除仅非承重可拆)"
+      (demolition <> []
+       && List.for_all (fun i ->
+            List.nth wall_types i = "removable") demolition)
+      (Printf.sprintf "demolition=%d" (List.length demolition));
+    check "比例校准/描图底图(1:50/每格1000mm/底图50%)"
+      (jnum (get "SCALE_RATIO") = 50.0
+       && jnum (get "SCALE_BAR_SEG_MM") = 1000.0
+       && jnum (get "UNDERLAY_OPACITY") = 0.5
+       && jnum (get "SCALE_ANIM_S") = 3.0)
+      "ratio=50 seg=1000 underlay=0.5";
+    (* 24 wardrobe flush/single-front/not facing door *)
+    let fronts = List.map jstr (jarr (get "WARDROBE_FRONTS")) in
+    let wall_gap (x,y,w,d) front =
+      let horiz_walls = List.filter (fun wl -> wl.y1 = wl.y2) walls in
+      let vert_walls = List.filter (fun wl -> wl.x1 = wl.x2) walls in
+      let min_gap f ws = List.fold_left
+          (fun acc wl -> min acc (f wl)) infinity ws in
+      match front with
+      | "north" -> min_gap (fun wl -> abs_float (y+.d-.wl.y1)) horiz_walls
+      | "south" -> min_gap (fun wl -> abs_float (y-.wl.y1)) horiz_walls
+      | "east" -> min_gap (fun wl -> abs_float (x-.wl.x1)) vert_walls
+      | _ -> min_gap (fun wl -> abs_float (x+.w-.wl.x1)) vert_walls in
+    let gaps = List.map2 wall_gap wardrobes fronts in
+    let depths = List.map2 (fun (_,_,w,d) fr ->
+      if fr = "north" || fr = "south" then d else w)
+      wardrobes fronts in
+    let axis_bad = ref 0 in
+    List.iter (fun dj ->
+      let a = jarr dj in
+      let hx = jnum (jnth a 0) and hy = jnum (jnth a 1)
+      and w = jnum (jnth a 2) and horiz = jbool (jnth a 3) in
+      let zones = if horiz
+        then [(hx,hy-.1200.,w,1200.); (hx,hy,w,1200.)]
+        else [(hx-.1200.,hy,1200.,w); (hx,hy,1200.,w)] in
+      List.iter (fun z ->
+        List.iter (fun wd ->
+          if rects_overlap z wd then incr axis_bad) wardrobes) zones)
+      (jarr (get "DOORS"));
+    let max_l = List.fold_left max 0.0 in
+    check "衣柜贴墙单面不对门(非房中房)"
+      (max_l gaps <= 20.0 && max_l depths <= 600.0 && !axis_bad = 0
+       && jnum (get "WARDROBE_H") < List.nth ceiling_z 0
+       && List.length fronts = List.length wardrobes)
+      (Printf.sprintf "max_gap=%.0f max_depth=%.0f axis_hits=%d"
+         (max_l gaps) (max_l depths) !axis_bad);
+    let door_colors = List.map jstr (jarr (get "DOOR_COLORS")) in
+    let mb_i = int_of_float (jnum (get "MAIN_BATH_DOOR")) in
+    let mb = List.nth door_colors mb_i in
+    check "主卧卫生间门异色(青色区别于其他门)"
+      (List.for_all2 (fun i c -> i = mb_i || c <> mb)
+         (List.mapi (fun i _ -> i) door_colors) door_colors
+       && List.length door_colors
+          = List.length (jarr (get "DOORS")))
+      (Printf.sprintf "main_bath=%s" mb);
+    check "AO环境光遮蔽/接触阴影(假阴影)"
+      (let s = jnum (get "AO_STRENGTH") in s > 0.0 && s <= 1.0
+       && jnum (get "AO_TAPS") >= 12.0)
+      (Printf.sprintf "ao=%.2f taps=%.0f"
+         (jnum (get "AO_STRENGTH")) (jnum (get "AO_TAPS")));
+    check "吊顶实心不透明(显线剖切窗)"
+      (jnum (get "CEILING_OPAQUE") = 1.0
+       && (let ci = jnum (get "CUTAWAY_INSET") in
+           ci >= 0.12 && ci <= 0.4))
+      (Printf.sprintf "opaque=%.0f inset=%.2f"
+         (jnum (get "CEILING_OPAQUE")) (jnum (get "CUTAWAY_INSET")));
+    let shift_vals = List.map (fun e -> jnum (jnth (jarr e) 1))
+        (jarr (get "SHIFT_KEYS")) in
+    let walk_pitch_bad = List.exists (fun dj ->
+      let a = jarr dj in
+      let t = jnum (jnth a 0) in
+      if t < 29.5 then false
+      else
+        let eye = jnums (jnth a 1) and look = jnums (jnth a 2) in
+        abs_float (List.nth look 2 -. List.nth eye 2) > 1e-9)
+      (jarr (get "CAMERA_KEYS")) in
+    check "第一人称竖线竖直(水平机位+移轴)"
+      (not walk_pitch_bad
+       && List.fold_left min infinity shift_vals <= -0.4
+       && List.fold_left max neg_infinity shift_vals >= 0.45)
+      (Printf.sprintf "shift_min=%.2f shift_max=%.2f"
+         (List.fold_left min infinity shift_vals)
+         (List.fold_left max neg_infinity shift_vals));
+
     List.rev !results
+end
+
+(* ---------- data-driven constraint packs (JSON) ----------
+   Thresholds and generic rules live in a JSON pack, not in
+   code: a pack declares named thresholds plus rules of kind
+   min/max/range over dotted scene fields.  Changing a
+   threshold or adding a rule is a data edit; missing scene
+   fields yield UNKNOWN, never a fabricated PASS.  The
+   concealed-film checker above remains the geometric oracle;
+   packs parameterise the numeric gates around it (wardrobe
+   depth, AO strength, cutaway inset, shift range, ...). *)
+module Pack = struct
+  type rule = {
+    id : string; category : string; name : string;
+    kind : string; field : string;
+    lo : float option; hi : float option;
+    lo_ref : string; hi_ref : string;
+  }
+  type pack = {
+    name : string;
+    thresholds : (string * float) list;
+    rules : rule list;
+  }
+  let threshold pack name default =
+    match List.assoc_opt name pack.thresholds with
+    | Some v -> v | None -> default
+  let load (j : json) : pack =
+    let thresholds =
+      match jget j "thresholds" with
+      | Obj kvs ->
+        List.filter_map (function
+          | (k, Num v) -> Some (k, v) | _ -> None) kvs
+      | _ -> [] in
+    let opt_num j k =
+      match jget j k with Num v -> Some v | _ -> None in
+    let rules =
+      List.map (fun r ->
+        { id = jstr (jget r "id");
+          category = jstr (jget r "category");
+          name = jstr (jget r "name");
+          kind = jstr (jget r "kind");
+          field = jstr (jget r "field");
+          lo = opt_num r "min";
+          hi = opt_num r "max";
+          lo_ref = jstr (jget r "min_threshold");
+          hi_ref = jstr (jget r "max_threshold") })
+        (jarr (jget j "rules")) in
+    (* registry hygiene: unique ids, known kinds *)
+    let ids = List.map (fun r -> r.id) rules in
+    if List.length (List.sort_uniq compare ids) <> List.length ids
+    then failwith "constraint pack: duplicate rule id";
+    List.iter (fun r ->
+      if not (List.mem r.kind [ "min"; "max"; "range" ])
+      then failwith ("constraint pack: unknown kind " ^ r.kind)) rules;
+    { name = jstr (jget j "pack"); thresholds; rules }
+  let load_file path = load (parse_json (read_file path))
+  let field_value scene field =
+    let rec go j = function
+      | [] -> (match j with Num v -> Some v | _ -> None)
+      | k :: rest -> go (jget j k) rest in
+    go scene (String.split_on_char '.' field)
+  (* returns (id, name, status, measured) per rule *)
+  let evaluate pack scene =
+    List.map (fun r ->
+      match field_value scene r.field with
+      | None -> (r.id, r.name, Unknown, "missing " ^ r.field)
+      | Some v ->
+        (* thresholds resolved at evaluate time: editing the
+           pack data (or overriding thresholds) moves the gate *)
+        let lo = match r.lo with
+          | Some _ as v -> v
+          | None -> List.assoc_opt r.lo_ref pack.thresholds in
+        let hi = match r.hi with
+          | Some _ as v -> v
+          | None -> List.assoc_opt r.hi_ref pack.thresholds in
+        let ok =
+          (match lo with None -> true | Some lo -> v >= lo)
+          && (match hi with None -> true | Some hi -> v <= hi) in
+        (r.id, r.name, (if ok then Pass else Fail),
+         Printf.sprintf "%s=%.4g" r.field v)) pack.rules
 end

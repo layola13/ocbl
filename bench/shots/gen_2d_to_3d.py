@@ -180,7 +180,8 @@ def balcony_door_unit(c, w, sill, top, coord, t):
             grow="r(2.5,5)", mat_extra=",metallic=0.85")
 
 def door_unit(hx, hy, w, horiz, t_wall=180, open_t=None, angle=-105,
-              color="(0.55,0.40,0.26)", front=False):
+              color="(0.55,0.40,0.26)", front=False,
+              panel_color=None, frame_color=None):
     """Detailed door: frame jambs+head, architrave both faces,
     threshold, leaf with raised panels both faces, lever handles
     both sides, key escutcheon, 3 hinges.  (hx,hy) = hinge-side
@@ -196,7 +197,8 @@ def door_unit(hx, hy, w, horiz, t_wall=180, open_t=None, angle=-105,
         else:
             box(name, hx+off-depth/2, hy+along, depth, alen, h, z0,
                 col, rough, grow="r(3,5.5)", mat_extra=mat_extra)
-    frame_c = "(0.42,0.30,0.19)" if not front else "(0.30,0.24,0.20)"
+    frame_c = frame_color or ("(0.42,0.30,0.19)" if not front
+                              else "(0.30,0.24,0.20)")
     # frame jambs + head (inside opening, leaf clears by 5mm)
     fb("doorframe", 0, 0, 40, fd, 2.14, 0, frame_c)
     fb("doorframe", w-40, 0, 40, fd, 2.14, 0, frame_c)
@@ -231,7 +233,8 @@ def door_unit(hx, hy, w, horiz, t_wall=180, open_t=None, angle=-105,
     leaf_u, leaf_w = 45, w-90
     lb("doorleaf", leaf_u, -22, leaf_w, 45, 2.04, 0.02, color, 0.6)
     # raised panels both faces: upper + lower, moulding frame + slab
-    panel_c = "(0.48,0.34,0.21)" if not front else "(0.36,0.28,0.22)"
+    panel_c = panel_color or ("(0.48,0.34,0.21)" if not front
+                              else "(0.36,0.28,0.22)")
     for sgn in (1, -1):
         v0 = 23 if sgn > 0 else -31
         for (pz, ph) in [(1.18, 0.72), (0.28, 0.68)]:
@@ -274,15 +277,44 @@ def bed(x, y, w, d, blanket, head="left"):
         box("pill", x+w-580, y+140, 420, d/2-220, 0.14, 0.57, WHITE, drop="r(22,24)")
         box("pill", x+w-580, y+d/2+80, 420, d/2-220, 0.14, 0.57, WHITE, drop="r(22,24)")
 
-def wardrobe(x, y, w, d):
-    # built with furniture 22.5-24.5s, footprint fixed clear of doors
-    box("ward", x, y, w, d, 2.4, 0, "(0.80,0.68,0.52)", grow="r(22.5,24)")
-    ndoor = max(2, round(w/750))
+def wardrobe(x, y, w, d, front="south"):
+    """Flush-to-wall wardrobe, SINGLE front face only (doors +
+    handles on `front` side; back/sides plain carcass against the
+    wall).  Light warm-white carcass distinct from floor/walls so
+    it reads as furniture, not a room-in-room partition; cornice
+    + dark plinth break the slab.  Built 22.5-24.5s, footprint
+    fixed clear of every door axis (checker rule)."""
+    box("ward", x, y, w, d, 2.35, 0, "(0.88,0.82,0.72)", grow="r(22.5,24)")
+    box("wardcornice", x-15, y-15, w+30, d+30, 0.06, 2.35,
+        "(0.78,0.70,0.58)", 0.6, grow="r(23.5,24.5)")
+    box("wardplinth", x+10, y+10, w-20, d-20, 0.09, 0,
+        "(0.42,0.38,0.34)", 0.7, grow="r(22.5,23.5)")
+    horiz = front in ("north", "south")   # doors arrayed along x
+    span = w if horiz else d
+    ndoor = max(1, round(span/700))
     for i in range(ndoor):
-        dx = x + w*i/ndoor
-        for fy in (y-12, y+d-8):
-            box("warddoor", dx+25, fy, w/ndoor-50, 20, 2.25, 0.05,
-                "(0.62,0.48,0.34)", 0.6, grow="r(23,24.5)")
+        a = (x if horiz else y) + span*i/ndoor
+        seg = span/ndoor
+        if front == "south":
+            box("warddoor", a+22, y+d-6, seg-44, 18, 2.18, 0.11,
+                "(0.80,0.71,0.58)", 0.55, grow="r(23,24.5)")
+            box("wardhandle", a+seg-70, y+d+14, 18, 18, 0.55, 0.95,
+                HANDLEC, 0.35, grow="r(23.5,24.5)", mat_extra=",metallic=0.85")
+        elif front == "north":
+            box("warddoor", a+22, y-12, seg-44, 18, 2.18, 0.11,
+                "(0.80,0.71,0.58)", 0.55, grow="r(23,24.5)")
+            box("wardhandle", a+seg-70, y-32, 18, 18, 0.55, 0.95,
+                HANDLEC, 0.35, grow="r(23.5,24.5)", mat_extra=",metallic=0.85")
+        elif front == "east":
+            box("warddoor", x+w-6, a+22, 18, seg-44, 2.18, 0.11,
+                "(0.80,0.71,0.58)", 0.55, grow="r(23,24.5)")
+            box("wardhandle", x+w+14, a+seg-70, 18, 18, 0.55, 0.95,
+                HANDLEC, 0.35, grow="r(23.5,24.5)", mat_extra=",metallic=0.85")
+        else:  # west
+            box("warddoor", x-12, a+22, 18, seg-44, 2.18, 0.11,
+                "(0.80,0.71,0.58)", 0.55, grow="r(23,24.5)")
+            box("wardhandle", x-32, a+seg-70, 18, 18, 0.55, 0.95,
+                HANDLEC, 0.35, grow="r(23.5,24.5)", mat_extra=",metallic=0.85")
 
 def desk(x, y, w, d):
     box("desk", x, y, w, d, 0.06, 0.72, WOOD, drop="r(22,24)")
@@ -355,16 +387,16 @@ def _seg_rect(x1, y1, x2, y2, rect):
     return True
 
 def vis_expr(x1, y1, x2, y2):
-    """Line visibility: concealed phase (hide 22-23s), then a 2s
-    pulse in each room the segment passes through (walkthrough
-    reveal), hidden otherwise."""
+    """Line visibility: ONLY a 2s pulse in each room the segment
+    passes through (second-pass X-ray overlay reveal).  Never
+    visible in the build or the first finished walkthrough."""
     pulses = []
     for rid, _name, rect, rs in ROOMS:
         if _seg_rect(x1, y1, x2, y2, rect):
             pulses.append(f"r({rs:.1f},{rs+0.25:.2f})*(1-r({rs+1.75:.2f},{rs+2:.1f}))")
     if not pulses:
-        return "(1-r(22,23))"
-    return "min(1,(1-r(22,23))+" + "+".join(pulses) + ")"
+        return "0"
+    return "min(1," + "+".join(pulses) + ")"
 
 def tube(name, pts, rad, color, a, b):
     """pts=[(x_mm,y_mm,z_m)]; segments appear sequentially a->b,
@@ -373,9 +405,12 @@ def tube(name, pts, rad, color, a, b):
     for i in range(seg):
         (x1, y1, z1), (x2, y2, z2) = pts[i], pts[i + 1]
         t0 = a + (b - a) * i / seg; t1 = a + (b - a) * (i + 1) / seg
+        vis = vis_expr(x1, y1, x2, y2)
+        # reveal pulse slightly fattens the line so it reads as
+        # a glowing X-ray overlay through closed surfaces
         emit(f"{name}{n[0]} = tube([({X(x1):.3f},{Y(y1):.3f},{z1:.3f}),"
-             f"({X(x2):.3f},{Y(y2):.3f},{z2:.3f})],{rad:.3f}*r({t0:.2f},{t1:.2f})*{vis_expr(x1,y1,x2,y2)}) | "
-             f"mat(color={color},roughness=0.45)")
+             f"({X(x2):.3f},{Y(y2):.3f},{z2:.3f})],{rad:.3f}*r({t0:.2f},{t1:.2f})*{vis}*(0.85+0.35*{vis}),segs=8) | "
+             f"mat(color={color},roughness=0.45,emissive={color},emission=0.55)")
 
 def strips(name, x, y, w, d, h, z0, color, a, b, along_x=True, nstrip=6, hide=False):
     for i in range(nstrip):
@@ -410,10 +445,10 @@ PPR_ROUTES = [
     ([(7500,300,2.72),(4100,300,2.72),(4200,400,0.55)], HOT),
     ([(7500,3300,2.72),(2300,3300,2.72),(2300,4500,2.72),
       (1600,4500,0.55)], HOT),
-    ([(7700,500,2.72),(7700,3100,2.72),(7700,3180,2.84),(7700,3420,2.84),(7700,3500,2.72),
+    ([(7700,500,2.72),(7700,3100,2.72),(7700,3180,2.88),(7700,3420,2.88),(7700,3500,2.72),
       (7700,3500,2.72),(9100,3500,2.72),(9100,1300,2.72),
       (9500,1300,0.55)], COLD),
-    ([(7700,500,2.72),(7650,500,2.84),(7350,500,2.84),(7300,500,2.72),
+    ([(7700,500,2.72),(7650,500,2.88),(7350,500,2.88),(7300,500,2.72),
       (4300,500,2.72),(4200,600,0.55)], COLD),
     ([(7700,3500,2.72),(2500,3500,2.72),(2500,4700,2.72),
       (1600,4700,0.55)], COLD),
@@ -456,7 +491,8 @@ SOCKETS = [(1200,150,0.30,"h",(0,1)),(3000,150,0.30,"h",(0,1)),
            (6300,150,0.35,"h",(0,1))]      # S15 fridge (behind fridge)
 SWITCHES = [(2600,4040,1.30,"h",(0,-1)),(10100,4010,1.30,"h",(0,1)),
             (10860,3600,1.30,"v",(1,0)),(10860,5750,1.30,"v",(1,0)),
-            (5110,6700,1.30,"v",(1,0)),(6650,3440,1.30,"h",(0,-1))]
+            (5110,6700,1.30,"v",(1,0)),(6650,3440,1.30,"h",(0,-1)),
+            (2210,5600,1.30,"v",(1,0)),(10200,10450,1.30,"h",(0,-1))]
 PLATE_MM = 220
 # Wet zones (bathrooms) / shower wet areas / dry fixtures.
 # Sockets+switches must sit OUTSIDE wet zones; plates in kitchen
@@ -475,18 +511,45 @@ WP_UPTURNS = [(9450,90,1180,40,1.8),(10600,130,40,1450,1.8),
 # IP44 splash-cover plates: kitchen sockets S04/S05, bath-adjacent
 # S06/K02/K03, kitchen switch K06 (1-based within each list)
 IP44_SOCKETS = {4, 5, 6, 15}
-IP44_SWITCHES = {1, 2, 3, 6}
+IP44_SWITCHES = {1, 2, 3, 6, 7}
 # Detail-constraint data: TV wall / kitchen / doors
 TV_RECT = (10260,8000,80,2400); TV_Z = (0.55,1.90)
 CONSOLE_RECT = (10100,7620,450,3200); CONSOLE_TOP = 0.45
-WARDROBES = [(170,3480,2400,500),(11800,3880,2400,600),
-             (11800,4820,2400,600),(2280,4320,1800,580),
-             (2280,5050,1500,580),(8220,2050,400,1650)]
+# Wardrobes flush to a wall (gap 0), single front facing AWAY
+# from that wall, and clear of every door's 1200mm axis corridor
+# (not facing/blocking a door).  Dressing: west run + east run,
+# middle walkway open -- no enclosed room-in-room corner.
+WARDROBES = [(170,3650,2300,500),(12100,4050,2100,600),
+             (12100,4650,2100,600),(2100,4150,600,580),
+             (2100,4750,600,550),(4400,4150,600,1200),
+             (8250,2050,400,1650)]
+WARDROBE_FRONTS = ["north","north","south","east","east","west","west"]
+WARDROBE_H = 2.35
+# Door leaf colours in DOORS order; main-bath door (index 5)
+# teal, distinct from every other door so it reads at a glance.
+DOOR_COLORS = ["(0.38,0.29,0.22)"] + ["(0.55,0.40,0.26)"]*4 + \
+              ["(0.16,0.45,0.52)"] + ["(0.55,0.40,0.26)"]*2
+MAIN_BATH_DOOR = 5
+# Fast-renderer AO/contact shadow (src/fast_kernel.c SSAO)
+AO_STRENGTH = 0.7
+AO_TAPS = 40
+# Ceiling is SOLID opaque (alpha 1 always) and stays CLOSED:
+# no cutaway section, no sliding cover (user: opening the
+# ceiling looked wrong).  Concealed works are revealed in the
+# second walkthrough pass as a glowing X-ray overlay composited
+# over the identical finished frames, through the closed
+# ceiling/floor/walls.  Film structure: finished walk (no
+# concealed) -> X-ray walk (same path) -> brief finished return.
+CEILING_OPAQUE = 1
+CEILING_CUTAWAY = 0
+FILM_PASSES = ("finished", "xray", "finished_return")
+CONCEALED_IN_FINISHED_PASS = 0
+XRAY_OVERLAY = 1
 WARDROBE_BUILD = (22.5, 24.5)  # footprint constant while height grows
 # doors: (hinge_x, hinge_y, width, horiz, open_angle_or_None)
 DOORS = [(7450,0,950,True,-105),(2750,4150,900,True,105),
          (9050,3900,850,True,105),(10750,3750,900,False,105),
-         (10750,4650,900,False,105),(2100,5850,800,False,-105),
+         (10750,4650,900,False,105),(2100,5850,800,False,105),
          (5000,5600,950,False,105),(6800,2700,850,False,105)]
 SINK_RECT = (3950,180,700,440); STOVE_RECT = (3860,1050,620,1080)
 FRIDGE_RECT = (6100,130,640,900); HOOD_RECT = (3800,1020,740,1140)
@@ -510,7 +573,7 @@ COVE_STRIPS = [(5000,6180,5750,60),(5000,9980,5750,60)]
 COVE_Z = 2.595
 DOWNLIGHTS = [(6000,5900),(10000,5900),(6000,10300),(10000,10300),
               (1500,10300),(3500,10300),(1800,800),(5200,3200),
-              (7600,1200),(9500,3400),(12600,800),(12600,9800),
+              (7600,1200),(9500,2600),(12600,800),(12600,9800),
               (1050,6400),(3500,6400)]
 ACCESS_PANELS = [(3900,150,600,500),(9700,450,600,500),(450,4550,600,500),
                  (7300,600,600,500),(7600,6400,600,500),(3000,4550,600,500)]
@@ -519,8 +582,9 @@ DUCT_BULKHEADS = [(4700,6750,600,500),(10450,6750,600,500),
                   (10450,3150,600,500),(1800,4650,600,500)]
 # Rodent prevention
 TOE_KICKS = [(3820,730,2800,40),(746,770,40,2400),          # kitchen counters (front plinth)
-             (170,3940,2400,40),(11800,4420,2400,40),
-             (11800,5380,2400,40),(2280,4860,1800,40)]      # wardrobes
+             (170,3610,2300,40),(12100,4010,2100,40),
+             (12100,5250,2100,40),(2660,4150,40,580),
+             (2660,4750,40,550),(4360,4150,40,1200)]       # wardrobe fronts
 DRAIN_GUARD_SLOT_MM = 6
 SPARE_CONDUITS = [(8550,320),(8600,320)]  # capped spare ends at DB
 VENT_MESH = [(8000,11400),(8450,11400),(4170,100),(9700,100),(100,4700)]
@@ -581,6 +645,10 @@ SWITCH_FEEDS = [
     [(11000,5750,ELEC_Z),(10830,5750,ELEC_Z),(10830,5750,1.30)],
     [(5250,6900,ELEC_Z),(5080,6900,ELEC_Z),(5080,6700,ELEC_Z),(5080,6700,1.30)],
     [(7600,3470,0.16),(6650,3470,ELEC_Z),(6650,3470,1.30)],  # junction on bridge hop
+    [(5250,6900,ELEC_Z),(2300,6900,ELEC_Z),(2300,5600,ELEC_Z),
+     (2180,5600,ELEC_Z),(2180,5600,1.30)],                   # K07 main bath
+    [(10000,10330,ELEC_Z),(10200,10330,ELEC_Z),
+     (10200,10480,ELEC_Z),(10200,10480,1.30)],               # K08 balcony
 ]
 # Distribution box feed: DB bottom -> down wall face -> trunk junction.
 DB_FEED = [(8710,180,1.50),(8710,320,ELEC_Z),(7600,320,ELEC_Z)]
@@ -590,7 +658,7 @@ DB_FEED = [(8710,180,1.50),(8710,320,ELEC_Z),(7600,320,ELEC_Z)]
 # bottom (2.30), never through the beam.
 LIGHT = "(0.10,0.72,0.62)"
 LAMPS = [(1800,2100),(5200,1800),(9500,1950),(12600,2300),
-         (1050,5450),(2500,8800),(7200,8800),(12600,7600)]
+         (1050,5450),(2500,8800),(7200,8800),(12600,7600),(7200,11400)]
 LIGHT_ROUTES = [
     [(2600,4070,1.30),(2600,4070,2.20),(2600,3900,2.20),(2600,3900,2.82),
      (1800,3900,2.82),(1800,2100,2.82)],                     # K01 -> bed02 lamp
@@ -604,6 +672,10 @@ LIGHT_ROUTES = [
      (2300,6700,2.82),(2300,8800,2.82),(2500,8800,2.82)],    # K05 -> main-bed lamp
     [(6650,3470,1.30),(6650,3470,2.82),(5200,3470,2.82),
      (5200,1800,2.82)],                     # K06 -> kitchen lamp, above PPR
+    [(2180,5600,1.30),(2180,5600,2.20),(2050,5600,2.20),
+     (2050,5600,2.82),(1050,5600,2.82),(1050,5450,2.82)],   # K07 -> main bath
+    [(10200,10480,1.30),(10200,10480,2.20),(10200,10750,2.20),
+     (10200,10750,2.82),(7200,10750,2.82),(7200,11400,2.82)],  # K08 -> balcony
 ]
 # HVAC / fresh air: supply mint, return orange, exhaust grey-blue.
 # Duct centre z=2.79 in ceiling void (r=0.10, bottom 2.69); where a duct crosses a
@@ -644,8 +716,8 @@ HEATING_ZONES = [(300,7000,4400,3300),(5400,7000,5000,3300),
                  (11050,700,3250,3100),(11050,5500,3250,4700),
                  (300,300,3050,3100)]
 HEATING_PITCH_MM = 200
-CABINETS = [(170,3480,2400,500),(11800,3880,2400,600),(11800,4820,2400,600),
-            (2280,4320,1800,580),(2280,5050,1500,580),
+CABINETS = [(170,3650,2300,500),(12100,4050,2100,600),(12100,4650,2100,600),
+            (2100,4150,600,580),(2100,4750,600,550),(4400,4150,600,1200),
             (3820,130,2800,640),(3820,770,700,2400)]  # wardrobes + kitchen counters
 # Wall centrelines (x1,y1,x2,y2,thickness,openings[(centre,width)])
 WALLS = [
@@ -670,6 +742,8 @@ WALL_TYPES = ["exterior","exterior","exterior","exterior",
 WALL_COLORS_3D = {"exterior": "(0.30,0.29,0.28)", "load": "(0.34,0.32,0.30)",
                   "partition": "(0.62,0.60,0.57)",
                   "removable": "(0.78,0.66,0.48)"}
+WALL_FILL_PLAN = {"exterior": "#14181c", "load": "#14181c",
+                  "partition": "#9a9a94", "removable": "#e3c493"}
 DEMOLITION = [6]  # kitchen south wall only: non-load removable
 SCALE_RATIO = 50          # selectable drawing scale 1:50
 SCALE_BAR_SEG_MM = 1000   # scale-bar segment = 1m true
@@ -996,28 +1070,30 @@ def concealed():
     rodent_prevention()
     gas_system()
     # 25-27.5 FULL ceiling seal (after furniture, during tilt/dive):
-    # slab partition seals every room, pipes/ducts hidden in void
-    # above (2.68-2.90), lights flush, access panels, bulkheads
-    # enclose duct dips.  Slab ghosts to alpha 0.18 during its
-    # room 2s line reveal so ceiling lines read explicitly.
-    reveal_of = {rid: rs for rid, _n, _r, rs in ROOMS}
+    # SOLID opaque slab partition seals every room and stays
+    # CLOSED for the whole film -- no cutaway, no sliding cover,
+    # no transparency.  Pipes/ducts hidden in void above
+    # (2.68-2.90), lights flush, access panels, bulkheads
+    # enclose duct dips.  Second-pass reveal is an X-ray overlay
+    # composited over these closed surfaces (gen_floorplan_full_film).
     def ceiling_box(name, x, y, w, d, z_bot, h, a, b, color,
                     alpha_keys=None, rough=0.85, extra=""):
         cx, cy = X(x + w/2), Y(y + d/2)
         mat_extra = extra
         if alpha_keys:
             mat_extra += f",alpha={alpha_keys}"
-        emit(f"{name}{n[0]} = box({w/1000:.3f},{d/1000:.3f},"
+        # XY grows too: a zero-height slab anchored at its top
+        # would otherwise cover the room before it seals
+        emit(f"{name}{n[0]} = box({w/1000:.3f}*r({a},{b}),"
+             f"{d/1000:.3f}*r({a},{b}),"
              f"{h:.3f}*r({a},{b}),at=({cx:.3f},{cy:.3f},0),"
              f"z0={z_bot+h:.3f}-{h:.3f}*r({a},{b})) | "
              f"mat(color={color},roughness={rough}{mat_extra})")
     for i, (x, y, w, d, rid) in enumerate(CEILING_SLABS):
-        rs = reveal_of[rid]
-        ak = (f"keys(t+t0,[(0,1),({rs:.1f},1),({rs+0.25:.2f},0.18),"
-              f"({rs+1.75:.2f},0.18),({rs+2:.1f},1),(90,1)])")
+        a, b = 25+i*0.08, 26.5+i*0.08
         ceiling_box("ceilslab", x, y, w, d, CEILING_Z[0],
-                    CEILING_Z[1]-CEILING_Z[0], 25+i*0.08, 26.5+i*0.08,
-                    "(0.96,0.95,0.93)", alpha_keys=ak)
+                    CEILING_Z[1]-CEILING_Z[0], a, b,
+                    "(0.96,0.95,0.93)")
     for (x, y, w, d) in DUCT_BULKHEADS:
         ceiling_box("bulkhead", x, y, w, d, 2.00, 0.60, 25.4, 26.8,
                     "(0.93,0.92,0.90)")
@@ -1060,17 +1136,21 @@ CAMERA_KEYS = [
     _K(38.5, 7600,4800, 8200,8200,1.4),
     _K(39.5, 7200,6800, 10400,9200,0.4),         # living reveal
     _K(41.5, 7200,6800, 10400,9200,2.4),
-    _K(42.5, 8500,4600, 9475,3900,1.4),
+    _K(42.5, 9475,4700, 9475,3200,1.4),
     _K(43.5, 9475,3200, 9600,700,0.4),           # public bath reveal
     _K(45.5, 9475,3200, 9600,700,2.4),
     _K(46.5, 9475,4400, 10750,4200,1.4),
     _K(47.5, 10500,4200, 12800,2200,1.3),
+    _K(48.0, 11200,4200, 12800,2200,1.3),
     _K(48.5, 11600,3400, 13200,1100,0.4),        # bed03 reveal
     _K(50.5, 11600,3400, 13200,1100,2.4),
+    _K(51.0, 11200,4200, 10500,4800,1.3),
     _K(51.5, 10500,4200, 10500,5100,1.4),
     _K(52.5, 10500,5100, 12800,8200,1.3),
+    _K(53.0, 11200,5100, 12800,8200,1.3),
     _K(53.5, 11600,5900, 13200,9000,0.4),        # bed04 reveal
     _K(55.5, 11600,5900, 13200,9000,2.4),
+    _K(56.0, 11200,5100, 8200,7000,1.3),
     _K(56.5, 10500,5100, 8200,7600,1.4),
     _K(57.5, 8000,8200, 8000,11400,1.4),
     _K(58.5, 8000,10100, 9000,11000,1.4),
@@ -1078,21 +1158,37 @@ CAMERA_KEYS = [
     _K(61.5, 6600,11700, 9800,10800,1.8),
     _K(62.5, 8000,9800, 5400,6075,1.4),
     _K(63.5, 5450,6075, 3200,5200,1.3),
-    _K(64.5, 4500,6100, 3000,4500,0.4),          # dressing reveal
-    _K(66.5, 4500,6100, 3000,4500,2.4),
-    _K(67.5, 4500,4550, 3200,4150,1.3),
+    _K(64.0, 4600,6075, 3200,5400,1.3),
+    _K(64.5, 3550,5000, 2400,5600,0.4),          # dressing reveal
+    _K(66.5, 3550,5000, 2400,5600,2.4),
+    _K(67.5, 3200,4550, 3200,3300,1.3),
     _K(68.5, 3200,3300, 1400,1300,0.4),          # bed02 reveal
     _K(70.5, 3200,3300, 1400,1300,2.4),
+    _K(71.0, 3200,4550, 3200,5600,1.3),
     _K(71.5, 3600,4550, 3000,6250,1.3),
     _K(72.5, 2750,6250, 900,5200,1.3),
-    _K(73.5, 1650,6200, 800,4600,0.4),           # main bath reveal
-    _K(75.5, 1650,6200, 800,4600,2.4),
+    _K(73.0, 1650,6250, 1200,5400,1.3),
+    _K(73.5, 1750,6450, 700,4600,0.4),           # main bath reveal
+    _K(75.5, 1750,6450, 700,4600,2.4),
+    _K(76.0, 1650,6250, 2800,6250,1.3),
     _K(76.5, 2800,6250, 3400,8200,1.3),
-    _K(77.5, 3400,8200, 1700,9800,0.4),          # main bed reveal
-    _K(79.5, 3400,8200, 1700,9800,2.4),
-    _K(81, 3400,8200, 1700,10400,1.5),
+    _K(77.5, 4600,7400, 1800,9000,0.4),          # main bed reveal
+    _K(79.5, 4600,7400, 1800,9000,2.4),
+    _K(81, 4600,7400, 1700,10400,1.5),
 ]
+# Architectural two-point perspective for the walk: camera
+# stays LEVEL (look z = eye z = 1.6, pitch 0) so vertical pipes/
+# walls stay vertical on screen (no keystone slant); floor ->
+# ceiling reveal is a shift-lens principal-point move instead
+# of pitching.  shift_y -0.45 looks down, +0.5 looks up.
+CAMERA_KEYS = [(t, e, (l[0], l[1], 1.6) if t >= 29.5 else l)
+               for t, e, l in CAMERA_KEYS]
+SHIFT_KEYS = [(0, 0.0), (29.5, 0.0)]
+for _rid, _nm, _rect, _rs in ROOMS:
+    SHIFT_KEYS += [(_rs, -0.45), (_rs+1.0, 0.8), (_rs+2.0, 0.15)]
+SHIFT_KEYS.append((90, 0.15))
 globals()["CAMERA_KEYS"] = CAMERA_KEYS
+globals()["SHIFT_KEYS"] = SHIFT_KEYS
 
 def main():
     lines.append("# floorplan_hq160 2D->3D: plan -> walls grow -> furnished dollhouse")
@@ -1138,7 +1234,10 @@ def main():
     door_unit(9050, 3900, 850, True, t_in, open_t=42, angle=105)
     door_unit(10750, 3750, 900, False, t_in, open_t=47, angle=105)
     door_unit(10750, 4650, 900, False, t_in, open_t=52, angle=105)
-    door_unit(2100, 5850, 800, False, t_in, open_t=72)
+    door_unit(2100, 5850, 800, False, t_in, open_t=72, angle=105,
+              color=DOOR_COLORS[MAIN_BATH_DOOR],
+              panel_color="(0.11,0.34,0.41)",
+              frame_color="(0.10,0.30,0.37)")  # main-bath door: teal, distinct
     door_unit(5000, 5600, 950, False, t_in, open_t=63, angle=105)  # dressing, swings to living
     door_unit(6800, 2700, 850, False, t_in, open_t=33, angle=105)  # kitchen, swings to corridor
     for (x1, y1, x2, y2) in BEAMS:  # structural beams, bottom 2.30m
@@ -1152,7 +1251,7 @@ def main():
     # furniture paired with 2D symbols (same footprints as gen_floorplan_hq)
     desk(1750, 130, 1400, 600); plant(3380, 430, 240)
     bed(170, 1180, 2100, 1600, "(0.72,0.80,0.75)", "left")
-    wardrobe(170, 3480, 2400, 500)
+    wardrobe(170, 3650, 2300, 500, "north")
     # kitchen cabinets built 43-46s (walkthrough sequence, after TV wall)
     box("counter", 3820, 130, 2800, 640, 0.9, 0, "(0.85,0.87,0.86)", grow="r(22,23.5)")
     box("countertop", 3800, 110, 2840, 680, 0.05, 0.9, "(0.45,0.42,0.40)", grow="r(22.5,24)")
@@ -1172,17 +1271,18 @@ def main():
     box("toilet", 9480, 1980, 700, 450, 0.45, 0, WHITE, drop="r(22,24)")
     desk(11020, 130, 1400, 600)
     bed(11880, 1280, 2150, 1600, "(0.86,0.72,0.58)", "right")
-    wardrobe(11800, 3880, 2400, 600)
-    wardrobe(11800, 4820, 2400, 600); desk(12580, 5680, 1500, 600)
+    wardrobe(12100, 4050, 2100, 600, "north")
+    wardrobe(12100, 4650, 2100, 600, "south"); desk(12580, 5680, 1500, 600)
     bed(11880, 7920, 2150, 1600, "(0.73,0.79,0.84)", "right")
     plant(11280, 10180, 260)
     bath(130, 4280, 1020, 1250, "east")
     box("basin", 1240, 4420, 740, 520, 0.85, 0, WHITE, drop="r(22,24)")
     box("toilet", 280, 5620, 450, 700, 0.45, 0, WHITE, drop="r(22,24)")
-    wardrobe(2280, 4320, 1800, 580); wardrobe(2280, 5050, 1500, 580)
+    wardrobe(2100, 4150, 600, 580, "east"); wardrobe(2100, 4750, 600, 550, "east")
+    wardrobe(4400, 4150, 600, 1200, "west")
     bed(170, 7920, 2200, 1700, "(0.68,0.78,0.79)", "left")
     plant(4580, 10180, 280)
-    wardrobe(8220, 2050, 400, 1650)  # shoe cabinet, wardrobe seq
+    wardrobe(8250, 2050, 400, 1650, "west")  # shoe cabinet, wardrobe seq
     # dining
     box("dtable", 5900, 5050, 1800, 1000, 0.06, 0.72, WOOD, drop="r(22,24)")
     box("dleg", 6000, 5150, 1600, 800, 0.72, 0, "(0.60,0.48,0.36)", drop="r(22,24)")
@@ -1233,9 +1333,11 @@ def main():
                  '(29.5,1),(90,1)]))')
     eye_keys = ",".join(f"({t},{e})" for t, e, l in CAMERA_KEYS)
     look_keys = ",".join(f"({t},{l})" for t, e, l in CAMERA_KEYS)
+    shift_keys = ",".join(f"({t},{v})" for t, v in SHIFT_KEYS)
     lines.append(f"camera(keys(t+t0,[{eye_keys}],ease=\"smooth\"),"
                  f"keys(t+t0,[{look_keys}],ease=\"smooth\"),"
                  f"fov=keys(t+t0,[(0,24.1),(26,24.1),(29.5,55),(90,55)]),"
+                 f"shift_y=keys(t+t0,[{shift_keys}],ease=\"smooth\"),"
                  f"ortho=keys(t+t0,[(0,{cam.ORTHO_EXTENT_M}),(26,{cam.ORTHO_EXTENT_M}),(29.5,0),(56,0)]))")
     lines.append(f"render(size=(720,720),spp=16,frames={int(T_END*12)},fps=12,ground=false,exposure=1.05)")
     out = os.path.join(HERE, "floorplan_3d.pipe")

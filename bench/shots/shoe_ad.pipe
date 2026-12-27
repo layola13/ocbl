@@ -1,0 +1,115 @@
+# 30s shoe ad, 6 shots x 5s, 640x360. t in seconds.
+smooth(40)
+_off = 0
+tt = t + _off
+shot = min(5, int(tt//5))
+lt = tt - shot*5
+u = lt/5
+# ---------- shoe base geometry (toe -x, heel +x, camera side -y) ----------
+_st = [(-1.4,0.16,0.2,0.4),(-1.2,0.42,0.09,0.44),(-0.8,0.5,0.03,0.47),(-0.2,0.48,0.01,0.5),(0.4,0.46,0.01,0.57),(1.0,0.44,0.03,0.64),(1.35,0.36,0.11,0.67),(1.46,0.14,0.24,0.62)]
+def sec(s) = [(s[0],-s[1],s[2]+0.09),(s[0],-s[1],s[3]-0.09),(s[0],-s[1]*0.72,s[3]),(s[0],s[1]*0.72,s[3]),(s[0],s[1],s[3]-0.09),(s[0],s[1],s[2]+0.09),(s[0],s[1]*0.62,s[2]),(s[0],-s[1]*0.62,s[2]),(s[0],-s[1],s[2]+0.09)]
+_sole = loft([sec(s) for s in _st])
+_up = [(-1.38,0.15,0.36,0.54),(-1.15,0.4,0.4,0.64),(-0.7,0.48,0.43,0.8),(-0.2,0.46,0.46,0.97),(0.3,0.44,0.52,1.1),(0.8,0.42,0.58,1.2),(1.15,0.4,0.62,1.27),(1.38,0.3,0.63,1.2),(1.46,0.12,0.6,0.96)]
+def usec(s) = [(s[0],-s[1],s[2]),(s[0],-s[1],s[2]+(s[3]-s[2])*0.55),(s[0],-s[1]*0.82,s[2]+(s[3]-s[2])*0.9),(s[0],-s[1]*0.42,s[3]),(s[0],s[1]*0.42,s[3]),(s[0],s[1]*0.82,s[2]+(s[3]-s[2])*0.9),(s[0],s[1],s[2]+(s[3]-s[2])*0.55),(s[0],s[1],s[2]),(s[0],s[1]*0.6,s[2]-0.06),(s[0],-s[1]*0.6,s[2]-0.06),(s[0],-s[1],s[2])]
+_upper = loft([usec(s) for s in _up])
+_toe = loft([usec(s) for s in [(-1.42,0.17,0.34,0.56),(-1.18,0.43,0.38,0.62),(-0.85,0.5,0.41,0.66),(-0.62,0.5,0.43,0.62)]])
+_heel = loft([usec(s) for s in [(0.72,0.45,0.55,1.02),(1.05,0.44,0.6,1.1),(1.32,0.38,0.62,1.08),(1.48,0.16,0.6,0.92)]])
+# blue double swoosh: side profile extruded, stood up on -y face
+_sw1 = extrude2d([(-0.55,0.52),(0.25,0.72),(0.95,0.98),(0.98,0.9),(0.3,0.6),(-0.35,0.46)],0.035) | rot(90,0,0) | move(0,-0.475,0)
+_sw2 = extrude2d([(-0.25,0.44),(0.45,0.62),(0.95,0.82),(0.95,0.76),(0.45,0.52),(0.0,0.4)],0.035) | rot(90,0,0) | move(0,-0.475,0)
+_sw1b = _sw1 | mirror(y)
+_sw2b = _sw2 | mirror(y)
+# mesh holes on camera side
+_holes = cyl(0.018,0.03,axis=y,segs=10,at=[(-0.8+i*0.12,-0.38-0.1*sin(i/13*3.14),0.54+j*0.09+0.02*sin(i*1.3+j)) for i in range(14) for j in range(3)])
+_holesb = _holes | mirror(y)
+# laces + eyelets
+_laces = join([tube([(-0.45+i*0.19,-0.27,0.92+i*0.045),(-0.45+i*0.19+0.17,0.27,0.97+i*0.045)],r=0.034,segs=10) for i in range(6)]+[tube([(-0.45+i*0.19,0.27,0.92+i*0.045),(-0.45+i*0.19+0.17,-0.27,0.97+i*0.045)],r=0.034,segs=10) for i in range(6)])
+_eyes = torus(0.05,0.016,segs=16,at=[(-0.45+i*0.19,s*0.29,0.92+i*0.045) for i in range(6) for s in (-1,1)]) | rot(0,0,0)
+_tongue = box(0.42,0.34,0.48,at=(0.45,0,0.98)) | bevel(all,0.07,segs=3) | rot(0,-24,0)
+_collar = torus(0.25,0.05,segs=28) | scale(1.5,1.0,0.5) | move(0.98,0,1.2)
+_opening = sphere(0.25,segs=24,rings=12) | scale(1.45,0.9,0.28) | move(0.98,0,1.19)
+_tab = tube([(1.4,0,1.12),(1.56,0,1.42),(1.5,0,1.62),(1.36,0,1.4)],r=0.035,segs=10)
+# outsole tread blocks
+_tread_o = join([box(0.3,0.5+i*0.13,0.055,at=(-1.08+i*0.29,0,0.085-i*0.028)) | bevel(all,0.03,segs=2) for i in range(3)])
+_tread_k = join([box(0.34,0.76,0.055,at=(-0.22+i*0.4,s*0.0,0.012)) | bevel(all,0.03,segs=2) for i in range(3) for s in (0,)])
+_tread_b = join([box(0.3,0.68-i*0.14,0.055,at=(1.0+i*0.29,0,0.035+i*0.045)) | bevel(all,0.03,segs=2) for i in range(2)])
+_groove = tube([(-1.3,-0.5,0.3),(-0.5,-0.52,0.24),(0.4,-0.5,0.32),(1.3,-0.42,0.45)],r=0.018,segs=8)
+# ---------- shot transforms ----------
+# shoe1 pos/rot
+_p1 = (0,0,0.02) if shot==0 else (0,0,0) if shot==1 else (0,0,1.15+0.12*sin(lt*1.4)) if shot==2 else (-0.2,0,keys(lt,[(0,0.55),(1.8,0.02),(2.4,-0.03),(3.2,0.25),(5,0.9)])) if shot==3 else (-0.7+0.25*sin(lt*3.4),-0.45,0.35+0.3*abs(sin(lt*3.4))) if shot==4 else (0.3,-0.6,0.55)
+_r1 = (0,0,0) if shot<2 else (-115+18*u,0,-14) if shot==2 else (0,keys(lt,[(0,-8),(1.8,4),(3.2,-14),(5,-20)]),0) if shot==3 else (0,-12+16*sin(lt*3.4),0) if shot==4 else (0,0,-18)
+# shoe2 (sprint / final pair)
+_p2 = (0.75+0.25*sin(lt*3.4+3.14),0.75,0.35+0.3*abs(sin(lt*3.4+3.14))) if shot==4 else (1.55,0.6,0.55) if shot==5 else (0,0,-20)
+_r2 = (0,-12+16*sin(lt*3.4+3.14),0) if shot==4 else (0,0,-18) if shot==5 else (0,0,0)
+def sh1(part) = part | rot(_r1[0],_r1[1],_r1[2]) | move(_p1[0],_p1[1],_p1[2])
+def sh2(part) = part | rot(_r2[0],_r2[1],_r2[2]) | move(_p2[0],_p2[1],_p2[2])
+
+
+s1_sole = sh1(_sole) | mat(color=(0.87,0.88,0.91),roughness=0.32)
+s1_upper = sh1(_upper) | mat(color=(0.72,0.76,0.82),roughness=0.75)
+s1_toe = sh1(_toe) | mat(color=(0.72,0.75,0.8),roughness=0.35,metallic=0.35)
+s1_heel = sh1(_heel) | mat(color=(0.02,0.18,0.85),roughness=0.4)
+s1_sw = sh1(join(_sw1,_sw2)) | mat(color=(0.02,0.18,0.85),roughness=0.4)
+s1_swb = sh1(join(_sw1b,_sw2b)) | mat(color=(0.02,0.18,0.85),roughness=0.4)
+s1_holes = sh1(join(_holes,_holesb)) | mat(color=(0.16,0.18,0.22),roughness=0.9)
+s1_laces = sh1(_laces) | mat(color=(0.97,0.97,0.97),roughness=0.8)
+s1_eyes = sh1(_eyes) | mat(color=(0.9,0.9,0.92),roughness=0.4)
+s1_tongue = sh1(_tongue) | mat(color=(0.72,0.76,0.82),roughness=0.75)
+s1_collar = sh1(_collar) | mat(color=(0.13,0.15,0.19),roughness=0.85)
+s1_open = sh1(_opening) | mat(color=(0.05,0.06,0.08),roughness=1)
+s1_tab = sh1(_tab) | mat(color=(1,0.42,0.02),roughness=0.5)
+s1_to = sh1(_tread_o) | mat(color=(1,0.42,0.02),roughness=0.65)
+s1_tk = sh1(_tread_k) | mat(color=(0.1,0.11,0.13),roughness=0.8)
+s1_tb = sh1(_tread_b) | mat(color=(0.02,0.18,0.85),roughness=0.4)
+s1_groove = sh1(_groove) | mat(color=(0.75,0.78,0.84),roughness=0.5)
+s2_sole = sh2(_sole) | mat(color=(0.87,0.88,0.91),roughness=0.32)
+s2_upper = sh2(_upper) | mat(color=(0.72,0.76,0.82),roughness=0.75)
+s2_toe = sh2(_toe) | mat(color=(0.72,0.75,0.8),roughness=0.35,metallic=0.35)
+s2_heel = sh2(_heel) | mat(color=(0.02,0.18,0.85),roughness=0.4)
+s2_sw = sh2(join(_sw1,_sw2)) | mat(color=(0.02,0.18,0.85),roughness=0.4)
+s2_laces = sh2(_laces) | mat(color=(0.97,0.97,0.97),roughness=0.8)
+s2_collar = sh2(_collar) | mat(color=(0.13,0.15,0.19),roughness=0.85)
+s2_open = sh2(_opening) | mat(color=(0.05,0.06,0.08),roughness=1)
+s2_tab = sh2(_tab) | mat(color=(1,0.42,0.02),roughness=0.5)
+s2_to = sh2(_tread_o) | mat(color=(1,0.42,0.02),roughness=0.65)
+s2_tk = sh2(_tread_k) | mat(color=(0.1,0.11,0.13),roughness=0.8)
+s2_tb = sh2(_tread_b) | mat(color=(0.02,0.18,0.85),roughness=0.4)
+# ---------- legs (shots 4,5) ----------
+_legz = -20 if shot<3 or shot==5 else 0
+leg1 = tube([(0.95+_p1[0],_p1[1],1.15+_p1[2]),(1.15+_p1[0],_p1[1],2.0+_p1[2]),(1.5+_p1[0],_p1[1],3.1+_p1[2])],r=0.21,segs=14) | move(0,0,_legz) | mat(color=(0.62,0.42,0.3),roughness=0.65)
+sock1 = cyl(0.225,0.42,segs=18,at=(1.04+_p1[0],_p1[1],1.36+_p1[2])) | rot(0,-16,0) | move(0,0,_legz) | mat(color=(0.06,0.07,0.1),roughness=0.9)
+leg2 = tube([(0.95+_p2[0],_p2[1],1.15+_p2[2]),(1.2+_p2[0],_p2[1],2.0+_p2[2]),(1.6+_p2[0],_p2[1],3.1+_p2[2])],r=0.21,segs=14) | move(0,0,_legz) | mat(color=(0.62,0.42,0.3),roughness=0.65)
+sock2 = cyl(0.225,0.42,segs=18,at=(1.04+_p2[0],_p2[1],1.36+_p2[2])) | rot(0,-16,0) | move(0,0,_legz) | mat(color=(0.06,0.07,0.1),roughness=0.9)
+# ---------- environments ----------
+def vis(part,s) = part | move(0,0 if shot==s else 40,0 if shot==s else -30)
+floor_dark = vis(box(16,10,0.1,z0=-0.1),0) | mat(color=(0.03,0.05,0.11),roughness=0.15,metallic=0.1)
+backdrop = vis(box(16,0.1,7,at=(0,3.2,0),z0=0),0) | mat(color=(0.02,0.06,0.2),roughness=0.9,emissive=(0.02,0.08,0.3),emission=0.35)
+# rain shot
+track_wet = vis(box(16,10,0.1,z0=-0.1),3) | mat(color=(0.04,0.1,0.24),roughness=0.12)
+line_wet = vis(box(16,0.09,0.02,at=(0,-0.9,0.005)),3) | mat(color=(0.9,0.92,0.95),roughness=0.4)
+stadium = vis(join([box(0.12,0.12,4.5,at=(x,3.4,2.2)) for x in (-3.5,3.2)]+[box(1.1,0.15,0.55,at=(x,3.4,4.5)) for x in (-3.5,3.2)]),3) | mat(color=(0.9,0.95,1),emissive=(0.9,0.95,1),emission=3)
+rain_drops = vis(sphere(0.016,segs=8,rings=6,at=[(-3+6*rand(i,seed=3),-1+2.5*rand(i,seed=7),3.2-((lt*1.6+3*rand(i,seed=11))%3.2)) for i in range(90)]),3) | mat(color=(0.75,0.85,1),roughness=0.1,alpha=0.55)
+_splash_u = clamp((lt-1.8)/1.4,0,1)
+splash = vis(torus(0.25+1.1*_splash_u,0.035*(1-_splash_u)+0.008,segs=36),3) | scale(1.6,1,0.35) | move(-1.3,0,0.05) | mat(color=(0.8,0.9,1),roughness=0.1,alpha=0.75*(1-_splash_u)+0.05)
+splash_drops = vis(sphere(0.03,segs=8,rings=6,at=[(-1.3+1.3*_splash_u*cos(i*2.4),0.7*_splash_u*sin(i*2.4),0.1+0.55*sin(3.14*_splash_u)*(0.5+rand(i,seed=5))) for i in range(26)]),3) | mat(color=(0.85,0.92,1),roughness=0.1,alpha=0.8)
+# sprint track
+track = vis(box(20,9,0.1,z0=-0.1),4) | mat(color=(0.05,0.22,0.62),roughness=0.55)
+track_lines = vis(join([box(20,0.08,0.02,at=(0,y,0.005)) for y in (-1.6,0.15,1.9)]+[box(0.09,9,0.02,at=(-6+((i*2.2-lt*4.5)%13.2),0,0.006)) for i in range(7)]),4) | mat(color=(0.93,0.95,0.97),roughness=0.5)
+stands = vis(box(20,0.4,2.2,at=(0,4.2,0),z0=0.4),4) | mat(color=(0.1,0.16,0.35),roughness=0.9)
+# final pedestal + silk
+pedestal = vis(box(5.2,3.4,0.55,at=(0.9,0,0),z0=0) | bevel(all,0.14,segs=4),5) | mat(color=(0.03,0.1,0.42),roughness=0.32,sheen=0.8)
+silk_front = vis(sheet(rows=[[(x,-1.68+0.06*sin(x*4+j),0.52-j*0.17) for x in linspace(-1.6,3.4,17)] for j in range(4)],t=0.03),5) | mat(color=(0.04,0.13,0.5),roughness=0.28,sheen=0.9)
+title = vis(text3d("VELOCITY X1",size=0.27,depth=0.03),5) | rot(90,0,0) | move(-2.15,1.8,1.75) | mat(color=(0.95,0.96,1),emissive=(0.7,0.8,1),emission=0.8)
+subtitle = vis(text3d("BREAK YOUR LIMITS",size=0.13,depth=0.03),5) | rot(90,0,0) | move(-2.15,1.8,1.35) | mat(color=(1,0.5,0.08),emissive=(1,0.42,0.02),emission=0.9)
+# floating droplets shot3
+float_drops = vis(sphere(0.035,segs=10,rings=8,at=[(-2.2+4.4*rand(i,seed=21),-0.8+1.6*rand(i,seed=22),2.6-((lt*0.45+2.6*rand(i,seed=23))%2.6)) for i in range(36)]),2) | mat(color=(0.7,0.85,1),roughness=0.05,alpha=0.65)
+# ---------- camera / lights / world ----------
+_cam = lerp((-0.4,-6.2,1.15),(-0.25,-4.4,0.95),u) if shot==0 else lerp((-0.85,-2.45,1.05),(0.6,-2.25,0.95),u) if shot==1 else lerp((0.4,-5.4,0.75),(0,-4.5,0.95),u) if shot==2 else (-0.3,-4.9,0.85) if shot==3 else (0,-5.6,1.05) if shot==4 else lerp((-0.5,-5.0,1.5),(-0.9,-6.4,1.7),u)
+_look = (0,0,0.62) if shot==0 else lerp((-0.35,-0.4,0.72),(0.45,-0.4,0.8),u) if shot==1 else (0,0,1.2) if shot==2 else (-0.2,0,0.7) if shot==3 else (0,0,0.75) if shot==4 else (0.35,0,0.95)
+camera(_cam,_look,fov=38)
+light("area",at=(-3,-3.5,4.5),look=(0,0,0.6),power=130,size=2.2,color=(0.9,0.94,1))
+light("area",at=(3.5,2.5,3.5),look=(0,0,0.7),power=160,size=1.6,color=(0.25,0.45,1))
+light("point",at=(2.8,-2.2,1.6),power=22,color=(1,0.45,0.08))
+light("sun",dir=(0.55,0.45,-0.35) if shot==4 else (0.2,0.3,-1),power=2.2 if shot==4 else 0.5,color=(1,0.62,0.35) if shot==4 else (0.8,0.88,1))
+world(top=(0.35,0.45,0.75) if shot==4 else (0.008,0.02,0.08),horizon=(1,0.55,0.28) if shot==4 else (0.03,0.1,0.32),bottom=(0.02,0.04,0.12),strength=0.5,fog=0.012 if shot==3 else 0.004)
+render(size=(640,360),frames=360,fps=12,ground=false,exposure=0.72)

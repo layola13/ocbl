@@ -74,18 +74,25 @@ let shade ?(crease = 30.) ?(smooth = 0.) ?(uv = []) (m : Mesh.mesh) =
     then Array.of_list (List.map (fun (u, v) -> v3 u v 1.) uv)
     else [||] in
   let fnorm = Array.make nt zero and farea = Array.make nt 0. in
-  Array.iteri (fun i (a, b, c) ->
+  for i = 0 to nt - 1 do
+    let a = tidx.(3 * i) and b = tidx.(3 * i + 1)
+    and c = tidx.(3 * i + 2) in
     let n = cross (sub vs.(b) vs.(a)) (sub vs.(c) vs.(a)) in
     farea.(i) <- len n;
-    fnorm.(i) <- norm n) ts;
+    fnorm.(i) <- norm n
+  done;
   let pos = Array.make (nt * 3) zero in
   let nrm = Array.make (nt * 3) zero in
   let idx = Array.make (nt * 3) 0 in
-  Array.iteri (fun i (a, b, c) ->
-    List.iteri (fun k v ->
+  for i = 0 to nt - 1 do
+    let fn = fnorm.(i) in
+    for k = 0 to 2 do
+      let v = tidx.(i * 3 + k) in
       pos.(i * 3 + k) <- vs.(v);
-      nrm.(i * 3 + k) <- fnorm.(i);
-      idx.(i * 3 + k) <- v) [ a; b; c ]) ts;
+      nrm.(i * 3 + k) <- fn;
+      idx.(i * 3 + k) <- v
+    done
+  done;
   if crease <= 0. then { pos; nrm; idx; uv; fan = [||] }
   else begin
     let nc = nt * 3 in
@@ -109,7 +116,8 @@ let shade ?(crease = 30.) ?(smooth = 0.) ?(uv = []) (m : Mesh.mesh) =
     let fill = Array.copy start in
     for x = 0 to nt - 1 do
       let o = x * 3 in
-      List.iter (fun (p, q) ->
+      for ei = 0 to 2 do
+        let p = o + ei and q = o + (ei + 1) mod 3 in
         let a = idx.(p) and b = idx.(q) in
         let k = ref (fill.(a) + 1) in
         fill.(a) <- !k;
@@ -132,8 +140,8 @@ let shade ?(crease = 30.) ?(smooth = 0.) ?(uv = []) (m : Mesh.mesh) =
             end;
             if auto && c >= cos_t && c <= level then bent := e :: !bent
           end
-        done)
-        [ (o, o + 1); (o + 1, o + 2); (o + 2, o) ]
+        done
+      done
     done;
     let bent = List.rev !bent in
     if bent <> [] then begin

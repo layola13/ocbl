@@ -96,4 +96,27 @@ let () =
   Printf.printf "REGISTRY total=341 pass=%d fail=%d unknown=%d na=%d\n"
     (count Pass) (count Fail) (count Unknown) (count Na);
   if passes <> List.length results then exit 1;
+  (* data-driven pack: thresholds/rules from JSON, not code *)
+  if Array.length Sys.argv > 4 then begin
+    let pack = Pack.load_file Sys.argv.(4) in
+    let pres = Pack.evaluate pack scene in
+    List.iter (fun (id, name, st, measured) ->
+      Printf.printf "PACK %s %s %s %s\n" id
+        (string_of_status st) name measured) pres;
+    assert_ "pack_all_pass"
+      (List.for_all (fun (_, _, st, _) -> st = Pass) pres);
+    (* tightening a threshold in data flips the gate to FAIL *)
+    let strict = { pack with Pack.thresholds =
+      ("ao_taps_min", 999.0) :: pack.Pack.thresholds } in
+    let sres = Pack.evaluate strict scene in
+    assert_ "pack_threshold_data_driven"
+      (List.exists (fun (id, _, st, _) ->
+         id = "pack.ao.taps" && st = Fail) sres);
+    (* missing field is UNKNOWN, never PASS *)
+    let mres = Pack.evaluate pack (Obj []) in
+    assert_ "pack_missing_unknown"
+      (List.for_all (fun (_, _, st, _) -> st = Unknown) mres);
+    Printf.printf "PACK %s rules=%d\n" pack.Pack.name
+      (List.length pack.Pack.rules)
+  end;
   print_endline "OCAML_CONSTRAINT_OK"

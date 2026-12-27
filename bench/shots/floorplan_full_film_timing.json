@@ -1,7 +1,11 @@
 {
- "bob_3d_render_s": 1208.0,
- "composite_encode_s": 158.46,
- "total_s": 1366.46,
- "film_seconds": 99.16666666666667,
- "frames": 1190
+ "build_render_s": 15.87,
+ "walk_render_s": 212.92,
+ "xray_render_s": 15.28,
+ "composite_encode_s": 33.52,
+ "total_s": 277.6,
+ "render_total_s": 277.59,
+ "film_seconds": 104.75,
+ "frames": 1257,
+ "note": "720p walk SS2 dt0.25 dup2; pass2 = same frames + 480p xray overlay at room stops; ceiling closed, no cutaway; strong AO kernel default"
 }

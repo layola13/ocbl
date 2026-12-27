@@ -857,6 +857,7 @@ type scene = { mutable parts : (string * part) list;
                mutable cam_at : vec; mutable cam_look : vec; mutable fov : float;
                mutable cam_set : bool; mutable cam_ortho : bool;
                mutable cam_ortho_h : float;
+               mutable cam_shift_y : float;
                mutable transparent : bool; mutable view : int;
                mutable held_bbox : (Math.v3 * Math.v3) option;
                mutable held_view : Math.v3 option;
@@ -915,7 +916,7 @@ let default_rworld : Render.world =
     sweep = Math.zero; room = Math.zero }
 let scene = { parts=[]; light_at=(-3.,-4.,5.); light_power=900.;
               cam_at=(4.,-6.,4.); cam_look=(0.,0.,0.); fov=40.; cam_set=false;
-              cam_ortho=false; cam_ortho_h=0.; transparent=false; view=0;
+              cam_ortho=false; cam_ortho_h=0.; cam_shift_y=0.; transparent=false; view=0;
               held_bbox=None; held_view=None; stats_spp_mul=1;
               cam_aperture=0.; cam_focus=0.;
               render_size=(640,480); spp=32; frames=1; fps=30.; shutter=0.; clips=[];
@@ -1287,8 +1288,19 @@ let note_warn w =
       scene.warn <- insert scene.warn
     end
   end
-(* upstream shown()/note_read()/set_part() bookkeeping *)
-let shown name = not (List.mem name scene.used)
+(* upstream shown()/note_read()/set_part() bookkeeping.
+   Membership mirrors of scene.used / scene.parts names as hash
+   sets: the list scans were O(n^2) on many-part scenes
+   (1652-part floorplan eval).  Lists stay authoritative for
+   order/snapshot; sets sync at reset/restore/del/import. *)
+let used_set : (string, unit) Hashtbl.t = Hashtbl.create 1024
+let parts_name_set : (string, unit) Hashtbl.t = Hashtbl.create 1024
+let sync_name_sets () =
+  Hashtbl.clear used_set; Hashtbl.clear parts_name_set;
+  List.iter (fun u -> Hashtbl.replace used_set u ()) scene.used;
+  List.iter (fun (n, _) -> Hashtbl.replace parts_name_set n ())
+    scene.parts
+let shown name = not (Hashtbl.mem used_set name)
 (* upstream cli.rt render_image: a render shows the shown
    parts (helpers that only fed another part are left out),
    --scene shows everything, and when no part is shown all
@@ -1310,7 +1322,7 @@ let is_part_name name =
   match Array.unsafe_get part_name_cache i with
   | Some (n, g, b) when g = !parts_gen && (n == name || n = name) -> b
   | _ ->
-      let b = List.mem_assoc name scene.parts in
+      let b = Hashtbl.mem parts_name_set name in
       Array.unsafe_set part_name_cache i (Some (name, !parts_gen, b));
       b
 (* note_read actionable cache: shown() is a List.mem over
@@ -1332,20 +1344,27 @@ let note_read name =
         Array.unsafe_set note_cache i
           (Some (name, scene.used, !parts_gen, b));
         b in
-  if actionable then scene.used <- scene.used @ [name]
+  if actionable then begin
+    scene.used <- name :: scene.used;
+    Hashtbl.replace used_set name ()
+  end
 let set_part ?placement name part =
   incr parts_gen;
-  scene.used <- List.filter (fun u -> u <> name) scene.used;
+  if Hashtbl.mem used_set name then begin
+    scene.used <- List.filter (fun u -> u <> name) scene.used;
+    Hashtbl.remove used_set name
+  end;
   scene.last <- Some name;
   (* upstream Scene::set_part: the placement follows the slot,
      replacement included *)
-  if List.mem_assoc name scene.parts then begin
+  if Hashtbl.mem parts_name_set name then begin
     scene.parts <- List.map (fun (n, p) ->
       if n = name then (n, part) else (n, p)) scene.parts;
     scene.placements <- List.map2 (fun (n, _) pl ->
       if n = name then placement else pl)
       scene.parts scene.placements
   end else begin
+    Hashtbl.replace parts_name_set name ();
     scene.parts <- scene.parts @ [(name, part)];
     scene.placements <- scene.placements @ [placement]
   end
@@ -1828,7 +1847,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "power"; "energy"; "intensity"; "radius"; "angle"; "blend"; "size"]);
     ("sun", [v "dir"; n "strength"], ["dir"; "strength"; "angle"; "color"]);
     ("camera", [a "at"; a "look"], ["at"; "position"; "pos"; "look";
-      "target"; "fov"; "aperture"; "focus"; "ortho"]);
+      "target"; "fov"; "aperture"; "focus"; "ortho"; "shift_y"]);
     ("world", [], ["top"; "horizon"; "bottom"; "color"; "strength"; "sun";
       "sun_strength"; "sun_color"; "sun_size"; "fog"; "fog_color";
       "fog_height"; "glow"; "glow_height"; "physical"; "hdri"; "rotation"]);
@@ -2798,7 +2817,7 @@ and parse_primary () : value =
              | None, a -> a in
            (* upstream: measurement calls unuse what they read *)
            if is_measurement name
-           then scene.used <- used_before;
+           then begin scene.used <- used_before; sync_name_sets () end;
            call_at := at;
            (* Scalar builtins a comprehension calls per instance
               (rand/sin/cos in tree_real): the exact shapes below
@@ -5433,6 +5452,7 @@ and call name (args, kwargs) : value =
         scene.placements <- List.filter_map (fun (k, pl) ->
           if k then Some pl else None)
           (List.combine keep scene.placements);
+        Hashtbl.remove parts_name_set name;
         env_remove name
       end;
       VNone
@@ -5693,6 +5713,7 @@ and call name (args, kwargs) : value =
                             metal = rp.Read.metallic;
                             rough = rp.Read.roughness })
                 :: scene.parts;
+              Hashtbl.replace parts_name_set rp.Read.name ();
               scene.placements <- None :: scene.placements
           | _ -> ()) loaded.Read.parts;
         scene.unit <- to_;
@@ -6409,6 +6430,10 @@ and call name (args, kwargs) : value =
        | VNum a -> scene.cam_aperture <- (if a <= 0. then -1. else a)
        | _ -> ());
       scene.cam_focus <- kwnum kwargs "focus" scene.cam_focus;
+      (* shift_y: architectural shift lens (principal-point
+         offset, fraction of half-height; + looks up without
+         pitching, verticals stay vertical).  --fast path. *)
+      scene.cam_shift_y <- kwnum kwargs "shift_y" scene.cam_shift_y;
       (match kw kwargs "ortho" VNone with
        | VNum g -> scene.cam_ortho <- g <> 0.;
            (* ortho=<extent m> (>1): explicit vertical extent, for
@@ -8885,7 +8910,7 @@ and eval_ast_slow (a : ast) : value =
             (pos_args, kw_args @ [("_n", VStr src)])
         | None, a -> a in
       if is_measurement name
-      then scene.used <- used_before;
+      then begin scene.used <- used_before; sync_name_sets () end;
       call_at := at;
       if funcs_mem name then
         (* validate_args is identity for user defs; only alias
@@ -9762,7 +9787,7 @@ let run_script s =
                   env_set name (VPart p);
                   if not (String.length name > 0 && name.[0] = '_')
                      && not (!waits_flag
-                             && List.mem_assoc name scene.parts)
+                             && Hashtbl.mem parts_name_set name)
                   then set_part name p
               | VItems (_ :: _ as l)
                 when List.for_all (function VPart _ -> true
@@ -10334,7 +10359,9 @@ let render_fast () =
                       /. float_of_int h0))), tier) in
   scene.render_size <- (w, h);
   let parts = render_parts () in
-  let tris = ref [] and mats = ref [] in
+  let prep_t0 = Unix.gettimeofday () in
+  let shade_t = ref 0. in
+  let mats = ref [] and mats_n = ref 0 in
   let lo = ref (Math.v3 1e30 1e30 1e30)
   and hi = ref (Math.v3 (-1e30) (-1e30) (-1e30)) in
   (* baked-frame shade cache: same posed mesh (identity)
@@ -10346,10 +10373,12 @@ let render_fast () =
             && a0 = p.smooth_angle) !shade_cache with
     | Some (_, _, sh) -> sh
     | None ->
+        let st0 = Unix.gettimeofday () in
         let sh = Export.shade
           ~crease:(if p.smooth_angle = 0. then 35.
                    else max p.smooth_angle 0.)
           ~smooth:p.smooth_angle m in
+        shade_t := !shade_t +. (Unix.gettimeofday () -. st0);
         shade_cache := (m, p.smooth_angle, sh)
           :: (if List.length !shade_cache >= 128 then []
               else !shade_cache);
@@ -10360,8 +10389,19 @@ let render_fast () =
      record (range + material + 3x4) transformed in C.
      Frustum culling is per instance bbox in C. *)
   let src_ranges = ref [] in
-  let tri_chunks = ref [] in
+  (* P0: one growable contiguous tri array (19 floats/tri),
+     chunks written in place, no Array.concat copy *)
+  let tri_cap = ref 65536 in
+  let tri_arr = ref (Array.make (!tri_cap * 19) 0.) in
   let tri_total = ref 0 in
+  let tri_ensure n =
+    if !tri_total + n > !tri_cap then begin
+      let cap = ref !tri_cap in
+      while !tri_total + n > !cap do cap := !cap * 2 done;
+      let a = Array.make (!cap * 19) 0. in
+      Array.blit !tri_arr 0 a 0 (!tri_total * 19);
+      tri_arr := a; tri_cap := !cap
+    end in
   let inst_list = ref [] in
   let total_tris = ref 0 in
   List.iter (fun (_, p) ->
@@ -10371,14 +10411,15 @@ let render_fast () =
     match src_p.mesh with
     | None -> ()
     | Some m ->
-        let mi = List.length !mats in
+        let mi = !mats_n in
         let (cr, cg, cb) = p.color in
         let (er, eg, eb) = p.emissive in
         let (c2r, c2g, c2b) = p.color2 in
-        mats := !mats @ [[| cr; cg; cb; p.metal; p.rough;
-                            er; eg; eb; p.emit_str;
-                            p.transmission; p.alpha;
-                            c2r; c2g; c2b |]];
+        mats := [| cr; cg; cb; p.metal; p.rough;
+                   er; eg; eb; p.emit_str;
+                   p.transmission; p.alpha;
+                   c2r; c2g; c2b |] :: !mats;
+        incr mats_n;
         let (tstart, tcount) =
           match List.find_opt (fun (sp, _, _) -> sp == src_p)
                   !src_ranges with
@@ -10386,12 +10427,14 @@ let render_fast () =
           | None ->
               let sh = shade_of src_p m in
               let nt = Array.length sh.Export.pos / 3 in
-              let chunk = Array.make (nt * 19) 0. in
+              tri_ensure nt;
+              let chunk = !tri_arr in
+              let coff = !tri_total * 19 in
               for i = 0 to nt - 1 do
                 for k = 0 to 2 do
                   let q = sh.Export.pos.(i * 3 + k) in
                   let n = sh.Export.nrm.(i * 3 + k) in
-                  let o = i * 19 in
+                  let o = coff + i * 19 in
                   chunk.(o + k * 3) <- q.Math.x;
                   chunk.(o + k * 3 + 1) <- q.Math.y;
                   chunk.(o + k * 3 + 2) <- q.Math.z;
@@ -10399,11 +10442,10 @@ let render_fast () =
                   chunk.(o + 9 + k * 3 + 1) <- n.Math.y;
                   chunk.(o + 9 + k * 3 + 2) <- n.Math.z
                 done;
-                chunk.(i * 19 + 18) <- float_of_int mi
+                chunk.(coff + i * 19 + 18) <- float_of_int mi
               done;
               let a = !tri_total in
               tri_total := a + nt;
-              tri_chunks := chunk :: !tri_chunks;
               src_ranges := (src_p, a, nt) :: !src_ranges;
               (a, nt) in
         total_tris := !total_tris + tcount;
@@ -10479,13 +10521,16 @@ let render_fast () =
              (min 40000. (f.fur_num.(1) *. !total_area
                           /. max (flen *. thick) 1e-12 *. 0.6)) in
            if want > 0 && !total_area > 0. then begin
-             let hmi = List.length !mats in
+             let hmi = !mats_n in
              let (hr, hg, hb) = match f.fur_color with
                | Some c -> c | None -> p.color in
-             mats := !mats @ [[| hr; hg; hb; 0.; 0.65;
-                                  0.; 0.; 0.; 0.; 0.; 1.;
-                                  hr; hg; hb |]];
-             let chunk = Array.make (want * 2 * 19) 0. in
+             mats := [| hr; hg; hb; 0.; 0.65;
+                        0.; 0.; 0.; 0.; 0.; 1.;
+                        hr; hg; hb |] :: !mats;
+             incr mats_n;
+             tri_ensure (want * 2);
+             let chunk = !tri_arr in
+             let coff = !tri_total * 19 in
              let hash01 n =
                let x = sin (float_of_int n *. 127.1) *. 43758.5453 in
                x -. floor x in
@@ -10525,7 +10570,7 @@ let render_fast () =
                let pts = [| Math.sub root side; Math.add root side;
                             Math.sub tip side; Math.add tip side |] in
                List.iteri (fun t (i0, i1, i2) ->
-                 let o = (s * 2 + t) * 19 in
+                 let o = coff + (s * 2 + t) * 19 in
                  List.iteri (fun k q ->
                    chunk.(o + k * 3) <- q.Math.x;
                    chunk.(o + k * 3 + 1) <- q.Math.y;
@@ -10539,7 +10584,6 @@ let render_fast () =
              done;
              let a = !tri_total in
              tri_total := a + want * 2;
-             tri_chunks := chunk :: !tri_chunks;
              total_tris := !total_tris + want * 2;
              inst_list := Array.concat
                [[| float_of_int a; float_of_int (want * 2);
@@ -10550,9 +10594,9 @@ let render_fast () =
                    !ihi.Math.z +. flen |]]
                :: !inst_list
            end)) parts;
-  let tris = Array.concat (List.rev !tri_chunks) in
+  let tris = Array.sub !tri_arr 0 (!tri_total * 19) in
   let insts = Array.concat (List.rev !inst_list) in
-  let mats = Array.concat !mats in
+  let mats = Array.concat (List.rev !mats) in
   let have_parts = Array.length tris > 0 in
   if not have_parts then begin
     lo := Math.v3 (-1.) (-1.) 0.; hi := Math.v3 1. 1. 1.
@@ -10678,9 +10722,14 @@ let render_fast () =
     exposure; (if scene.transparent then 1. else 0.);
     float_of_int nthreads; 1.0;
     float_of_int sky_w; float_of_int sky_h;
-    scene.hdri_rot /. 360.; scene.skybox_strength |] in
+    scene.hdri_rot /. 360.; scene.skybox_strength;
+    scene.cam_shift_y |] in
   let ch = if scene.transparent then 4 else 3 in
   let img = Bytes.create (w * h * ch) in
+  if Sys.getenv_opt "BOB_PREP_TIMING" <> None then
+    Printf.eprintf "prep total=%.0fms shade=%.0fms parts=%d tris=%d\n%!"
+      ((Unix.gettimeofday () -. prep_t0) *. 1000.)
+      (!shade_t *. 1000.) (List.length parts) !total_tris;
   fast_render_c tris mats lights_arr params img insts sky_px;
   scene.render_stats <- Printf.sprintf
     "render %dx%d drawn (--fast) spp=%d bounces=%d tris=%d lights=%d threads=%d bvh=0.0ms trace=%.1fms denoise=0.0ms"
@@ -10705,9 +10754,16 @@ let render () =
     img
   end else begin
     let (w, h) = scene.render_size in
+    (* P0 contiguous scene prep: mats/extras/images/like_info
+       accumulate reversed with O(1) cons + incremental counts
+       (no quadratic @ append, no List.length per part); tris/
+       uvs/rest/edges fill preallocated growable arrays in
+       final order (no per-tri Array.sub, no List.rev/concat). *)
     let mats = ref [] in
+    let mats_n = ref 0 in
     let extras = ref [] in
     let images = ref [] in
+    let images_n = ref 0 in
     let image_cache = ref [] in
     (* upstream load_images: pictures load here, errors raise;
        ti slots are 1-based into the image list, deduped by path *)
@@ -10717,8 +10773,9 @@ let render () =
       | Some (_, _, i) -> i
       | None ->
           let (iw, ih, px) = load_picture ~srgb path in
-          images := !images @ [{ Render.iw; ih; ipx = px }];
-          let i = List.length !images in
+          images := { Render.iw; ih; ipx = px } :: !images;
+          incr images_n;
+          let i = !images_n in
           image_cache := (path, srgb, i) :: !image_cache; i in
     let ti_of_paths paths =
       let ti = [|0;0;0;0;0|] in
@@ -10727,14 +10784,47 @@ let render () =
         | Some path -> ti.(k) <- image_index (k = 0) path
         | None -> ()) paths;
       ti in
-      let tris = ref [] in
-    let tri_uvs = ref [] in
-    let tri_edges = ref [] in (* 9 floats/tri, reversed with tris *)
-    let tri_rest = ref [] in (* rest tri/tri, reversed with tris *)
+      let dummy_tri = { Render.p0 = Math.zero; e1 = Math.zero;
+                        e2 = Math.zero; n0 = Math.zero;
+                        n1 = Math.zero; n2 = Math.zero; mat = 0 } in
+    let dummy3 = (Math.zero, Math.zero, Math.zero) in
+    let tri_cap = ref 65536 in
+    let tri_n = ref 0 in
+    let tris_arr = ref (Array.make !tri_cap dummy_tri) in
+    let tri_uvs_arr = ref (Array.make !tri_cap dummy3) in
+    let tri_rest_arr = ref (Array.make !tri_cap dummy3) in
+    let tri_edges_arr = ref (Array.make (!tri_cap * 9) 0.) in
+    let tri_ensure n =
+      if !tri_n + n > !tri_cap then begin
+        let cap = ref !tri_cap in
+        while !tri_n + n > !cap do cap := !cap * 2 done;
+        let grow arr dummy =
+          let a = Array.make !cap dummy in
+          Array.blit arr 0 a 0 !tri_n; a in
+        tris_arr := grow !tris_arr dummy_tri;
+        tri_uvs_arr := grow !tri_uvs_arr dummy3;
+        tri_rest_arr := grow !tri_rest_arr dummy3;
+        let e = Array.make (!cap * 9) 0. in
+        Array.blit !tri_edges_arr 0 e 0 (!tri_n * 9);
+        tri_edges_arr := e;
+        tri_cap := !cap
+      end in
     (* differ() inputs per material, in mat order:
        (like key, vary, transmission, emissive max, kind, metallic) *)
     let like_info = ref [] in
     let first_tri = ref 0 in
+    (* instancing at prep level: parts sharing one mesh object
+       (inst copies, repeated dots/hair cards) shade once;
+       topology work is not repeated per copy *)
+    let shade_cache = ref [] in
+    let prep_t = Array.make 6 0. in
+    let prep_wall0 = Unix.gettimeofday () in
+    let prep_stage name =
+      if Sys.getenv_opt "BOB_PREP_TIMING" <> None then
+        Printf.printf "prepstage %s %.3fs\n%!" name
+          (Unix.gettimeofday () -. prep_wall0) in
+    let prep_mark i t0 =
+      prep_t.(i) <- prep_t.(i) +. (Unix.gettimeofday () -. t0) in
     let lo = ref (Math.v3 1e30 1e30 1e30)
     and hi = ref (Math.v3 (-1e30) (-1e30) (-1e30)) in
     let unit = Export.unit_mm scene.unit /. 1000. in
@@ -10757,12 +10847,19 @@ let render () =
                         || kind = Render.sh_alpine
                         || kind = Render.sh_ripple then false
                 else true)) in
+      let pt0 = Unix.gettimeofday () in
       let sh = match p.mesh with
         | Some m ->
-          Some (Export.shade
-            ~crease:(if p.smooth_angle = 0. then 35.
-                     else max p.smooth_angle 0.)
-            ~smooth:p.smooth_angle m)
+          (match List.find_opt (fun (m0, a0, _) ->
+                   m0 == m && a0 = p.smooth_angle) !shade_cache with
+           | Some (_, _, sh) -> Some sh
+           | None ->
+             let sh = Export.shade
+               ~crease:(if p.smooth_angle = 0. then 35.
+                        else max p.smooth_angle 0.)
+               ~smooth:p.smooth_angle m in
+             shade_cache := (m, p.smooth_angle, sh) :: !shade_cache;
+             Some sh)
         | None -> None in
       (* upstream at_rest (render.rt:3599): rest verts projected
          into the turned axes, face middles after the verts;
@@ -10862,18 +10959,19 @@ let render () =
         if p.round_fx <> 0. then p.round_fx
         else if scene.render_round <> 0. then scene.render_round
         else if p.smooth_angle >= 0. && p.transmission <= 0.
-                && (match p.mesh with
-                    | Some m -> 3 * List.length (snd (Mesh.tri_mesh m))
-                                < 150000
+                && (match sh with
+                    | Some sh -> Array.length sh.Export.pos < 150000
                     | None -> false)
         then min (size *. 0.008)
                (0.005 /. unit +. size *. 0.002)
         else 0. in
+      prep_mark 0 pt0;
+      let pt1 = Unix.gettimeofday () in
       (* upstream pieces() (render.rt:3462): one material per
          shell piece (cap 4096, later pieces share the last),
          piece box from the rest tris when bent, grain from the
          longest face edge in rest space, fit per piece size *)
-      let base_mi = List.length !mats in
+      let base_mi = !mats_n in
       let ntris = match sh with
         | Some sh -> Array.length sh.Export.pos / 3 | None -> 0 in
       let piece_mat = Array.make ntris base_mi in
@@ -10967,13 +11065,15 @@ let render () =
           fit_shader kind p.shader_scale p.bump p.sss
             p.sss_radius (Math.len d) in
         let (er, eg, eb) = p.emissive in
-        mats := !mats @ [{ Render.base = v3_of_vec p.color;
+        mats := { Render.base = v3_of_vec p.color;
           metallic = p.metal; rough = p.rough;
           transmission = p.transmission; ior = p.ior;
           clearcoat = p.clearcoat; sheen = p.sheen;
           emit = Math.v3 (er *. p.emit_str) (eg *. p.emit_str)
                    (eb *. p.emit_str);
-          alpha = p.alpha; depth = p.depth; cc_a = 0.0025 }];
+          alpha = p.alpha; depth = p.depth; cc_a = 0.0025 }
+          :: !mats;
+        incr mats_n;
         let like =
           if count < 8 then 0L
           else Int64.logxor
@@ -10981,9 +11081,8 @@ let render () =
                  (Int64.of_float
                     (let (cr, cg, cb) = p.color in
                      cr *. 1e6 +. cg *. 1e8 +. cb *. 1e9)) in
-        like_info := !like_info
-          @ [(like, p.vary, p.transmission,
-              max er (max eg eb), kind, p.metal)];
+        like_info := (like, p.vary, p.transmission,
+              max er (max eg eb), kind, p.metal) :: !like_info;
         let center = Math.mul (Math.add plo_k phi_k) 0.5 in
         let (center, grain_x, grain_up, snow) =
           if not grain then
@@ -11007,7 +11106,7 @@ let render () =
               then -0.11 /. unit else p.snow in
             (center, x, !up, snow)
           end in
-        extras := !extras @ [{ Render.default_extra with
+        extras := { Render.default_extra with
           Render.shader = kind; color2 = v3_of_vec p.color2;
           shader_scale = fscale; bump = fbump;
           center; half_height = at_half;
@@ -11020,8 +11119,10 @@ let render () =
           tscale = extra_tscale; fur;
           dirt = p.dirt; rest = bent;
           edge = v3_of_vec p.edge;
-          aniso = p.aniso; brush = p.brush }])
+          aniso = p.aniso; brush = p.brush } :: !extras)
         !piece_count;
+      prep_mark 1 pt1;
+      let pt2 = Unix.gettimeofday () in
       match p.mesh, sh with
       | Some m, Some sh ->
         let n = ntris in
@@ -11043,8 +11144,39 @@ let render () =
             Int64.(logor (shift_left (of_int (Stdlib.min a b)) 32)
                      (of_int (Stdlib.max a b)))) in
           let ord = Array.init (n * 3) Fun.id in
-          Array.stable_sort
-            (fun x y -> Int64.compare keys.(x) keys.(y)) ord;
+          (* stable LSD radix sort by key (8x8-bit counting
+             passes): same order as Array.stable_sort on keys,
+             no comparison-closure cost over 3n edges *)
+          let ord2 = Array.make (n * 3) 0 in
+          let counts = Array.make 256 0 in
+          let src = ref ord and dst = ref ord2 in
+          for pass = 0 to 7 do
+            Array.fill counts 0 256 0;
+            let shift = pass * 8 in
+            for j = 0 to n * 3 - 1 do
+              let k = Int64.to_int
+                (Int64.logand
+                   (Int64.shift_right_logical
+                      keys.(!src.(j)) shift) 0xffL) in
+              counts.(k) <- counts.(k) + 1
+            done;
+            let sum = ref 0 in
+            for k = 0 to 255 do
+              let c = counts.(k) in
+              counts.(k) <- !sum; sum := !sum + c
+            done;
+            for j = 0 to n * 3 - 1 do
+              let e = !src.(j) in
+              let k = Int64.to_int
+                (Int64.logand
+                   (Int64.shift_right_logical keys.(e) shift)
+                   0xffL) in
+              !dst.(counts.(k)) <- e;
+              counts.(k) <- counts.(k) + 1
+            done;
+            let tmp = !src in src := !dst; dst := tmp
+          done;
+          let ord = !src in
           let put e nv =
             part_edges.(e/3*9 + e mod 3*3) <- nv.Math.x;
             part_edges.(e/3*9 + e mod 3*3 + 1) <- nv.Math.y;
@@ -11057,38 +11189,68 @@ let render () =
             end
           done
         end;
+        prep_mark 2 pt2;
+        let pt3 = Unix.gettimeofday () in
+        tri_ensure n;
+        let base = !tri_n in
+        Array.blit part_edges 0 !tri_edges_arr (base * 9) (n * 9);
+        (* inline bbox accumulation in floats: no v3 allocs/tri *)
+        let lox = ref !lo.Math.x and loy = ref !lo.Math.y
+        and loz = ref !lo.Math.z and hix = ref !hi.Math.x
+        and hiy = ref !hi.Math.y and hiz = ref !hi.Math.z in
+        let pos = sh.Export.pos and nrm = sh.Export.nrm in
+        let idx = sh.Export.idx in
         for i = 0 to n - 1 do
-          let a = sh.Export.pos.(i*3) and b = sh.Export.pos.(i*3+1)
-          and c = sh.Export.pos.(i*3+2) in
-          lo := Math.vmin !lo (Math.vmin a (Math.vmin b c));
-          hi := Math.vmax !hi (Math.vmax a (Math.vmax b c));
+          let a = pos.(i*3) and b = pos.(i*3+1)
+          and c = pos.(i*3+2) in
+          if a.Math.x < !lox then lox := a.Math.x;
+          if b.Math.x < !lox then lox := b.Math.x;
+          if c.Math.x < !lox then lox := c.Math.x;
+          if a.Math.y < !loy then loy := a.Math.y;
+          if b.Math.y < !loy then loy := b.Math.y;
+          if c.Math.y < !loy then loy := c.Math.y;
+          if a.Math.z < !loz then loz := a.Math.z;
+          if b.Math.z < !loz then loz := b.Math.z;
+          if c.Math.z < !loz then loz := c.Math.z;
+          if a.Math.x > !hix then hix := a.Math.x;
+          if b.Math.x > !hix then hix := b.Math.x;
+          if c.Math.x > !hix then hix := c.Math.x;
+          if a.Math.y > !hiy then hiy := a.Math.y;
+          if b.Math.y > !hiy then hiy := b.Math.y;
+          if c.Math.y > !hiy then hiy := c.Math.y;
+          if a.Math.z > !hiz then hiz := a.Math.z;
+          if b.Math.z > !hiz then hiz := b.Math.z;
+          if c.Math.z > !hiz then hiz := c.Math.z;
           let e1 = Math.sub b a and e2 = Math.sub c a in
-          tris := { Render.p0 = a; e1; e2;
-                    n0 = sh.Export.nrm.(i*3);
-                    n1 = sh.Export.nrm.(i*3+1);
-                    n2 = sh.Export.nrm.(i*3+2);
-                    mat = piece_mat.(i) } :: !tris;
-          let corner k = match part_uvs with
-            | Some uvs when i*3+k < Array.length uvs ->
-                uvs.(i*3+k)
-            | _ -> Math.zero in
-          tri_uvs := (corner 0, corner 1, corner 2) :: !tri_uvs;
-          tri_edges := Array.sub part_edges (i * 9) 9 :: !tri_edges;
-          tri_rest := (match rest_verts with
+          !tris_arr.(base + i) <- { Render.p0 = a; e1; e2;
+                    n0 = nrm.(i*3);
+                    n1 = nrm.(i*3+1);
+                    n2 = nrm.(i*3+2);
+                    mat = piece_mat.(i) };
+          (match part_uvs with
+           | Some uvs ->
+             let corner k =
+               if i*3+k < Array.length uvs then uvs.(i*3+k)
+               else Math.zero in
+             !tri_uvs_arr.(base + i) <-
+               (corner 0, corner 1, corner 2)
+           | None -> !tri_uvs_arr.(base + i) <- dummy3);
+          !tri_rest_arr.(base + i) <- (match rest_verts with
             | Some vs ->
-              (vs.(sh.Export.idx.(i*3)),
-               vs.(sh.Export.idx.(i*3+1)),
-               vs.(sh.Export.idx.(i*3+2)))
-            | None -> (Math.zero, Math.zero, Math.zero))
-            :: !tri_rest
+              (vs.(idx.(i*3)), vs.(idx.(i*3+1)), vs.(idx.(i*3+2)))
+            | None -> dummy3)
         done;
-        first_tri := List.length !tris
+        lo := Math.v3 !lox !loy !loz;
+        hi := Math.v3 !hix !hiy !hiz;
+        tri_n := base + n;
+        first_tri := !tri_n;
+        prep_mark 3 pt3
       | _ -> ()) (render_parts ());
     (* upstream differ() (render.rt:3541): groups of 3+ alike
        pieces each get a slightly different colour and gloss *)
-    (let mats_arr = Array.of_list !mats in
-     let extras_arr = Array.of_list !extras in
-     let info = Array.of_list !like_info in
+    (let mats_arr = Array.of_list (List.rev !mats) in
+     let extras_arr = Array.of_list (List.rev !extras) in
+     let info = Array.of_list (List.rev !like_info) in
      let ord = Array.init (Array.length info) Fun.id in
      Array.stable_sort (fun a b ->
        Int64.compare (let (k,_,_,_,_,_) = info.(a) in k)
@@ -11137,9 +11299,15 @@ let render () =
                (ex.Render.color2.Math.z *. c.Math.z) }
          done
      done;
-     mats := Array.to_list mats_arr;
-     extras := Array.to_list extras_arr);
-    let have_parts = !tris <> [] in
+     mats := List.rev (Array.to_list mats_arr);
+     extras := List.rev (Array.to_list extras_arr));
+    if Sys.getenv_opt "BOB_PREP_TIMING" <> None then begin
+      Printf.printf
+        "prep shade/rest/uv=%.3fs pieces/mats=%.3fs edges=%.3fs trifill=%.3fs\n%!"
+        prep_t.(0) prep_t.(1) prep_t.(2) prep_t.(3)
+    end;
+    prep_stage "parts+differ";
+    let have_parts = !tri_n > 0 in
     if not have_parts then begin
       lo := Math.v3 (-1.) (-1.) 0.; hi := Math.v3 1. 1. 1.
     end;
@@ -11187,13 +11355,16 @@ let render () =
         let tx = ty *. aspect in
         let z = if scene.cam_ortho then Math.zero else fwd in
         let reach axis =
-          List.fold_left (fun acc t ->
+          let acc = ref (-1e30) in
+          for i = 0 to !tri_n - 1 do
+            let t = !tris_arr.(i) in
             let corner p =
               Math.dot (Math.sub p center) axis in
-            max acc (max (corner t.Render.p0)
+            acc := max !acc (max (corner t.Render.p0)
               (max (corner (Math.add t.Render.p0 t.Render.e1))
-                   (corner (Math.add t.Render.p0 t.Render.e2)))))
-            (-1e30) !tris in
+                   (corner (Math.add t.Render.p0 t.Render.e2))))
+          done;
+          !acc in
         let r = reach (Math.sub right (Math.mul z tx)) in
         let l = reach (Math.sub (Math.neg right) (Math.mul z tx)) in
         let t = reach (Math.sub up (Math.mul z ty)) in
@@ -11234,22 +11405,24 @@ let render () =
                          else (0.42, 0.42, 0.42))
                    else scene.ground_color in
         let gp = scene.ground_part in
-        let mi = List.length !mats in
+        let mi = !mats_n in
         let (ger, geg, geb) = gp.emissive in
-        mats := !mats @ [{ Render.base = v3_of_vec gcol;
+        mats := { Render.base = v3_of_vec gcol;
           metallic = gp.metal; rough = gp.rough;
           transmission = gp.transmission; ior = gp.ior;
           clearcoat = gp.clearcoat; sheen = gp.sheen;
           emit = Math.v3 (ger *. gp.emit_str) (geg *. gp.emit_str)
                    (geb *. gp.emit_str);
-          alpha = gp.alpha; depth = gp.depth; cc_a = 0.0025 }];
+          alpha = gp.alpha; depth = gp.depth; cc_a = 0.0025 }
+          :: !mats;
+        incr mats_n;
         let gkind = shader_kind gp.shader in
         let gsize = Math.len (Math.sub !hi !lo) in
         (* upstream ground fit(1/unit, unit): size 1/unit *)
         let (gscale, gbump, gsss, gfin_k) =
           fit_shader gkind gp.shader_scale
             gp.bump gp.sss gp.sss_radius (1. /. unit) in
-        extras := !extras @ [{ Render.default_extra with
+        extras := { Render.default_extra with
           Render.shader = gkind; color2 = v3_of_vec gp.color2;
           shader_scale = gscale; bump = gbump;
           (* upstream ground Place: centre origin, half 1 *)
@@ -11266,7 +11439,7 @@ let render () =
           tscale = gp.tex_scale;
           edge = v3_of_vec gp.edge;
           aniso = gp.aniso;
-          brush = gp.brush }];
+          brush = gp.brush } :: !extras;
         Some (gz, mi)
       end else None in
     (* world: dim grey studio sky when auto-studio (upstream),
@@ -11347,16 +11520,18 @@ let render () =
     let bounces =
       if List.exists (fun (_, p) -> p.transmission > 0.5) (render_parts ())
       then max scene.bounces 12 else scene.bounces in
+    prep_stage "camera+ground+world+rig";
     let t_bvh0 = Unix.gettimeofday () in
-    let bvh = Render.build_bvh (Array.of_list (List.rev !tris)) in
+    let tris_final = Array.sub !tris_arr 0 !tri_n in
+    let bvh = Render.build_bvh tris_final in
     let t_bvh = (Unix.gettimeofday () -. t_bvh0) *. 1000. in
-    let mats_arr = Array.of_list !mats in
-    Render.set_material_extras (Array.of_list !extras);
-    Render.set_images (Array.of_list !images);
-    Render.set_tri_uvs (Array.of_list (List.rev !tri_uvs));
-    Render.set_tri_rest (Array.of_list (List.rev !tri_rest));
-    Render.set_tri_edges
-      (Array.concat (List.rev !tri_edges));
+    let mats_arr = Array.of_list (List.rev !mats) in
+    Render.set_material_extras (Array.of_list (List.rev !extras));
+    Render.set_images (Array.of_list (List.rev !images));
+    Render.set_tri_uvs (Array.sub !tri_uvs_arr 0 !tri_n);
+    Render.set_tri_rest (Array.sub !tri_rest_arr 0 !tri_n);
+    Render.set_tri_edges (Array.sub !tri_edges_arr 0 (!tri_n * 9));
+    prep_stage "bvh+sets";
     Render.set_denoise scene.denoise;
     (* air: wind/gust/time drive hair blow/swirl in render.ml.
        Snow/rain particles (upstream drift/fall) are not copied
@@ -11410,6 +11585,7 @@ let render () =
        render, w = clamp(30*aspect, 8, 80); gain held across
        frames.  No metering with exposure= given or tonemap
        none/linear/standard (upstream tonemap 3..5). *)
+    prep_stage "grow_hair";
     let gain =
       if scene.exposure_set
          || List.mem scene.tonemap ["none"; "linear"; "standard"]
@@ -11427,6 +11603,7 @@ let render () =
                   0.01 2.5 in
         scene.gain <- g; g
       end in
+    prep_stage "meter";
     let exposure = (2. ** scene.exposure) *. gain in
     let tonemap = match scene.tonemap with
       | "agx" -> Render.Agx
@@ -11444,7 +11621,7 @@ let render () =
     scene.render_stats <- Printf.sprintf
       "render %dx%d spp=%d bounces=%d tris=%d lights=%d threads=%d bvh=%.1fms trace=%.1fms denoise=%.1fms"
       w h (max 1 scene.spp * scene.stats_spp_mul) bounces
-      (List.length !tris)
+      !tri_n
       scene.lights_count (Render.last_thread_count ()) t_bvh
       (max 0. (t_all -. t_denoise)) t_denoise;
     (w, h, img)
@@ -11799,7 +11976,8 @@ let reset () =
   scene.light_at <- (-3.,-4.,5.);
   scene.light_power <- 900.; scene.cam_at <- (4.,-6.,4.);
   scene.cam_look <- (0.,0.,0.); scene.fov <- 40.; scene.cam_set <- false;
-  scene.cam_ortho <- false; scene.cam_ortho_h <- 0.; scene.transparent <- false;
+  scene.cam_ortho <- false; scene.cam_ortho_h <- 0.; scene.cam_shift_y <- 0.;
+  scene.transparent <- false;
   scene.view <- 0; scene.stats_spp_mul <- 1;
   (* held_bbox/held_view survive reset: film frames/moments
      re-run the script; eval_script clears them per call *)
@@ -11825,6 +12003,7 @@ let reset () =
   scene.lights_count <- 0; scene.render_stats <- ""; scene.fast <- false; scene.res_tier <- 0; scene.size_set <- false;
   scene.groups <- []; scene.unit <- "m"; scene.log <- [];
   scene.used <- []; scene.last <- None; loose := []; owed := [];
+  sync_name_sets ();
   stmt_more := false; chain_more := false;
   scene.rlights <- []; scene.rworld <- default_rworld; scene.world_set <- false;
   scene.sun_color <- (1.,0.95,0.88); scene.sun_size <- 2.;
@@ -13952,7 +14131,7 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
     scene.parts <- parts; scene.placements <- placements;
     scene.glb_groups <- glb_groups;
     scene.warn <- warn; scene.log <- log;
-    scene.used <- used; scene.last <- last;
+    scene.used <- used; scene.last <- last; sync_name_sets ();
     scene.clips <- clips; scene.frames <- frames;
     scene.fps <- fps0; scene.groups <- groups;
     scene.unit <- unit; scene.rlights <- rlights;

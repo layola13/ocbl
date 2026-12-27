@@ -3,7 +3,11 @@
  * (depth + triangle id + barycentrics), shadow maps with PCF
  * soft shadows per light, hemisphere environment from the world
  * plus light-derived ambient (the room lamps of draw.rt, here
- * folded into a directional ambient table), screen-space glass
+ * folded into a directional ambient table), screen-space ambient
+ * occlusion + contact shadow (SSAO: depth-neighbour taps darken
+ * corners / furniture bases / wall-floor junctions -- the cheap
+ * fake shadow; BOB_FAST_AO=0 disables, =<float> sets strength,
+ * default 0.6), screen-space glass
  * refraction, pthreads row bands (deterministic: bands are
  * disjoint and every subsample is independent of thread count).
  * No true GI, motion blur, depth of field, snow or rain: the
@@ -71,6 +75,8 @@ typedef struct {
   V3 wtop, whor, wbot; float wstrength;
   V3 sun_dir; float sun_strength; V3 sun_color;
   float exposure; int transparent; float ambient_scale;
+  float ao_strength; /* SSAO/contact-shadow strength 0..1 */
+  float shift_y; /* shift lens: principal-point offset / half-h */
   /* subsample buffers: 8 per pixel */
   float *depth;      /* 1/z, 0 = empty */
   int *tri_id;       /* -1 empty, -2 ground */
@@ -89,6 +95,10 @@ typedef struct {
   float sky_rot, sky_blend; /* equirect panorama, rot in turns */
   unsigned char *out;
   float *hdr;        /* linear rgb per pixel, for glass pass */
+  float *izmax;      /* per-pixel max subsample depth (AO taps) */
+  int glass_only;    /* shade pass 2: skip non-glass pixels */
+  int ss;            /* subsamples/pixel 1..8 (BOB_FAST_SS) */
+  V3 sky_axis[6];    /* ambient sky for axis normals, cached */
 } Fast;
 
 /* 8 subsample offsets (deterministic, upstream-like spread) */
@@ -106,14 +116,14 @@ static int project(Fast *f, V3 p, float *sx, float *sy, float *iz) {
   if (f->ortho_h > 0) {
     float s = (float)f->h / (2.0f * f->ortho_h);
     *sx = f->w * 0.5f + vdot(q, f->right) * s;
-    *sy = f->h * 0.5f - vdot(q, f->up) * s;
+    *sy = f->h * 0.5f - vdot(q, f->up) * s + f->shift_y * f->h * 0.5f;
     *iz = 1.0f - z * 0.001f;
     return 1;
   }
   if (z < 1e-4f) return 0;
   float s = (float)f->h * 0.5f / (f->tan_half * z);
   *sx = f->w * 0.5f + vdot(q, f->right) * s;
-  *sy = f->h * 0.5f - vdot(q, f->up) * s;
+  *sy = f->h * 0.5f - vdot(q, f->up) * s + f->shift_y * f->h * 0.5f;
   *iz = 1.0f / z;
   return 1;
 }
@@ -185,6 +195,22 @@ static void raster_band(void *arg) {
        && bbox_outside(pl, v3(inst[15],inst[16],inst[17]),
                        v3(inst[18],inst[19],inst[20])))
      continue;
+   /* screen-bbox cull: each band otherwise re-projects every
+    * tri of every instance; skip instances whose bbox misses
+    * this band's rows (or the screen) entirely */
+   if (tcount > 0) {
+     float mnx=1e30f,mxx=-1e30f,mny=1e30f,mxy=-1e30f; int okc=1;
+     for (int cix = 0; cix < 8 && okc; cix++) {
+       V3 q = v3(cix&1?inst[18]:inst[15], cix&2?inst[19]:inst[16],
+                 cix&4?inst[20]:inst[17]);
+       float sx, sy, iz;
+       if (!project(f, q, &sx, &sy, &iz)) { okc = 0; break; }
+       mnx=fminf(mnx,sx); mxx=fmaxf(mxx,sx);
+       mny=fminf(mny,sy); mxy=fmaxf(mxy,sy);
+     }
+     if (okc && (mxy < b->y0 || mny >= b->y1 || mxx < 0 || mnx >= f->w))
+       continue;
+   }
    /* glass is per-instance (one material): hoist out of tri loop */
    { const float *m = f->mats + (size_t)(int)inst[2] * MAT_STRIDE;
      int glass = m[9] > 0.01f || m[10] < 0.99f;
@@ -258,7 +284,7 @@ static void raster_band(void *arg) {
     float dw1x = (sy[2]-sy[0]) * inv_area;
     float dw1y = (sx[0]-sx[2]) * inv_area;
     float so0[8], so1[8];
-    for (int s = 0; s < 8; s++) {
+    for (int s = 0; s < f->ss; s++) {
       so0[s] = SUB[s][0]*dw0x + SUB[s][1]*dw0y;
       so1[s] = SUB[s][0]*dw1x + SUB[s][1]*dw1y;
     }
@@ -270,7 +296,7 @@ static void raster_band(void *arg) {
       float cw0 = rw0, cw1 = rw1;
       for (int x = x0; x <= x1; x++, cw0 += dw0x, cw1 += dw1x) {
         size_t base = ((size_t)y * f->w + x) * 8;
-        for (int s = 0; s < 8; s++) {
+        for (int s = 0; s < f->ss; s++) {
           float w0 = cw0 + so0[s];
           float w1 = cw1 + so1[s];
           float w2 = 1.0f - w0 - w1;
@@ -313,7 +339,7 @@ static void raster_band(void *arg) {
       for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++) {
           size_t base = ((size_t)y * f->w + x) * 8;
-          for (int s = 0; s < 8; s++) {
+          for (int s = 0; s < f->ss; s++) {
             float px = x + SUB[s][0], py = y + SUB[s][1];
             float w0 = ((sx[1]-px)*(sy[2]-py)
                       - (sy[1]-py)*(sx[2]-px)) * inv_area;
@@ -542,17 +568,74 @@ static unsigned char to_byte(float linear, float exposure) {
 
 typedef struct { Fast *f; int y0, y1; } ShadeBand;
 
-static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view) {
+/* Screen-space AO + contact shadow from the subsample depth
+ * buffer (iz: larger = closer, both perspective 1/z and ortho
+ * 1-0.001*z_along).  Neighbour pixels closer than the centre by
+ * 2cm..1.2m occlude: tight taps = contact shadow at furniture
+ * bases, wide taps = corner AO.  Returns 1 (open) .. ~0.35. */
+static float ssao_factor(Fast *f, int x, int y) {
+  if (f->ao_strength <= 0) return 1.0f;
+  float izc = f->izmax[(size_t)y * f->w + x];
+  if (izc <= 0) return 1.0f;
+  float dc = f->ortho_h > 0 ? (1.0f - izc) / 0.001f : 1.0f / izc;
+  /* Wide multi-ring taps: at 720px a room corner / furniture base
+   * shadow must span tens of pixels to read at all.  Rings at
+   * 3/7/14/24/36 px = contact -> corner -> ceiling-edge AO. */
+  static const int TAPS[40][2] = {
+    {3,0},{-3,0},{0,3},{0,-3},{3,3},{-3,-3},{3,-3},{-3,3},
+    {7,0},{-7,0},{0,7},{0,-7},{7,7},{-7,-7},{7,-7},{-7,7},
+    {14,0},{-14,0},{0,14},{0,-14},{10,10},{-10,-10},{10,-10},{-10,10},
+    {24,0},{-24,0},{0,24},{0,-24},{17,17},{-17,-17},{17,-17},{-17,17},
+    {36,0},{-36,0},{0,36},{0,-36},{25,25},{-25,-25},{25,-25},{-25,25}};
+  float occ = 0, wsum = 0;
+  for (int i = 0; i < 40; i++) {
+    int nx = x + TAPS[i][0], ny = y + TAPS[i][1];
+    if (nx < 0 || ny < 0 || nx >= f->w || ny >= f->h) continue;
+    float wgt = i < 8 ? 1.0f : i < 16 ? 0.85f : i < 24 ? 0.65f
+              : i < 32 ? 0.45f : 0.30f;
+    wsum += wgt;
+    float izn = f->izmax[(size_t)ny * f->w + nx];
+    if (izn <= izc) continue;
+    float dn = f->ortho_h > 0 ? (1.0f - izn) / 0.001f : 1.0f / izn;
+    float dz = dc - dn; /* neighbour closer by dz metres */
+    if (dz < 0.02f || dz > 2.5f) continue;
+    /* tall occluders (wardrobe/wall vs floor) occlude most;
+     * shallow steps still count, saturating by ~0.8 m */
+    float hgt = clampf(dz / 0.8f, 0.25f, 1.0f);
+    occ += wgt * hgt * (1.0f - 0.35f * dz / 2.5f);
+  }
+  if (wsum <= 0) return 1.0f;
+  /* Saturating normalisation: ~20% weighted occluded taps already
+   * reads as a full contact shadow (linear occ/wsum gave only a
+   * few percent darkening = invisible). */
+  float norm = clampf(occ / (0.20f * wsum), 0, 1);
+  norm = norm * norm * (3.0f - 2.0f * norm); /* smoothstep */
+  float ao = 1.0f - f->ao_strength * norm;
+  return clampf(ao, 0.12f, 1.0f);
+}
+
+static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
+                      float ao) {
   V3 base = v3(m[0], m[1], m[2]);
   float metal = m[3], rough = clampf(m[4], 0.03f, 1.0f);
   V3 emit = vmul(v3(m[5], m[6], m[7]), m[8]);
   /* environment ambient: hemisphere table by normal z */
   /* ambient: picture dampened so sunset colours do not
      dye white walls; background uses the full picture */
-  V3 amb = sky_color_k(f, n, 0.35f);
-  V3 col = vmulv(base, vmul(amb, 0.55f * f->ambient_scale));
+  V3 amb;
+  if (n.x > 0.999f) amb = f->sky_axis[0];
+  else if (n.x < -0.999f) amb = f->sky_axis[1];
+  else if (n.y > 0.999f) amb = f->sky_axis[2];
+  else if (n.y < -0.999f) amb = f->sky_axis[3];
+  else if (n.z > 0.999f) amb = f->sky_axis[4];
+  else if (n.z < -0.999f) amb = f->sky_axis[5];
+  else amb = sky_color_k(f, n, 0.35f);
+  /* AO fully gates ambient; direct light below is gated by
+   * sqrt(ao) so contact areas darken without going black */
+  float ao_pow = powf(ao, 0.85f);
+  V3 col = vmulv(base, vmul(amb, 0.55f * f->ambient_scale * ao));
   /* light-derived room ambient (draw.rt soft lamps all round) */
-  col = vadd(col, vmul(base, 0.02f * f->ambient_scale));
+  col = vadd(col, vmul(base, 0.02f * f->ambient_scale * ao));
   for (int li = 0; li < f->nlights && li < MAX_LIGHTS; li++) {
     int kind = f->lkind[li];
     V3 lpos = f->lpos[li];
@@ -578,10 +661,11 @@ static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view) {
       }
     }
     float ndl = vdot(n, to_l);
-    if (ndl <= 0) continue;
+    if (ndl <= 0 || atten * ndl < 0.0015f) continue;
     float sh = shadow_factor(f, li, vadd(p, vmul(n, 0.003f)),
                              size);
     sh = 0.12f + 0.88f * sh; /* bounce floor, no true GI */
+    sh *= ao_pow; /* contact shadow on direct light too */
     float k = ndl * atten * sh / 3.14159265f;
     V3 diff = vmulv(base, vmul(lcol, k * (1.0f - metal * 0.85f)));
     /* GGX-ish specular */
@@ -600,7 +684,7 @@ static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view) {
     V3 to_l = vnorm(f->sun_dir);
     float ndl = clampf(vdot(n, to_l), 0, 1);
     col = vadd(col, vmulv(base,
-      vmul(f->sun_color, ndl * f->sun_strength * 0.35f)));
+      vmul(f->sun_color, ndl * f->sun_strength * 0.35f * ao_pow)));
   }
   return vadd(col, emit);
 }
@@ -616,7 +700,7 @@ static void shade_band(void *arg) {
          weighted by coverage (upstream draw.rt shape) */
       int ids[8]; int iids[8]; int cnt[8];
       float bw1[8], bw2[8]; int ng = 0;
-      for (int s = 0; s < 8; s++) {
+      for (int s = 0; s < f->ss; s++) {
         int ti = f->tri_id[base+s];
         int ii = f->inst_id[base+s];
         int g = 0;
@@ -627,19 +711,32 @@ static void shade_band(void *arg) {
         bw1[g] += f->bary[(base+s)*2];
         bw2[g] += f->bary[(base+s)*2+1];
       }
+      if (f->glass_only) {
+        int any_glass = 0;
+        for (int g = 0; g < ng && !any_glass; g++) {
+          if (ids[g] < 0) continue;
+          const float *inst = f->insts
+            + (size_t)iids[g] * INST_STRIDE;
+          const float *m = f->mats
+            + (size_t)(int)inst[2] * MAT_STRIDE;
+          if (m[9] > 0.01f || m[10] < 0.99f) any_glass = 1;
+        }
+        if (!any_glass) continue;
+      }
       V3 acc = v3(0,0,0); float alpha_acc = 0;
+      float ao = ssao_factor(f, x, y);
       float px = x + 0.5f, py = y + 0.5f;
       V3 dir;
       if (f->ortho_h > 0) dir = f->fwd;
       else {
         float u = (2.0f*px/f->w - 1.0f) * f->tan_half * f->aspect;
-        float v = (1.0f - 2.0f*py/f->h) * f->tan_half;
+        float v = (1.0f - 2.0f*py/f->h + f->shift_y) * f->tan_half;
         dir = vnorm(vadd(f->fwd,
                     vadd(vmul(f->right, u), vmul(f->up, v))));
       }
       for (int g = 0; g < ng; g++) {
         int ti = ids[g];
-        float wgt = cnt[g] / 8.0f;
+        float wgt = cnt[g] / (float)f->ss;
         if (ti == -1) {
           if (!f->transparent)
             acc = vadd(acc, vmul(sky_color_k(f, dir, 1.0f), wgt));
@@ -659,7 +756,7 @@ static void shade_band(void *arg) {
             f->ground_color.z, 0, f->ground_rough, 0,0,0, 0, 0, 1,
             0,0,0};
           acc = vadd(acc, vmul(shade_point(f, p, v3(0,0,1), gm,
-                                           vmul(dir, -1.0f)), wgt));
+                                           vmul(dir, -1.0f), ao), wgt));
           continue;
         }
         const float *t = f->tris + (size_t)ti * TRI_STRIDE;
@@ -682,7 +779,7 @@ static void shade_band(void *arg) {
         p = xform_p(xa, p);
         n = xform_n(xa, vnorm(n));
         if (vdot(n, dir) > 0 && m[9] <= 0.01f) n = vmul(n, -1.0f);
-        V3 c = shade_point(f, p, n, m, vmul(dir, -1.0f));
+        V3 c = shade_point(f, p, n, m, vmul(dir, -1.0f), ao);
         if (m[9] > 0.01f || m[10] < 0.99f) {
           float ft = 1.0f - clampf(vdot(n, vmul(dir,-1.0f)),0,1);
           float fres = 0.04f + 0.96f * ft*ft*ft*ft*ft;
@@ -764,19 +861,49 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
   f.transparent = prm[41] != 0;
   int nthreads = (int)prm[42];
   f.ambient_scale = prm[43] > 0 ? prm[43] : 1.0f;
+  { const char *e = getenv("BOB_FAST_AO");
+    f.ao_strength = e ? clampf((float)atof(e), 0, 1.5f) : 0.7f; }
+  { const char *e = getenv("BOB_FAST_SS");
+    f.ss = e ? atoi(e) : 8;
+    if (f.ss < 1) f.ss = 1; if (f.ss > 8) f.ss = 8; }
   f.sky_w = (int)prm[44]; f.sky_h = (int)prm[45];
   f.sky_rot = prm[46]; f.sky_blend = prm[47];
+  f.shift_y = Wosize_val(params_v) > 48 ? (float)prm[48] : 0.0f;
   float *sky = NULL;
   if (f.sky_w > 0 && f.sky_h > 0) {
     size_t nsky = (size_t)f.sky_w * f.sky_h * 3;
     if (Wosize_val(sky_v) < nsky) { f.sky_w = 0; }
     else {
-      sky = malloc(sizeof(float) * nsky);
-      for (size_t i = 0; i < nsky; i++)
-        sky[i] = (float)Double_field(sky_v, i);
+      /* converted-sky cache across frames: same OCaml float
+       * array object (sky_pixels caches it) -> reuse floats;
+       * spot-check values guard against in-place mutation */
+      static float *sky_cache = NULL;
+      static void *sky_key = NULL;
+      static size_t sky_n = 0;
+      static double sky_probe[3] = {0,0,0};
+      if (sky_cache && sky_key == (void *)sky_v && sky_n == nsky
+          && sky_probe[0] == Double_field(sky_v, 0)
+          && sky_probe[1] == Double_field(sky_v, nsky/2)
+          && sky_probe[2] == Double_field(sky_v, nsky-1)) {
+        sky = sky_cache;
+      } else {
+        free(sky_cache);
+        sky = malloc(sizeof(float) * nsky);
+        for (size_t i = 0; i < nsky; i++)
+          sky[i] = (float)Double_field(sky_v, i);
+        sky_cache = sky; sky_key = (void *)sky_v; sky_n = nsky;
+        sky_probe[0] = Double_field(sky_v, 0);
+        sky_probe[1] = Double_field(sky_v, nsky/2);
+        sky_probe[2] = Double_field(sky_v, nsky-1);
+      }
     }
   }
   f.sky = sky;
+  { static const float AX[6][3] = {{1,0,0},{-1,0,0},{0,1,0},
+      {0,-1,0},{0,0,1},{0,0,-1}};
+    for (int i = 0; i < 6; i++)
+      f.sky_axis[i] = sky_color_k(&f, v3(AX[i][0],AX[i][1],AX[i][2]),
+                                  0.35f); }
   for (int li = 0; li < nlights && li < MAX_LIGHTS; li++) {
     const float *L = lights + (size_t)li * LIGHT_STRIDE;
     f.lkind[li] = (int)L[0];
@@ -794,21 +921,19 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
   f.inst_id = malloc(npix * 8 * sizeof(int));
   f.bary = malloc(npix * 8 * 2 * sizeof(float));
   f.hdr = malloc(npix * 3 * sizeof(float));
+  f.izmax = malloc(npix * sizeof(float)); f.glass_only = 0;
   memset(f.tri_id, 0xff, npix * 8 * sizeof(int));
   memset(f.inst_id, 0xff, npix * 8 * sizeof(int));
-  /* scene bounds for shadow maps */
+  /* scene bounds for shadow maps: instance bboxes (precomputed
+   * in OCaml) instead of walking every tri vertex */
   V3 lo = v3(1e30f,1e30f,1e30f), hi = v3(-1e30f,-1e30f,-1e30f);
   for (int ii = 0; ii < ninsts; ii++) {
-   const float *inst = insts + (size_t)ii * INST_STRIDE;
-   const float *xa = inst + 3;
-  for (int i = (int)inst[0]; i < (int)inst[0] + (int)inst[1]; i++) {
-    const float *t = tris + (size_t)i * TRI_STRIDE;
-    for (int k = 0; k < 3; k++) {
-      V3 p = xform_p(xa, v3(t[k*3], t[k*3+1], t[k*3+2]));
-      lo = v3(fminf(lo.x,p.x), fminf(lo.y,p.y), fminf(lo.z,p.z));
-      hi = v3(fmaxf(hi.x,p.x), fmaxf(hi.y,p.y), fmaxf(hi.z,p.z));
-    }
-  }
+    const float *inst = insts + (size_t)ii * INST_STRIDE;
+    if ((int)inst[1] <= 0) continue;
+    lo = v3(fminf(lo.x,inst[15]), fminf(lo.y,inst[16]),
+            fminf(lo.z,inst[17]));
+    hi = v3(fmaxf(hi.x,inst[18]), fmaxf(hi.y,inst[19]),
+            fmaxf(hi.z,inst[20]));
   }
   if (ntris == 0) { lo = v3(-1,-1,-1); hi = v3(1,1,1); }
   /* BOB_FAST_TIMING=1: per-phase ms to stderr (profiling) */
@@ -827,6 +952,13 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
     ft0 = ft1; if (ftlog) fflush(ftlog); }
   /* pass 0 opaque, shade, pass 1 glass over hdr */
   run_bands(&f, 0, nthreads);
+  for (size_t i = 0; i < npix; i++) {
+    float m = 0;
+    for (int s2 = 0; s2 < f.ss; s2++)
+      if (f.tri_id[i*8+s2] != -1 && f.depth[i*8+s2] > m)
+        m = f.depth[i*8+s2];
+    f.izmax[i] = m;
+  }
   if (ftiming) { clock_gettime(CLOCK_MONOTONIC, &ft1);
     fprintf(ftlog ? ftlog : stderr, "fast raster %.1fms\n",
       (ft1.tv_sec-ft0.tv_sec)*1e3+(ft1.tv_nsec-ft0.tv_nsec)/1e6);
@@ -865,6 +997,14 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
         || mats[i*MAT_STRIDE+10] < 0.99f) has_glass = 1;
   if (has_glass) {
     run_bands(&f, 1, nthreads);
+    for (size_t i = 0; i < npix; i++) {
+      float m = 0;
+      for (int s2 = 0; s2 < f.ss; s2++)
+        if (f.tri_id[i*8+s2] != -1 && f.depth[i*8+s2] > m)
+          m = f.depth[i*8+s2];
+      f.izmax[i] = m;
+    }
+    f.glass_only = 1;
     ShadeBand bands[16]; pthread_t th[16];
     int nt = nthreads < 1 ? 1 : nthreads > 16 ? 16 : nthreads;
     int rows = (f.h + nt - 1) / nt;
@@ -884,7 +1024,8 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
   for (int li = 0; li < MAX_LIGHTS; li++) free(f.shadow[li]);
   free(f.depth); free(f.tri_id); free(f.inst_id);
   free(f.bary); free(f.hdr);
-  free(tris); free(mats); free(lights); free(insts); free(sky);
+  free(tris); free(mats); free(lights); free(insts);
+  /* sky owned by static cache */ free(f.izmax);
   CAMLreturn(Val_unit);
 }
 CAMLprim value caml_fast_render_bc(value *argv, int argn) {

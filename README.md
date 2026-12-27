@@ -2611,3 +2611,35 @@ test_vector_engine PASS. Uncommitted, ocbl submission postponed.
 - Residual: the 174 home160 scene checkers and contract-pack
   evaluator remain Python (oracle); engine core + concealed
   checker are OCaml.
+
+## film fix: ceiling seal / wardrobe doors / room reveals (2026-12-27)
+- Opening order: scale calibration animation first (ratio options
+  1:100/1:75/1:50 lock, scale bar 3x1000mm true, dimensions true
+  mm; `--scale`/`PLAN_SCALE_RATIO` selectable), then base plan
+  image at 50% opacity underlay, strokes trace over it: wall
+  types (exterior/load-bearing thick solid black, partition thin
+  grey, non-load removable hatched warm + legend), doors/windows,
+  furniture, then 3D.  3D wall colours sync; demolition list only
+  removable walls, load-bearing removal rejected by checker.
+- Full ceiling seal: 12-slab partition covers 14400x10600 no
+  overlap, bottom z2.60; PPR z2.72 / light z2.82 / ducts z2.79
+  hidden in ceiling void, duct dips enclosed in bulkheads,
+  downlights/cove/vents flush, 6 access panels (kitchen, both
+  baths, corridor, living, dressing).  Balcony stays open.
+- Wardrobes moved out of every door passage/swing (bed02/03/04
+  shortened/shifted, dressing rebuilt as 3 units clear of bed02 +
+  main-bath doors); build 22.5-24.5s footprint constant, checker
+  verifies door zones both sides + all 8 door swing sectors.
+- First-person eye 1.6m walks every space (corridor, kitchen,
+  living, public bath, bed03, bed04, balcony via sliding door,
+  dressing, bed02, main bath, main bed); in each, water/electric
+  lines show explicitly exactly 2s (ceiling slab ghosts to
+  alpha 0.18, look pans floor->ceiling) then hide.  Added K07/K08
+  switch circuits so main bath + balcony have electric lines.
+- Checker 63 -> 71 rules (ceiling coverage/void, wardrobe
+  passage, every-room walk, 2s reveal, wall types, demolition,
+  scale/tracing); OCaml `Concealed` mirrors, Python oracle only:
+  ORACLE_MATCH 71/71 PASS.  Film 129.2s/1550 frames, 3D render
+  1918s + composite/encode 266.5s, floorplan_full_film.mp4
+  6,620,169B.  Residual: interior washout/exposure, dressing
+  storage reduced for passage, GIF 52MB.
