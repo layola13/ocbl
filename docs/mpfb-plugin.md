@@ -26,7 +26,9 @@ Export OBJ: `bob eval --out hero.obj examples/mpfb_character.pipe`
 | Macro sliders | `macro="gender=0,age=25y,weight=0.4,muscle=0.5,height=0.5,proportions=0.5,cupsize=0.5,firmness=0.5,african=0,asian=1,caucasian=0"` — overrides preset sliders |
 | 108 face params | `face="nose.width=0.2,chin.height=0.3"` — names/ranges from the catalog |
 | Expression | `expr="neutral\|smile\|grin\|sad\|angry\|surprised\|frown"`, `intensity=0..2` |
-| Assembly switches | `eyes=1`, `brows=1`, `hair="none\|cap\|ponytail"` (independent pieces, no CSG) |
+| Assembly switches | `eyes=1`, `brows=1`, `hair="none\|cap\|ponytail"`, `teeth=1`, `tongue=1`, `cavity=1`, `mouth_open=0..1` (independent pieces, no CSG) |
+| Pose library | `pose="neutral\|nod\|look_up\|look_down\|turn_left\|turn_right\|tilt_left\|tilt_right"` — whole-head rotation about the neck pivot |
+| Rig export | `mpfb_rig(path="rig.json", preset=..., ...)` — bones neck/head/jaw/eye_l/eye_r + normalised per-vertex weights JSON |
 | Diffuse slot | `diffuse="skin.png"`, `roughness=0.6`, `center=(x,y,z)` — head-unwrap UVs + skin material, same path as `texture()` |
 | Catalog (AI discovery) | `mpfb_catalog()` prints JSON; `mpfb_catalog(path="catalog.json")` writes it |
 | Constraint validation | `part \| mpfb_validate()` prints JSON: head width, symmetry RMS, chin/neck fusion ratio, boundary edges, each measured + target + warn |
@@ -60,8 +62,11 @@ are loud errors. See `examples/mpfb_character.json`.
   MPFB's original UV layout.
 - In-plugin validation is a named subset; the full
   76-item referee remains `bench/head2/validate_morph.py`.
-- No teeth/tongue/mouth interior, no rig/weights, no pose
-  library yet (see `docs/modeling-gaps.md`).
+- Teeth/tongue/cavity are parametric assemblies anchored
+  at the measured mouth, not MPFB proxy assets; rig
+  weights are analytic falloffs, not MPFB skin weights;
+  poses rotate the whole head (no jaw/eye articulation
+  yet — jaw/eye bones are exported for downstream use).
 
 ## Tests
 

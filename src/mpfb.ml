@@ -656,8 +656,207 @@ let ponytail ~at ~w ~base_i =
   done;
   (verts, !faces)
 
+
+(* ---- mouth interior assembly (independent pieces) ----
+   Parametric in head width W, anchored at the measured
+   mouth: centre 0.39 W below the pupil line, width
+   0.332 W (docs/head-constraints.md).  Teeth are two
+   arcs of tapered boxes, tongue a flattened ellipsoid,
+   cavity a dark ellipsoid shell behind the lips.
+   [mouth_open] 0..1 drops the lower arc + tongue. *)
+let ellipsoid ~centre ~rad ~base_i =
+  let seg = 24 and rings = 16 in
+  let pt theta phi =
+    let sp = sin phi in
+    v3 (centre.x +. rad.x *. sp *. cos theta)
+       (centre.y +. rad.y *. sp *. sin theta)
+       (centre.z +. rad.z *. cos phi) in
+  let verts = ref [ pt 0. 0. ] in
+  for j = 1 to rings - 1 do
+    let phi = pi *. float_of_int j /. float_of_int rings in
+    for i = 0 to seg - 1 do
+      verts := pt (2. *. pi *. float_of_int i
+                   /. float_of_int seg) phi :: !verts
+    done
+  done;
+  verts := pt 0. pi :: !verts;
+  let verts = Array.of_list (List.rev !verts) in
+  let ring j i = base_i + 1 + (j - 1) * seg + (i mod seg) in
+  let faces = ref [] in
+  for i = 0 to seg - 1 do
+    faces := [ base_i; ring 1 i; ring 1 (i + 1) ] :: !faces
+  done;
+  for j = 1 to rings - 2 do
+    for i = 0 to seg - 1 do
+      faces := [ ring j i; ring (j + 1) i;
+                 ring (j + 1) (i + 1); ring j (i + 1) ]
+               :: !faces
+    done
+  done;
+  let back = base_i + Array.length verts - 1 in
+  for i = 0 to seg - 1 do
+    faces := [ back; ring (rings - 1) (i + 1);
+               ring (rings - 1) i ] :: !faces
+  done;
+  (verts, !faces)
+
+let tooth ~centre ~angle ~size ~base_i =
+  let ca = cos angle and sa = sin angle in
+  let corner sx sy sz =
+    let lx = sx *. size.x /. 2. and ly = sy *. size.y /. 2. in
+    v3 (centre.x +. lx *. ca -. ly *. sa)
+       (centre.y +. lx *. sa +. ly *. ca)
+       (centre.z +. sz *. size.z /. 2.) in
+  let verts = Array.of_list
+    [ corner (-1.) (-1.) (-1.); corner 1. (-1.) (-1.);
+      corner 1. 1. (-1.); corner (-1.) 1. (-1.);
+      corner (-1.) (-1.) 1.; corner 1. (-1.) 1.;
+      corner 1. 1. 1.; corner (-1.) 1. 1. ] in
+  let f a b c d = [ base_i + a; base_i + b; base_i + c; base_i + d ] in
+  (verts, [ f 0 3 2 1; f 4 5 6 7; f 0 1 5 4;
+            f 1 2 6 5; f 2 3 7 6; f 3 0 4 7 ])
+
+let teeth_arc ~at ~w ~upper ~mouth_open ~base_i =
+  let pupil_z = at.z +. 0.0014 in
+  let mouth_z = pupil_z -. 0.39 *. w in
+  let drop = if upper then 0. else mouth_open *. 0.16 *. w in
+  let zc = mouth_z +. (if upper then 0.035 else -0.035) *. w -. drop in
+  let n = 14 in
+  let verts = ref [] and faces = ref [] and next = ref base_i in
+  for i = 0 to n - 1 do
+    let t = (float_of_int i +. 0.5) /. float_of_int n in
+    let ang = pi *. (t -. 0.5) *. 1.15 in (* arc sweep *)
+    let cx = at.x +. 0.155 *. w *. sin ang in
+    let cy = at.y -. 0.86 *. w +. 0.20 *. w *. (1. -. cos ang) in
+    let front = 1. -. abs_float (t -. 0.5) *. 2. in
+    let size = v3 (0.030 *. w) (0.035 *. w)
+                 ((0.055 +. 0.035 *. front) *. w) in
+    let (vs, fs) = tooth ~centre:(v3 cx cy zc) ~angle:ang
+                     ~size ~base_i:!next in
+    verts := vs :: !verts; faces := fs @ !faces;
+    next := !next + Array.length vs
+  done;
+  (Array.concat (List.rev !verts), !faces)
+
+let mouth_pieces ~at ~w ~teeth ~tongue ~cavity ~mouth_open ~base_i =
+  let pupil_z = at.z +. 0.0014 in
+  let mouth_z = pupil_z -. 0.39 *. w in
+  let pieces = ref [] and next = ref base_i in
+  let add piece =
+    pieces := piece :: !pieces;
+    next := !next + Array.length (fst piece) in
+  if cavity then
+    add (ellipsoid
+           ~centre:(v3 at.x (at.y -. 0.72 *. w) mouth_z)
+           ~rad:(v3 (0.17 *. w) (0.22 *. w) (0.10 *. w))
+           ~base_i:!next);
+  if teeth then begin
+    add (teeth_arc ~at ~w ~upper:true ~mouth_open ~base_i:!next);
+    add (teeth_arc ~at ~w ~upper:false ~mouth_open ~base_i:!next)
+  end;
+  if tongue then
+    add (ellipsoid
+           ~centre:(v3 at.x (at.y -. 0.70 *. w)
+                      (mouth_z -. (0.05 +. 0.10 *. mouth_open) *. w))
+           ~rad:(v3 (0.11 *. w) (0.20 *. w) (0.045 *. w))
+           ~base_i:!next);
+  (Array.concat (List.rev_map fst !pieces),
+   List.concat (List.rev_map snd !pieces))
+
+(* ---- rig: head bones + smooth weights ----
+   Bones: neck -> head, jaw, eye_l, eye_r.  Weights are
+   analytic (z-band head/neck blend, jaw falloff around
+   the mouth, eye falloff around the sockets), always
+   normalised to sum 1.  Export is JSON (mpfb_rig). *)
+type bone = { bname : string; parent : string option;
+              head_pos : v3; tail_pos : v3 }
+
+let rig_bones ~at ~w =
+  let pupil_z = at.z +. 0.0014 in
+  [ { bname = "neck"; parent = None;
+      head_pos = v3 at.x (at.y +. 0.10 *. w) (pupil_z -. 1.15 *. w);
+      tail_pos = v3 at.x (at.y +. 0.10 *. w) (pupil_z -. 0.80 *. w) };
+    { bname = "head"; parent = Some "neck";
+      head_pos = v3 at.x (at.y +. 0.10 *. w) (pupil_z -. 0.80 *. w);
+      tail_pos = v3 at.x (at.y +. 0.05 *. w) (pupil_z +. 0.75 *. w) };
+    { bname = "jaw"; parent = Some "head";
+      head_pos = v3 at.x (at.y -. 0.10 *. w) (pupil_z -. 0.42 *. w);
+      tail_pos = v3 at.x (at.y -. 0.85 *. w) (pupil_z -. 0.52 *. w) };
+    { bname = "eye_l"; parent = Some "head";
+      head_pos = v3 (at.x -. 0.205 *. w) (at.y -. 0.83 *. w) pupil_z;
+      tail_pos = v3 (at.x -. 0.205 *. w) (at.y -. 1.00 *. w) pupil_z };
+    { bname = "eye_r"; parent = Some "head";
+      head_pos = v3 (at.x +. 0.205 *. w) (at.y -. 0.83 *. w) pupil_z;
+      tail_pos = v3 (at.x +. 0.205 *. w) (at.y -. 1.00 *. w) pupil_z } ]
+
+let smoothstep a b x =
+  let t = max 0. (min 1. ((x -. a) /. (b -. a))) in
+  t *. t *. (3. -. 2. *. t)
+
+(* [(bone, weight)] for one vertex, normalised. *)
+let rig_weights ~at ~w v =
+  let pupil_z = at.z +. 0.0014 in
+  let head_w = smoothstep (pupil_z -. 0.95 *. w)
+                 (pupil_z -. 0.55 *. w) v.z in
+  let jaw_c = v3 at.x (at.y -. 0.80 *. w) (pupil_z -. 0.50 *. w) in
+  let jaw_w = head_w *. exp (-. (len (sub v jaw_c)
+                                 /. (0.38 *. w)) ** 2.) in
+  let eye_w side =
+    let c = v3 (at.x +. side *. 0.205 *. w)
+              (at.y -. 0.90 *. w) pupil_z in
+    head_w *. exp (-. (len (sub v c) /. (0.16 *. w)) ** 2.) in
+  let raw = [ ("neck", 1. -. head_w);
+              ("head", max 0. (head_w -. jaw_w
+                               -. eye_w 1. -. eye_w (-1.)));
+              ("jaw", jaw_w);
+              ("eye_l", eye_w (-1.)); ("eye_r", eye_w 1.) ] in
+  let total = List.fold_left (fun s (_, x) -> s +. x) 0. raw in
+  if total <= 0. then [ ("head", 1.) ]
+  else List.map (fun (n, x) -> (n, x /. total)) raw
+
+(* ---- pose library: whole-head rotations about the
+   neck pivot (skin + assemblies move together). ---- *)
+let pose_names =
+  [ "neutral"; "nod"; "look_up"; "look_down";
+    "turn_left"; "turn_right"; "tilt_left"; "tilt_right" ]
+
+(* (pitch about x, yaw about z, roll about y) radians *)
+let pose_angles = function
+  | "neutral" -> (0., 0., 0.)
+  | "nod" | "look_down" -> (0.28, 0., 0.)
+  | "look_up" -> (-0.24, 0., 0.)
+  | "turn_left" -> (0., 0.45, 0.)
+  | "turn_right" -> (0., -0.45, 0.)
+  | "tilt_left" -> (0., 0., 0.22)
+  | "tilt_right" -> (0., 0., -0.22)
+  | other ->
+      invalid_arg ("Mpfb.face: unknown pose " ^ other
+                   ^ " (want " ^ String.concat ", " pose_names ^ ")")
+
+let apply_pose ~at ~w ~pose (m : Mesh.mesh) : Mesh.mesh =
+  let (pitch, yaw, roll) = pose_angles pose in
+  if pitch = 0. && yaw = 0. && roll = 0. then m
+  else begin
+    let pupil_z = at.z +. 0.0014 in
+    let pivot = v3 at.x (at.y +. 0.10 *. w)
+                  (pupil_z -. 0.80 *. w) in
+    let rot v =
+      let d = sub v pivot in
+      (* roll about y (front axis), pitch about x, yaw z *)
+      let d = v3 (d.x *. cos roll +. d.z *. sin roll) d.y
+                 (-. d.x *. sin roll +. d.z *. cos roll) in
+      let d = v3 d.x (d.y *. cos pitch -. d.z *. sin pitch)
+                 (d.y *. sin pitch +. d.z *. cos pitch) in
+      let d = v3 (d.x *. cos yaw -. d.y *. sin yaw)
+                 (d.x *. sin yaw +. d.y *. cos yaw) d.z in
+      add pivot d in
+    { m with Mesh.verts = Array.map rot m.Mesh.verts }
+  end
+
 let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
     ?preset ?(eyes = false) ?(brows = false) ?(hair = "none")
+    ?(teeth = false) ?(tongue = false) ?(cavity = false)
+    ?(mouth_open = 0.)
     ?(offsets = fun _ -> zero) () : Mesh.mesh =
   if scale <= 0. then
     invalid_arg "Mpfb.face: scale must be positive";
@@ -713,5 +912,14 @@ let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
        invalid_arg
          ("Mpfb.face: unknown hair style " ^ other
           ^ " (want none, cap or ponytail)"));
+  if teeth || tongue || cavity then begin
+    if not (mouth_open >= 0. && mouth_open <= 1.) then
+      invalid_arg "Mpfb.face: mouth_open outside 0..1";
+    let w = head_width ~scale ~at skin in
+    if w <= 0. then
+      invalid_arg "Mpfb.face: cannot measure head width";
+    append (mouth_pieces ~at ~w ~teeth ~tongue ~cavity
+              ~mouth_open ~base_i:!next)
+  end;
   { Mesh.verts = Array.concat (List.rev !verts);
     faces = List.concat (List.rev !faces) }

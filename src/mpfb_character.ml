@@ -31,6 +31,9 @@ type character = {
   eyes : bool;
   brows : bool;
   hair : string;                (* none | cap | ponytail *)
+  teeth : bool; tongue : bool; cavity : bool;
+  mouth_open : float;           (* 0..1 *)
+  pose : string;                (* Mpfb.pose_names *)
   diffuse : string option;
   roughness : float;
   scale : float;
@@ -40,7 +43,9 @@ type character = {
 let default = {
   preset = None; macro = ""; face = []; expr = "";
   intensity = 1.; eyes = false; brows = false;
-  hair = "none"; diffuse = None; roughness = 0.6;
+  hair = "none"; teeth = false; tongue = false;
+  cavity = false; mouth_open = 0.; pose = "neutral";
+  diffuse = None; roughness = 0.6;
   scale = 0.1; at = zero;
 }
 
@@ -58,6 +63,11 @@ let check c =
   if not (List.mem c.hair Mpfb.hair_styles) then
     err "mpfb_character: unknown hair style %s (want %s)"
       c.hair (String.concat ", " Mpfb.hair_styles);
+  if not (List.mem c.pose Mpfb.pose_names) then
+    err "mpfb_character: unknown pose %s (want %s)"
+      c.pose (String.concat ", " Mpfb.pose_names);
+  if not (c.mouth_open >= 0. && c.mouth_open <= 1.) then
+    err "mpfb_character: mouth_open %g outside 0..1" c.mouth_open;
   if not (c.scale > 0.) then
     err "mpfb_character: scale must be positive";
   if not (c.intensity >= 0. && c.intensity <= 2.) then
@@ -164,7 +174,16 @@ let build c =
     List.fold_left (fun acc f -> add acc (f i)) zero layers in
   let mesh =
     Mpfb.face ~scale:c.scale ~at:c.at ~eyes:c.eyes
-      ~brows:c.brows ~hair:c.hair ~offsets () in
+      ~brows:c.brows ~hair:c.hair ~teeth:c.teeth
+      ~tongue:c.tongue ~cavity:c.cavity
+      ~mouth_open:c.mouth_open ~offsets () in
+  let mesh =
+    if c.pose = "neutral" then mesh
+    else
+      let skin = Array.sub mesh.Mesh.verts 0
+                   (min 4497 (Array.length mesh.Mesh.verts)) in
+      let w = Mpfb.head_width ~scale:c.scale ~at:c.at skin in
+      Mpfb.apply_pose ~at:c.at ~w ~pose:c.pose mesh in
   (mesh, List.rev !warnings)
 
 (* ---------- JSON save / load ---------- *)
@@ -198,6 +217,11 @@ let to_json c =
   Buffer.add_string b
     (Printf.sprintf ",\"eyes\":%b,\"brows\":%b,\"hair\":\"%s\""
        c.eyes c.brows (esc c.hair));
+  Buffer.add_string b
+    (Printf.sprintf
+       ",\"teeth\":%b,\"tongue\":%b,\"cavity\":%b,\
+        \"mouth_open\":%g,\"pose\":\"%s\""
+       c.teeth c.tongue c.cavity c.mouth_open (esc c.pose));
   (match c.diffuse with
    | Some d ->
        Buffer.add_string b
@@ -344,6 +368,11 @@ let of_json text =
         | "eyes", JBool b -> c := { !c with eyes = b }
         | "brows", JBool b -> c := { !c with brows = b }
         | "hair", JStr s -> c := { !c with hair = s }
+        | "teeth", JBool b -> c := { !c with teeth = b }
+        | "tongue", JBool b -> c := { !c with tongue = b }
+        | "cavity", JBool b -> c := { !c with cavity = b }
+        | "mouth_open", JNum x -> c := { !c with mouth_open = x }
+        | "pose", JStr s -> c := { !c with pose = s }
         | "diffuse", JStr s -> c := { !c with diffuse = Some s }
         | "diffuse", JNull -> c := { !c with diffuse = None }
         | "roughness", JNum x -> c := { !c with roughness = x }
@@ -351,7 +380,9 @@ let of_json text =
         | "at", JArr [JNum x; JNum y; JNum z] ->
             c := { !c with at = v3 x y z }
         | ("version" | "preset" | "macro" | "face" | "expr"
-          | "intensity" | "eyes" | "brows" | "hair" | "diffuse"
+          | "intensity" | "eyes" | "brows" | "hair" | "teeth"
+          | "tongue" | "cavity" | "mouth_open" | "pose"
+          | "diffuse"
           | "roughness" | "scale" | "at"), _ -> bad ()
         | _ -> err "mpfb_character: unknown field %s" k) fields;
       check !c
@@ -385,7 +416,9 @@ let catalog_json () =
      \"macro\":[\"gender\",\"age\",\"muscle\",\
      \"weight\",\"height\",\"proportions\",\"cupsize\",\
      \"firmness\",\"african\",\"asian\",\"caucasian\"],\
-     \"expressions\":[%s],\"hair\":[%s],\"face\":%s}"
+     \"expressions\":[%s],\"hair\":[%s],\
+     \"assembly\":[\"eyes\",\"brows\",\"hair\",\"teeth\",\
+     \"tongue\",\"cavity\"],\"poses\":[%s],\"face\":%s}"
     (String.concat ","
        (List.map (fun p ->
           Printf.sprintf "\"%s\"" (Mpfb.preset_name p))
@@ -399,6 +432,8 @@ let catalog_json () =
           Mpfb_macro.expression_names))
     (String.concat ","
        (List.map (Printf.sprintf "\"%s\"") Mpfb.hair_styles))
+    (String.concat ","
+       (List.map (Printf.sprintf "\"%s\"") Mpfb.pose_names))
     face_json
 
 (* ---------- constraint validation on a built mesh ----------
@@ -544,3 +579,36 @@ let validate_json m =
             "{\"name\":\"%s\",\"measured\":%g,\"target\":\"%s\",\
              \"warn\":%b}"
             (esc i.name) i.measured (esc i.target) i.warn) items))
+
+(* ---------- rig export: bones + per-vertex weights ---------- *)
+
+let rig_json c =
+  let (mesh, _) = build { c with pose = "neutral" } in
+  let skin = Array.sub mesh.Mesh.verts 0
+               (min 4497 (Array.length mesh.Mesh.verts)) in
+  let w = Mpfb.head_width ~scale:c.scale ~at:c.at skin in
+  if w <= 0. then err "mpfb_character: cannot measure head width";
+  let bones = Mpfb.rig_bones ~at:c.at ~w in
+  let bone_json b =
+    Printf.sprintf
+      "{\"name\":\"%s\",\"parent\":%s,\"head\":[%g,%g,%g],\"tail\":[%g,%g,%g]}"
+      (esc b.Mpfb.bname)
+      (match b.Mpfb.parent with
+       | Some p -> Printf.sprintf "\"%s\"" (esc p)
+       | None -> "null")
+      b.Mpfb.head_pos.x b.Mpfb.head_pos.y b.Mpfb.head_pos.z
+      b.Mpfb.tail_pos.x b.Mpfb.tail_pos.y b.Mpfb.tail_pos.z in
+  let weights =
+    Array.map (fun v ->
+      Mpfb.rig_weights ~at:c.at ~w v
+      |> List.filter (fun (_, x) -> x > 0.001)
+      |> List.map (fun (n, x) ->
+           Printf.sprintf "[\"%s\",%g]" (esc n) x)
+      |> String.concat ","
+      |> Printf.sprintf "[%s]") mesh.Mesh.verts in
+  Printf.sprintf
+    "{\"interface\":\"mpfb_rig\",\"version\":1,\"verts\":%d,\
+     \"bones\":[%s],\"weights\":[%s]}"
+    (Array.length mesh.Mesh.verts)
+    (String.concat "," (List.map bone_json bones))
+    (String.concat "," (Array.to_list weights))

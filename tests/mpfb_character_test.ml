@@ -102,6 +102,54 @@ let () =
   check "validator json warns field"
     (String.length (validate_json mesh) > 20);
 
+
+  (* mouth assembly switches *)
+  let cm = { c with teeth = true; tongue = true; cavity = true;
+             mouth_open = 0.6 } in
+  let (mesh_m, _) = build cm in
+  check "teeth/tongue/cavity add geometry"
+    (Array.length mesh_m.Mesh.verts
+     > Array.length mesh.Mesh.verts + 500);
+  let (mesh_closed, _) = build { cm with mouth_open = 0. } in
+  check "mouth_open moves lower assembly"
+    (mesh_closed.Mesh.verts <> mesh_m.Mesh.verts);
+  check "mouth_open out of range loud"
+    (raises (fun () -> build { cm with mouth_open = 1.5 }));
+
+  (* pose library *)
+  List.iter (fun pose ->
+    let (mp, _) = build { c with pose } in
+    check ("pose builds: " ^ pose)
+      (Array.length mp.Mesh.verts = Array.length mesh.Mesh.verts))
+    Mpfb.pose_names;
+  let (mn, _) = build { c with pose = "nod" } in
+  check "nod differs from neutral"
+    (mn.Mesh.verts.(100) <> mesh.Mesh.verts.(100));
+  check "unknown pose loud"
+    (raises (fun () -> build { c with pose = "shrug" }));
+
+  (* rig export: bones + normalised weights *)
+  let rig = rig_json cm in
+  check "rig json names bones"
+    (String.length rig > 10000);
+  let wsum_ok =
+    let w = Mpfb.head_width ~scale:0.1 ~at:Math.zero
+              (Array.sub mesh_m.Mesh.verts 0 4497) in
+    Array.for_all (fun v ->
+      let ws = Mpfb.rig_weights ~at:Math.zero ~w v in
+      abs_float (List.fold_left (fun a (_, x) -> a +. x) 0. ws
+                 -. 1.) < 1e-9) mesh_m.Mesh.verts in
+  check "rig weights normalised" wsum_ok;
+  check "rig bones parented"
+    (List.length (Mpfb.rig_bones ~at:Math.zero ~w:0.15) = 5);
+
+  (* round trip carries mouth/pose *)
+  save path cm;
+  let back_m = load path in
+  check "roundtrip mouth/pose"
+    (back_m.teeth && back_m.tongue && back_m.cavity
+     && back_m.mouth_open = 0.6 && back_m.pose = "neutral");
+
   if !failures > 0 then begin
     Printf.printf "%d FAILURES\n" !failures; exit 1
   end else print_endline "MPFB_CHARACTER_TEST_OK"

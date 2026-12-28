@@ -973,7 +973,7 @@ let explain_suffix () =
    pair counting as one edit. *)
 let spec_names = lazy (
   String.split_on_char ' '
-    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face mpfb_face mpfb_catalog mpfb_validate save_character load_character")
+    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face mpfb_face mpfb_rig mpfb_catalog mpfb_validate save_character load_character")
 let known_names = lazy (
   Lazy.force spec_names @ String.split_on_char ' '
     "abs acos asin atan atan2 bbox chamfer2d check connected ease ellipse2d exp flick float floor keys len light linspace log max min noise offset2d photo pivot pow range rect2d regpoly2d round scale scatter section section_area section_loops size_x size_y size_z slot2d sqrt str subdivide sum tan union2d volume zip")
@@ -2008,12 +2008,17 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "cheek_w"; "chin_h"; "hair_h"; "neck_r"; "at"; "k";
       "cell"]);
     ("mpfb_face", [], ["scale"; "at"; "preset"; "eyes"; "brows";
-      "hair"; "face"; "macro"; "expr"; "intensity"; "diffuse";
+      "hair"; "teeth"; "tongue"; "cavity"; "mouth_open"; "pose";
+      "face"; "macro"; "expr"; "intensity"; "diffuse";
       "roughness"; "center"]);
+    ("mpfb_rig", [], ["path"; "scale"; "at"; "preset"; "eyes";
+      "brows"; "hair"; "teeth"; "tongue"; "cavity";
+      "mouth_open"; "face"; "macro"; "expr"; "intensity"]);
     ("mpfb_catalog", [], ["path"]);
     ("mpfb_validate", [], []);
     ("save_character", [s "path"], ["path"; "preset"; "eyes";
-      "brows"; "hair"; "face"; "macro"; "expr"; "intensity";
+      "brows"; "hair"; "teeth"; "tongue"; "cavity";
+      "mouth_open"; "pose"; "face"; "macro"; "expr"; "intensity";
       "diffuse"; "roughness"; "scale"; "at"]);
     ("load_character", [s "path"], ["path"]);
     ("heightmap", [s "path"],
@@ -3523,6 +3528,10 @@ and mpfb_character_of_kwargs kwargs =
     expr = (match str "expr" with Some s -> s | None -> "");
     intensity = kwnum kwargs "intensity" 1.;
     eyes = flag "eyes"; brows = flag "brows";
+    teeth = flag "teeth"; tongue = flag "tongue";
+    cavity = flag "cavity";
+    mouth_open = kwnum kwargs "mouth_open" 0.;
+    pose = (match str "pose" with Some s -> s | None -> "neutral");
     hair = (match str "hair" with Some s -> s | None -> "none");
     diffuse = str "diffuse";
     roughness = kwnum kwargs "roughness" 0.6;
@@ -7248,6 +7257,17 @@ and call name (args, kwargs) : value =
        with Invalid_argument e ->
          failwith (pos_str !call_at ^ ": " ^ e));
       VStr path
+  | "mpfb_rig", [] ->
+      let c = mpfb_character_of_kwargs kwargs in
+      let json = try Mpfb_character.rig_json c
+        with Invalid_argument e ->
+          failwith (pos_str !call_at ^ ": " ^ e) in
+      (match kw kwargs "path" VNone with
+       | VStr path ->
+           let oc = open_out path in
+           output_string oc json; output_char oc '\n';
+           close_out oc; VStr path
+       | _ -> print_endline json; VStr json)
   | "mpfb_catalog", [] ->
       let json = try Mpfb_character.catalog_json ()
         with Invalid_argument e ->
