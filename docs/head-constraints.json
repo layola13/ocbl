@@ -1,0 +1,15 @@
+{"units":"ratios normalised by head width W / height H unless metres",
+ "organs":[
+  {"organ":"skull","params":{"head_w_m":0.18,"head_h_m":0.24,"head_d_m":0.20},"ranges":{"H_over_W":[1.15,1.55],"ellipse_residual_max":0.10}},
+  {"organ":"eyes","params":{"eye_spacing_W":0.40,"eye_w_W":0.20,"eye_h_W":0.09,"eye_depth_m":0.012,"eye_z_H":0.12},"ranges":{"eye_spacing_W":[0.22,0.48],"eye_w_W":[0.12,0.28],"dy_H_max":0.03,"mid_off_W_max":0.05},"relation":"centres at +-eye_spacing/2; five-eye rule eye_w=W/5"},
+  {"organ":"brows","params":{"brow_h_H":0.018},"relation":"z=eye_z+0.9*eye_h, length=1.1*eye_w"},
+  {"organ":"nose","params":{"nose_len_H":0.28,"nose_h_m":0.028,"nose_w_W":0.20},"ranges":{"nose_w_W":[0.12,0.30],"eye_nose_H":[0.06,0.30]},"relation":"base at -H/6; alae at +-nose_w/2; nostrils under tip"},
+  {"organ":"mouth","params":{"mouth_w_W":0.38,"mouth_z_H":-0.30,"mouth_arc":0.25,"mouth_depth_m":0.010},"ranges":{"mouth_w_W":[0.18,0.55],"nose_mouth_H":[0.05,0.24]}},
+  {"organ":"ears","params":{"ear_h_H":0.30,"ear_w_W":0.13,"ear_z_H":-0.02},"ranges":{"ear_h_H":[0.18,0.42]},"relation":"x=+-W/2; top near brow, bottom near nose base"},
+  {"organ":"cheekbones","params":{"cheek_w_W":0.10,"z_H":-0.08}},
+  {"organ":"jaw_chin","params":{"chin_h_H":0.10,"chin_z_H":-0.44}},
+  {"organ":"forehead_hair","params":{"hair_h":0},"relation":"hairline z +H/6..+H/2"},
+  {"organ":"neck","params":{"neck_r_W":[0.25,0.45]},"relation":"capsule z=-0.42H down"},
+  {"organ":"symmetry","ranges":{"mirror_iou_warn_below":0.85,"half_area_ratio":[0.80,1.25]}},
+  {"organ":"proportions","ranges":{"eye_spacing":[0.22,0.48],"eye_nose":[0.06,0.30],"nose_mouth":[0.05,0.24],"nose_len":[0.16,0.48],"mouth_width":[0.18,0.55],"ref_deviation_warn_pct":25}}
+ ]}

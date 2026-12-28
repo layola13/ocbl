@@ -973,7 +973,7 @@ let explain_suffix () =
    pair counting as one edit. *)
 let spec_names = lazy (
   String.split_on_char ' '
-    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params")
+    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face")
 let known_names = lazy (
   Lazy.force spec_names @ String.split_on_char ' '
     "abs acos asin atan atan2 bbox chamfer2d check connected ease ellipse2d exp flick float floor keys len light linspace log max min noise offset2d photo pivot pow range rect2d regpoly2d round scale scatter section section_area section_loops size_x size_y size_z slot2d sqrt str subdivide sum tan union2d volume zip")
@@ -1993,12 +1993,19 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("fit_params", [s "path"],
      ["path"; "spheres"; "ellipsoids"; "capsules"; "boxes";
       "landmarks"; "k"; "iters"; "cell"]);
-    ("csg_fit", [s "path"], ["path"; "cell"; "spheres"; "min_radius"]);
+    ("csg_fit", [s "path"],
+     ["path"; "cell"; "spheres"; "min_radius"; "mesh_cell"]);
     ("multiview", [s "path"], ["path"; "steps"; "align"; "shade"]);
     ("mv_score", [s "path"],
      ["path"; "shade"; "regions"; "heatmap"; "overlay";
       "landmarks"; "shared"; "composite"]);
     ("mv_align", [s "path"], ["path"]);
+    ("face", [], ["head_w"; "head_h"; "head_d"; "eye_spacing";
+      "eye_w"; "eye_h"; "eye_depth"; "eye_z"; "brow_h";
+      "nose_len"; "nose_h"; "nose_w"; "mouth_w"; "mouth_arc";
+      "mouth_depth"; "mouth_z"; "ear_h"; "ear_w"; "ear_z";
+      "cheek_w"; "chin_h"; "hair_h"; "neck_r"; "at"; "k";
+      "cell"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
       "scale"]);
@@ -3449,9 +3456,13 @@ and implicit_part_of_tree tree cell =
   let diag = Math.len (Math.sub hi lo) in
   let cell = if cell > 0. then cell else diag /. 96. in
   let compiled = Implicit.compile tree in
+  let t_mesh0 = Sys.time () in
   let mesh = (try Implicit.to_mesh tree ~cell
               with Invalid_argument msg ->
                 failwith (pos_str !call_at ^ ": " ^ msg)) in
+  if Sys.getenv_opt "BOB_CSG_TIMING" <> None then
+    Printf.printf "implicit to_mesh timing: %.2fs (mesh_cell %.4f)\n%!"
+      (Sys.time () -. t_mesh0) cell;
   match mk_part (fun (x, y, z) ->
           Implicit.eval_c compiled (Math.v3 x y z)) with
   | VPart p -> VPart { p with mesh = Some mesh }
@@ -3485,6 +3496,68 @@ and implicit_prim op args kwargs =
         Implicit.Prim (Implicit.Ellipsoid (centre,
           Math.v3 (sx *. 0.5) (sy *. 0.5) (sz *. 0.5))) in
   implicit_part_of_tree tree cell
+and face_apply p kwargs =
+  let d = Implicit.face_defaults in
+  let num name def = kwnum kwargs name def in
+  let fp : Implicit.face_params =
+    { head_w = num "head_w" d.head_w;
+      head_h = num "head_h" d.head_h;
+      head_d = num "head_d" d.head_d;
+      eye_spacing = num "eye_spacing" d.eye_spacing;
+      eye_w = num "eye_w" d.eye_w;
+      eye_h = num "eye_h" d.eye_h;
+      eye_depth = num "eye_depth" d.eye_depth;
+      eye_z = num "eye_z" d.eye_z;
+      brow_h = num "brow_h" d.brow_h;
+      nose_len = num "nose_len" d.nose_len;
+      nose_h = num "nose_h" d.nose_h;
+      nose_w = num "nose_w" d.nose_w;
+      mouth_w = num "mouth_w" d.mouth_w;
+      mouth_arc = num "mouth_arc" d.mouth_arc;
+      mouth_depth = num "mouth_depth" d.mouth_depth;
+      mouth_z = num "mouth_z" d.mouth_z;
+      ear_h = num "ear_h" d.ear_h;
+      ear_w = num "ear_w" d.ear_w;
+      ear_z = num "ear_z" d.ear_z;
+      cheek_w = num "cheek_w" d.cheek_w;
+      chin_h = num "chin_h" d.chin_h;
+      hair_h = num "hair_h" d.hair_h;
+      neck_r = num "neck_r" d.neck_r;
+      centre = (let (cx, cy, cz) =
+                  clay_vec kwargs "at" (0., 0., 0.) in
+                Math.v3 cx cy cz);
+      k = num "k" d.k } in
+  (* base field via the fast clay voxeliser; feature ops
+     only evaluated inside the head box (narrow band) *)
+  let f = clay_field_of_part "face" p kwargs in
+  let ops = Implicit.face_ops_compiled fp in
+  let (ox, oy, oz) = f.Sculpt.origin in
+  let cell = f.Sculpt.cell in
+  let c = fp.centre in
+  let x0 = c.Math.x -. fp.head_w *. 0.75
+  and x1 = c.Math.x +. fp.head_w *. 0.75
+  and y0 = c.Math.y -. fp.head_d *. 0.85
+  and y1 = c.Math.y +. fp.head_d *. 0.65
+  and z0 = c.Math.z -. fp.head_h *. 0.75
+  and z1 = c.Math.z +. fp.head_h *. 0.75 in
+  for z = 0 to f.Sculpt.nz - 1 do
+    let wz = oz +. float_of_int z *. cell in
+    if wz >= z0 && wz <= z1 then
+      for y = 0 to f.Sculpt.ny - 1 do
+        let wy = oy +. float_of_int y *. cell in
+        if wy >= y0 && wy <= y1 then
+          for x = 0 to f.Sculpt.nx - 1 do
+            let wx = ox +. float_of_int x *. cell in
+            if wx >= x0 && wx <= x1 then begin
+              let i = Sculpt.index f x y z in
+              f.Sculpt.d.(i) <-
+                Implicit.face_eval_ops fp ops f.Sculpt.d.(i)
+                  (wx, wy, wz)
+            end
+          done
+      done
+  done;
+  VPart (clay_part_of_field p f)
 and implicit_apply op p args kwargs =
   let path = match args with
     | VStr s :: _ -> s
@@ -3509,6 +3582,8 @@ and implicit_apply op p args kwargs =
           tr ho
           (if srmse = srmse then Printf.sprintf "%.4f" srmse
            else "INVALID (no valid shading samples)")];
+        scene.log <- scene.log
+          @ Implicit.ellipse_symmetry_report views tris;
         let lm_path = match kw kwargs "regions" VNone with
           | VStr s -> Some s
           | _ -> (match kw kwargs "landmarks" VNone with
@@ -3522,6 +3597,8 @@ and implicit_apply op p args kwargs =
              scene.log <- scene.log
                           @ Implicit.landmark_report views lm
          | None -> ());
+        scene.log <- scene.log
+          @ Implicit.face_check_report views tris landmarks;
         let shade = match kw kwargs "shade" VNone with
           | VNum v -> v <> 0. | VStr "true" -> true | _ -> false in
         let heatmap = match kw kwargs "heatmap" VNone with
@@ -5848,7 +5925,18 @@ and call name (args, kwargs) : value =
                             with Invalid_argument msg ->
                               failwith (pos_str !call_at ^ ": " ^ msg)) in
       scene.log <- scene.log @ [report];
-      implicit_part_of_tree tree cell
+      (* spheres are analytic SDF: face count is set by the
+         meshing cell, not the fit.  Coarse preview by
+         default (mesh_cell=0: max(2*cell, diag/128));
+         mesh_cell=cell for full-resolution acceptance. *)
+      let mesh_cell = kwnum kwargs "mesh_cell" 0. in
+      let mesh_cell =
+        if mesh_cell > 0. then mesh_cell
+        else begin
+          let (lo, hi) = Implicit.bbox tree in
+          max (2. *. cell) (Math.len (Math.sub hi lo) /. 128.)
+        end in
+      implicit_part_of_tree tree mesh_cell
   | "fit_params", _ ->
       let path = match args with
         | VStr s :: _ -> s
@@ -9072,6 +9160,7 @@ and apply_pipe op v (args, kwargs) : value =
   | "heightmap", _ -> heightmap_apply p args kwargs
   | ("multiview" | "mv_score" | "mv_align" as op), _ ->
       implicit_apply op p args kwargs
+  | "face", _ -> face_apply p kwargs
   | ("smin" | "smax" as op), _ ->
       (match args with
        | VPart q :: _ ->

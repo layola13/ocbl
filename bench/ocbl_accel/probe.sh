@@ -60,7 +60,7 @@ PY
 if ocamlopt -I ../../src -o unit2 unix.cmxa \
      ../../src/math.ml ../../src/eval_kernel.ml ../../src/mesh.ml \
      ../../src/sculpt.ml ../../src/implicit.ml unit2.ml \
-     ../../src/eval_hot_kernel.c ../../src/sculpt_kernel.c ../../src/mv_kernel.c -cclib -lm -cclib -lpthread > unit2.log 2>&1 \
+     ../../src/eval_hot_kernel.c ../../src/sculpt_kernel.c ../../src/mv_kernel.c ../../src/csgfit_kernel.c -cclib -lm -cclib -lpthread > unit2.log 2>&1 \
    && ./unit2 >> unit2.log 2>&1; then
   ok unit2; cat unit2.log
 else bad unit2; cat unit2.log; fi

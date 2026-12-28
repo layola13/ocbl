@@ -246,6 +246,32 @@ let count_prims t =
     | Sub (a, b) | Smax (_, a, b) -> go a + go b in
   go t
 
+
+(* C hot loops: src/csgfit_kernel.c *)
+external csg_hull :
+  float array -> float array -> int array -> bytes -> bytes ->
+  int array -> int = "caml_csg_hull_bc" "caml_csg_hull"
+external csg_chamfer :
+  int array -> float array -> int array -> float
+  = "caml_csg_chamfer"
+external csg_eval :
+  bytes -> bytes -> float array -> int array -> unit
+  = "caml_csg_eval"
+external csg_apply :
+  bytes -> bytes -> int array -> int array -> int array ->
+  int array -> int array -> float array -> int array -> unit
+  = "caml_csg_apply_bc" "caml_csg_apply"
+external csg_box :
+  int array -> bytes -> float array -> float array ->
+  int array -> int array -> unit
+  = "caml_csg_box_bc" "caml_csg_box"
+external csg_score :
+  int array -> bytes -> float array -> int array -> unit
+  = "caml_csg_score"
+external csg_mesh :
+  float array -> float array -> float array ->
+  float array * int array = "caml_csg_mesh"
+
 (* export: sample the compiled tree on a grid over its bbox
    (padded) and extract the isosurface.  This is the only
    place a mesh is materialised. *)
@@ -267,13 +293,81 @@ let to_tris t ~cell =
   Sculpt.init_sdf f (fun (x, y, z) -> eval_c c (v3 x y z));
   Sculpt.extract_mesh f
 
+(* union-of-prims minus prims: mesh in C (BVH SDF grid +
+   surface nets), no per-point OCaml eval, no soup weld *)
+let prim_flat prims =
+  let a = Array.make (List.length prims * 8) 0. in
+  List.iteri (fun i p ->
+    let o = i * 8 in
+    match p with
+    | Sphere (c, r) ->
+        a.(o) <- 0.; a.(o+1) <- c.x; a.(o+2) <- c.y;
+        a.(o+3) <- c.z; a.(o+4) <- r
+    | Box (c, h) ->
+        a.(o) <- 1.; a.(o+1) <- c.x; a.(o+2) <- c.y;
+        a.(o+3) <- c.z; a.(o+4) <- h.x; a.(o+5) <- h.y;
+        a.(o+6) <- h.z
+    | Capsule (u, v, r) ->
+        a.(o) <- 2.; a.(o+1) <- u.x; a.(o+2) <- u.y;
+        a.(o+3) <- u.z; a.(o+4) <- v.x; a.(o+5) <- v.y;
+        a.(o+6) <- v.z; a.(o+7) <- r
+    | Ellipsoid (c, r) ->
+        a.(o) <- 3.; a.(o+1) <- c.x; a.(o+2) <- c.y;
+        a.(o+3) <- c.z; a.(o+4) <- r.x; a.(o+5) <- r.y;
+        a.(o+6) <- r.z) prims;
+  a
+
+let rec split_prim_tree = function
+  | Prim p -> Some ([p], [])
+  | Union ts ->
+      let rec go acc = function
+        | [] -> Some (List.concat (List.rev acc), [])
+        | t :: rest ->
+            (match split_prim_tree t with
+             | Some (us, []) -> go (us :: acc) rest
+             | _ -> None) in
+      go [] ts
+  | Sub (a, b) ->
+      (match split_prim_tree a, split_prim_tree b with
+       | Some (us, ss), Some (bs, []) -> Some (us, ss @ bs)
+       | _ -> None)
+  | _ -> None
+
 let to_mesh t ~cell =
-  let tris = to_tris t ~cell in
-  let n = Array.length tris / 9 in
-  let verts = Array.init (n * 3) (fun i ->
-    v3 tris.(i * 3) tris.(i * 3 + 1) tris.(i * 3 + 2)) in
-  let faces = List.init n (fun i -> [i * 3; i * 3 + 1; i * 3 + 2]) in
-  Mesh.weld { Mesh.verts; faces } (cell *. 0.01)
+  match split_prim_tree t with
+  | Some (us, ss) when us <> [] ->
+      if cell <= 0. then invalid_arg "Implicit.to_mesh: cell <= 0";
+      let (lo, hi) = bbox t in
+      let pad = cell *. 3. in
+      let dims = Array.init 3 (fun a ->
+        let span = [| hi.x -. lo.x; hi.y -. lo.y; hi.z -. lo.z |].(a) in
+        int_of_float (ceil ((span +. 2. *. pad) /. cell)) + 1) in
+      let total = dims.(0) * dims.(1) * dims.(2) in
+      if total > 8_000_000 then
+        invalid_arg (Printf.sprintf
+          "Implicit.to_mesh: grid %dx%dx%d too large, raise cell"
+          dims.(0) dims.(1) dims.(2));
+      let (flat_v, flat_f) = csg_mesh (prim_flat us) (prim_flat ss)
+          [| float_of_int dims.(0); float_of_int dims.(1);
+             float_of_int dims.(2);
+             lo.x -. pad; lo.y -. pad; lo.z -. pad; cell;
+             float_of_int (List.length us);
+             float_of_int (List.length ss) |] in
+      let nv = Array.length flat_v / 3 in
+      let verts = Array.init nv (fun i ->
+        v3 flat_v.(i * 3) flat_v.(i * 3 + 1) flat_v.(i * 3 + 2)) in
+      let nf = Array.length flat_f / 3 in
+      let faces = List.init nf (fun i ->
+        [flat_f.(i * 3); flat_f.(i * 3 + 1); flat_f.(i * 3 + 2)]) in
+      { Mesh.verts; faces }
+  | _ ->
+      let tris = to_tris t ~cell in
+      let n = Array.length tris / 9 in
+      let verts = Array.init (n * 3) (fun i ->
+        v3 tris.(i * 3) tris.(i * 3 + 1) tris.(i * 3 + 2)) in
+      let faces = List.init n (fun i ->
+        [i * 3; i * 3 + 1; i * 3 + 2]) in
+      Mesh.weld { Mesh.verts; faces } (cell *. 0.01)
 
 (* ================= multi-view masks ================= *)
 
@@ -1098,6 +1192,11 @@ let load_views path =
       region; fine phase allows subtractive spheres.
    Returns the implicit tree and a report line. *)
 let csg_fit views ~cell ~max_spheres ~min_radius =
+  let tm = Sys.getenv_opt "BOB_CSG_TIMING" <> None in
+  let t_start = Sys.time () in
+  let t_hull = ref 0. and t_cham = ref 0. and t_sample = ref 0.
+  and t_eval = ref 0. and t_apply = ref 0. and t_box = ref 0.
+  and t_sub = ref 0. and t_score = ref 0. in
   let train = List.filter (fun v -> not v.holdout) views.list in
   if train = [] then invalid_arg "Implicit.csg_fit: no train views";
   let half = views.ortho_h *. 0.5 in
@@ -1105,213 +1204,74 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
   if n > 220 then
     invalid_arg "Implicit.csg_fit: cell too small for ortho_h";
   let total = n * n * n in
-  let idx x y z = (z * n + y) * n + x in
-  let wx x = views.center.x -. half +. (float_of_int x +. 0.5) *. cell in
-  let wy y = views.center.y -. half +. (float_of_int y +. 0.5) *. cell in
-  let wz z = views.center.z -. half +. (float_of_int z +. 0.5) *. cell in
-  let world x y z = v3 (wx x) (wy y) (wz z) in
-  (* per-view projection coefficients, inlined in the hull
-     loop: px = (ca*qx - sa*qy + tx) * k + w/2,
-     py = h/2 - (sb*(sa*qx+ca*qy) + cb*qz + ty) * k *)
-  let vcoef = Array.of_list (List.map (fun v ->
+  let world x y z =
+    v3 (views.center.x -. half +. (float_of_int x +. 0.5) *. cell)
+       (views.center.y -. half +. (float_of_int y +. 0.5) *. cell)
+       (views.center.z -. half +. (float_of_int z +. 0.5) *. cell) in
+  let masks_bytes vs =
+    let tot = List.fold_left (fun a v -> a + v.w * v.h) 0 vs in
+    let b = Bytes.make tot '\000' in
+    let off = ref 0 in
+    List.iter (fun v ->
+      for i = 0 to v.w * v.h - 1 do
+        if v.mask.(i) then Bytes.set b (!off + i) '\001'
+      done;
+      off := !off + v.w * v.h) vs;
+    b in
+  (* visual hull (C, parallel z slabs) *)
+  let nv = List.length train in
+  let coefs = Array.make (nv * 7) 0. in
+  let dims = Array.make (nv * 2) 0 in
+  List.iteri (fun i v ->
     let a = -. v.yaw *. pi /. 180. and b = v.pitch *. pi /. 180. in
     let k = float_of_int v.h /. (views.ortho_h *. v.scale) in
-    (cos a, sin a, sin b, cos b, k,
-     v.tx *. k +. float_of_int v.w *. 0.5,
-     float_of_int v.h *. 0.5 -. v.ty *. k,
-     v.w, v.h, v.mask)) train) in
-  let nv = Array.length vcoef in
-  (* visual hull *)
-  let hull = Array.make total false in
+    coefs.(i * 7) <- cos a; coefs.(i * 7 + 1) <- sin a;
+    coefs.(i * 7 + 2) <- sin b; coefs.(i * 7 + 3) <- cos b;
+    coefs.(i * 7 + 4) <- k;
+    coefs.(i * 7 + 5) <- v.tx *. k +. float_of_int v.w *. 0.5;
+    coefs.(i * 7 + 6) <- float_of_int v.h *. 0.5 -. v.ty *. k;
+    dims.(i * 2) <- v.w; dims.(i * 2 + 1) <- v.h) train;
+  let hull = Bytes.make total '\000' in
   let hull_list = Array.make total 0 in
-  let hull_count = ref 0 in
-  for z = 0 to n - 1 do
-    let qz = wz z -. views.center.z in
-    for y = 0 to n - 1 do
-      let qy = wy y -. views.center.y in
-      for x = 0 to n - 1 do
-        let qx = wx x -. views.center.x in
-        let inside = ref true and vi = ref 0 in
-        while !inside && !vi < nv do
-          let (ca, sa, sb, cb, k, ox, oy, w, h, mask) =
-            vcoef.(!vi) in
-          let px = int_of_float (floor
-            ((ca *. qx -. sa *. qy) *. k +. ox)) in
-          let py = int_of_float (floor
-            (oy -. (sb *. (sa *. qx +. ca *. qy) +. cb *. qz) *. k)) in
-          if px < 0 || px >= w || py < 0 || py >= h
-             || not mask.(py * w + px)
-          then inside := false;
-          incr vi
-        done;
-        if !inside then begin
-          let i = idx x y z in
-          hull.(i) <- true;
-          hull_list.(!hull_count) <- i;
-          incr hull_count
-        end
-      done
-    done
-  done;
-  let hull_count = !hull_count in
-  (* chamfer distance to hull boundary (in cells), iterated
-     over hull voxels only *)
+  let hull_count = csg_hull
+      [| float_of_int n; cell; half;
+         views.center.x; views.center.y; views.center.z;
+         float_of_int nv |]
+      coefs dims (masks_bytes train) hull hull_list in
+  t_hull := Sys.time () -. t_start;
+  (* chamfer distance to hull boundary (C) *)
   let dist = Array.make total 0. in
   for j = 0 to hull_count - 1 do dist.(hull_list.(j)) <- 1e6 done;
   let dmax = ref 1. in
-  let chamfer_pass forward =
-    let step j = if forward then j else hull_count - 1 - j in
-    for jj = 0 to hull_count - 1 do
-      let i = hull_list.(step jj) in
-      let x = i mod n and y = (i / n) mod n and z = i / (n * n) in
-      let m = ref dist.(i) in
-      let nb cond j =
-        if cond then m := min !m 1.
-        else m := min !m (dist.(j) +. 1.) in
-      nb (x = 0) (i - 1); nb (x = n - 1) (i + 1);
-      nb (y = 0) (i - n); nb (y = n - 1) (i + n);
-      nb (z = 0) (i - n * n); nb (z = n - 1) (i + n * n);
-      dist.(i) <- !m;
-      if !m > !dmax && !m < 1e5 then dmax := !m
-    done in
-  chamfer_pass true; chamfer_pass false; chamfer_pass true;
-  (* occupancy + incremental IoU bookkeeping: no occupancy
-     copies, candidate evaluation counts only the delta
-     inside the candidate bbox *)
-  let occ = Array.make total false in
-  let inter = ref 0 and occ_count = ref 0 in
+  List.iter (fun fwd ->
+    let d = csg_chamfer hull_list dist
+        [| n; hull_count; if fwd then 1 else 0 |] in
+    if d > !dmax then dmax := d) [true; false; true];
+  t_cham := Sys.time () -. t_start -. !t_hull;
+  (* occupancy + incremental IoU bookkeeping; sets live in
+     int arrays mutated by the C apply kernel *)
+  let occ = Bytes.make total '\000' in
   let iou_of i o =
     let u = hull_count + o - i in
     if u = 0 then 1. else float_of_int i /. float_of_int u in
   let cur = ref (iou_of 0 0) in
-  (* dynamic sets with position maps: uncovered hull voxels
-     (candidate centres) and occupied voxels (subtractive
-     scans), swap-remove *)
   let unc = Array.sub hull_list 0 hull_count in
   let unc_pos = Array.make total (-1) in
   for j = 0 to hull_count - 1 do unc_pos.(unc.(j)) <- j done;
-  let unc_n = ref hull_count in
   let occ_list = Array.make total 0 in
   let occ_pos = Array.make total (-1) in
-  let remove_from arr pos count i =
-    let p = pos.(i) in
-    if p >= 0 then begin
-      decr count;
-      let last = arr.(!count) in
-      arr.(p) <- last; pos.(last) <- p; pos.(i) <- -1
-    end in
-  let add_to arr pos count i =
-    arr.(!count) <- i; pos.(i) <- !count; incr count in
-  let occ_n = ref 0 in
-  let to_cell v = int_of_float (floor ((v +. half) /. cell)) in
-  let sphere_ranges c r =
-    (max 0 (to_cell (c.x -. r -. views.center.x)),
-     min (n - 1) (to_cell (c.x +. r -. views.center.x)),
-     max 0 (to_cell (c.y -. r -. views.center.y)),
-     min (n - 1) (to_cell (c.y +. r -. views.center.y)),
-     max 0 (to_cell (c.z -. r -. views.center.z)),
-     min (n - 1) (to_cell (c.z +. r -. views.center.z))) in
-  (* delta IoU of adding a sphere, bbox only *)
-  let eval_add c r =
-    let (x0, x1, y0, y1, z0, z1) = sphere_ranges c r in
-    let di = ref 0 and do_ = ref 0 in
-    let r2 = r *. r in
-    for z = z0 to z1 do
-      let dz = wz z -. c.z in
-      for y = y0 to y1 do
-        let dy = wy y -. c.y in
-        let dyz = dy *. dy +. dz *. dz in
-        if dyz <= r2 then
-          for x = x0 to x1 do
-            let dx = wx x -. c.x in
-            if dx *. dx +. dyz <= r2 then begin
-              let i = idx x y z in
-              if not occ.(i) then begin
-                incr do_;
-                if hull.(i) then incr di
-              end
-            end
-          done
-      done
-    done;
-    iou_of (!inter + !di) (!occ_count + !do_) in
-  let apply_add c r =
-    let (x0, x1, y0, y1, z0, z1) = sphere_ranges c r in
-    let r2 = r *. r in
-    for z = z0 to z1 do
-      let dz = wz z -. c.z in
-      for y = y0 to y1 do
-        let dy = wy y -. c.y in
-        let dyz = dy *. dy +. dz *. dz in
-        if dyz <= r2 then
-          for x = x0 to x1 do
-            let dx = wx x -. c.x in
-            if dx *. dx +. dyz <= r2 then begin
-              let i = idx x y z in
-              if not occ.(i) then begin
-                occ.(i) <- true;
-                incr occ_count;
-                add_to occ_list occ_pos occ_n i;
-                if hull.(i) then begin
-                  incr inter;
-                  remove_from unc unc_pos unc_n i
-                end
-              end
-            end
-          done
-      done
-    done;
-    cur := iou_of !inter !occ_count in
-  let eval_sub_sphere c r =
-    let (x0, x1, y0, y1, z0, z1) = sphere_ranges c r in
-    let di = ref 0 and do_ = ref 0 in
-    let r2 = r *. r in
-    for z = z0 to z1 do
-      let dz = wz z -. c.z in
-      for y = y0 to y1 do
-        let dy = wy y -. c.y in
-        let dyz = dy *. dy +. dz *. dz in
-        if dyz <= r2 then
-          for x = x0 to x1 do
-            let dx = wx x -. c.x in
-            if dx *. dx +. dyz <= r2 then begin
-              let i = idx x y z in
-              if occ.(i) then begin
-                incr do_;
-                if hull.(i) then incr di
-              end
-            end
-          done
-      done
-    done;
-    iou_of (!inter - !di) (!occ_count - !do_) in
-  let apply_sub_voxel i =
-    if occ.(i) then begin
-      occ.(i) <- false;
-      decr occ_count;
-      remove_from occ_list occ_pos occ_n i;
-      if hull.(i) then begin
-        decr inter;
-        add_to unc unc_pos unc_n i
-      end
-    end in
-  let apply_sub_sphere c r =
-    let (x0, x1, y0, y1, z0, z1) = sphere_ranges c r in
-    let r2 = r *. r in
-    for z = z0 to z1 do
-      let dz = wz z -. c.z in
-      for y = y0 to y1 do
-        let dy = wy y -. c.y in
-        let dyz = dy *. dy +. dz *. dz in
-        if dyz <= r2 then
-          for x = x0 to x1 do
-            let dx = wx x -. c.x in
-            if dx *. dx +. dyz <= r2 then
-              apply_sub_voxel (idx x y z)
-          done
-      done
-    done;
-    cur := iou_of !inter !occ_count in
+  (* counts: unc_n occ_n inter occ_count *)
+  let counts = [| hull_count; 0; 0; 0 |] in
+  let victims = Array.make total 0 in
+  let base_params mode extra =
+    Array.concat
+      [ [| float_of_int n; cell; half;
+           views.center.x; views.center.y; views.center.z;
+           float_of_int mode |]; extra ] in
+  let apply mode px py pz r =
+    csg_apply occ hull unc unc_pos occ_list occ_pos counts
+      (base_params mode [| px; py; pz; r |]) victims;
+    cur := iou_of counts.(2) counts.(3) in
   let spheres = ref [] and subs = ref [] in
   (* deterministic LCG for candidate sampling *)
   let rng = ref 0x2545F491 in
@@ -1319,138 +1279,201 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
     rng := (!rng * 1103515245 + 12345) land 0x7fffffff;
     float_of_int !rng /. 2147483648. in
   let added = ref 0 and stall = ref 0 in
-  while !added < max_spheres && !stall < 8 && !unc_n > 0 do
+  while !added < max_spheres && !stall < 8 && counts.(0) > 0 do
     (* sample uncovered centres weighted by dist^2
        (rejection against dmax), keep the best few *)
-    let cands = ref [] in
+    let t_s0 = Sys.time () in
+    let cands = ref [] and ncand = ref 0 in
     let tries = ref 0 in
     let want = 20 + 60 * !stall in
-    while List.length !cands < want && !tries < want * 20 do
+    while !ncand < want && !tries < want * 20 do
       incr tries;
-      (* centres from uncovered voxels, plus occupied hull
-         voxels near the shell (their spheres reach into the
-         uncovered shell with less excess) *)
-      let i = unc.(int_of_float (rand () *. float_of_int !unc_n)
-                   mod !unc_n) in
-      if hull.(i) then begin
+      let i = unc.(int_of_float (rand () *. float_of_int counts.(0))
+                   mod counts.(0)) in
+      if Bytes.get hull i <> '\000' then begin
         let w = dist.(i) /. !dmax in
-        if rand () < w *. w || !tries > want * 15 then
-          cands := i :: !cands
+        if rand () < w *. w || !tries > want * 15 then begin
+          cands := i :: !cands; incr ncand
+        end
       end
     done;
-    let best_gain = ref 0. and best_op = ref None in
-    List.iter (fun i ->
-      let x = i mod n and y = (i / n) mod n and z = i / (n * n) in
-      let c = world x y z in
+    t_sample := !t_sample +. (Sys.time () -. t_s0);
+    let t_e0 = Sys.time () in
+    (* evaluate all candidates x 4 radii in one C pass,
+       parallel over candidates *)
+    let cands = Array.of_list !cands in
+    let nc = Array.length cands in
+    let params = Array.make (8 + nc * 7) 0. in
+    params.(0) <- float_of_int n; params.(1) <- cell;
+    params.(2) <- half;
+    params.(3) <- views.center.x; params.(4) <- views.center.y;
+    params.(5) <- views.center.z;
+    params.(6) <- 0.; params.(7) <- float_of_int nc;
+    let radii = Array.make (nc * 4) 0. in
+    Array.iteri (fun ci i ->
+      let c = world (i mod n) ((i / n) mod n) (i / (n * n)) in
       let d = dist.(i) *. cell in
-      List.iter (fun f ->
+      params.(8 + ci * 7) <- c.x;
+      params.(8 + ci * 7 + 1) <- c.y;
+      params.(8 + ci * 7 + 2) <- c.z;
+      List.iteri (fun q f ->
         let r = max min_radius (d *. f) in
-        let s = eval_add c r in
+        radii.(ci * 4 + q) <- r;
+        params.(8 + ci * 7 + 3 + q) <- r) [0.7; 0.9; 1.0; 1.2])
+      cands;
+    let out = Array.make (nc * 8) 0 in
+    csg_eval occ hull params out;
+    let best_gain = ref 0. and best_op = ref None in
+    for ci = 0 to nc - 1 do
+      let i = cands.(ci) in
+      let c = world (i mod n) ((i / n) mod n) (i / (n * n)) in
+      for q = 0 to 3 do
+        let s = iou_of (counts.(2) + out.(ci * 8 + q * 2))
+                  (counts.(3) + out.(ci * 8 + q * 2 + 1)) in
         if s -. !cur > !best_gain then begin
           best_gain := s -. !cur;
-          best_op := Some (c, r)
-        end) [0.7; 0.9; 1.0; 1.2]) !cands;
+          best_op := Some (c, radii.(ci * 4 + q))
+        end
+      done
+    done;
+    t_eval := !t_eval +. (Sys.time () -. t_e0);
     match !best_op with
     | None -> incr stall
     | Some (c, r) ->
-        apply_add c r;
+        let t_a0 = Sys.time () in
+        apply 0 c.x c.y c.z r;
+        t_apply := !t_apply +. (Sys.time () -. t_a0);
         spheres := Prim (Sphere (c, r)) :: !spheres;
         incr added; stall := 0;
         (* every 10: try subtracting a box over the excess
-           bbox (scanned from the occupied set, not the grid) *)
+           bbox (C scans over the occupied set) *)
         if !added mod 10 = 0 then begin
-          let lo = ref (v3 1e30 1e30 1e30)
-          and hi = ref (v3 (-1e30) (-1e30) (-1e30))
-          and cnt = ref 0 in
-          for j = 0 to !occ_n - 1 do
-            let i = occ_list.(j) in
-            if not hull.(i) then begin
-              let q = world (i mod n) ((i / n) mod n) (i / (n * n)) in
-              lo := vmin !lo q; hi := vmax !hi q; incr cnt
-            end
-          done;
-          if !cnt > 0 then begin
-            let centre = mul (add !lo !hi) 0.5 in
-            let hext = mul (sub !hi !lo) 0.5 in
-            let di = ref 0 and do_ = ref 0 in
-            let victims = ref [] in
-            for j = 0 to !occ_n - 1 do
-              let i = occ_list.(j) in
-              let q = world (i mod n) ((i / n) mod n) (i / (n * n)) in
-              if abs_float (q.x -. centre.x) <= hext.x
-                 && abs_float (q.y -. centre.y) <= hext.y
-                 && abs_float (q.z -. centre.z) <= hext.z then begin
-                incr do_;
-                if hull.(i) then incr di;
-                victims := i :: !victims
-              end
-            done;
-            if iou_of (!inter - !di) (!occ_count - !do_) >= !cur
+          let t_b0 = Sys.time () in
+          let out_f = Array.make 7 0. in
+          let box_params mode extra =
+            Array.concat
+              [ [| float_of_int n; cell; half;
+                   views.center.x; views.center.y; views.center.z;
+                   float_of_int counts.(1); float_of_int mode |];
+                extra ] in
+          csg_box occ_list hull (box_params 0 [||])
+            out_f victims [| 0; 0; 0 |];
+          let cnt = int_of_float out_f.(6) in
+          if cnt > 0 then begin
+            let centre = v3 ((out_f.(0) +. out_f.(3)) *. 0.5)
+                           ((out_f.(1) +. out_f.(4)) *. 0.5)
+                           ((out_f.(2) +. out_f.(5)) *. 0.5) in
+            let hext = v3 ((out_f.(3) -. out_f.(0)) *. 0.5)
+                         ((out_f.(4) -. out_f.(1)) *. 0.5)
+                         ((out_f.(5) -. out_f.(2)) *. 0.5) in
+            let out_i = [| 0; 0; 0 |] in
+            csg_box occ_list hull
+              (box_params 1 [| centre.x; centre.y; centre.z;
+                               hext.x; hext.y; hext.z |])
+              out_f victims out_i;
+            if iou_of (counts.(2) - out_i.(0))
+                 (counts.(3) - out_i.(1)) >= !cur
             then begin
-              List.iter apply_sub_voxel !victims;
-              subs := Prim (Box (centre, hext)) :: !subs;
-              cur := iou_of !inter !occ_count
+              (* victim list applied in reverse scan order,
+                 as the original list fold did *)
+              apply 2 1. 0. 0. (float_of_int out_i.(2));
+              subs := Prim (Box (centre, hext)) :: !subs
             end
-          end
+          end;
+          t_box := !t_box +. (Sys.time () -. t_b0)
         end
   done;
-  (* fine subtractive spheres over excess, a few rounds:
-     sample an excess voxel from the occupied set *)
+  let t_greedy_end = Sys.time () in
+  (* fine subtractive spheres over excess, a few rounds *)
   for _round = 1 to 8 do
     let found = ref (-1) and tries = ref 0 in
-    while !found < 0 && !tries < 200 && !occ_n > 0 do
+    while !found < 0 && !tries < 200 && counts.(1) > 0 do
       incr tries;
-      let i = occ_list.(int_of_float (rand () *. float_of_int !occ_n)
-                        mod !occ_n) in
-      if not hull.(i) then found := i
+      let i = occ_list.(int_of_float
+                          (rand () *. float_of_int counts.(1))
+                        mod counts.(1)) in
+      if Bytes.get hull i = '\000' then found := i
     done;
     if !found >= 0 then begin
       let i = !found in
       let c = world (i mod n) ((i / n) mod n) (i / (n * n)) in
       let r = max min_radius (cell *. 2.) in
-      if eval_sub_sphere c r >= !cur then begin
-        apply_sub_sphere c r;
+      let params = Array.make (8 + 7) 0. in
+      params.(0) <- float_of_int n; params.(1) <- cell;
+      params.(2) <- half;
+      params.(3) <- views.center.x; params.(4) <- views.center.y;
+      params.(5) <- views.center.z;
+      params.(6) <- 1.; params.(7) <- 1.;
+      params.(8) <- c.x; params.(9) <- c.y; params.(10) <- c.z;
+      for q = 0 to 3 do params.(11 + q) <- r done;
+      let out = Array.make 8 0 in
+      csg_eval occ hull params out;
+      if iou_of (counts.(2) - out.(0)) (counts.(3) - out.(1))
+         >= !cur then begin
+        apply 1 c.x c.y c.z r;
         subs := Prim (Sphere (c, r)) :: !subs
       end
     end
   done;
+  t_sub := Sys.time () -. t_greedy_end;
   let tree =
     let base = Union (List.rev !spheres) in
     List.fold_left (fun acc s -> Sub (acc, s)) base (List.rev !subs) in
-  (* silhouette IoU of the voxel occupancy (occupied set
-     only), train/holdout *)
-  let score v =
-    let rendered = Array.make (v.w * v.h) false in
+  (* silhouette IoU of the voxel occupancy, train/holdout
+     (C, parallel over views) *)
+  let t_sc0 = Sys.time () in
+  let all = views.list in
+  let na = List.length all in
+  let params = Array.make (9 + na * 10) 0. in
+  params.(0) <- float_of_int n; params.(1) <- cell;
+  params.(2) <- half;
+  params.(3) <- views.center.x; params.(4) <- views.center.y;
+  params.(5) <- views.center.z;
+  params.(6) <- float_of_int counts.(1);
+  params.(7) <- float_of_int na;
+  params.(8) <- views.ortho_h;
+  List.iteri (fun i v ->
+    let a = -. v.yaw *. pi /. 180. and b = v.pitch *. pi /. 180. in
     let oh = views.ortho_h *. v.scale in
     let rad = max 1 (int_of_float (ceil
       (cell /. oh *. float_of_int v.h *. 0.5))) in
-    for j = 0 to !occ_n - 1 do
-      let i = occ_list.(j) in
-      let q = world (i mod n) ((i / n) mod n) (i / (n * n)) in
-      let (ix, iy, _) = project ~yaw:v.yaw ~pitch:v.pitch
-          (sub q views.center) in
-      let (px, py) = pixel_of views v (ix, iy) in
-      let cx = int_of_float px and cy = int_of_float py in
-      for dy = -rad to rad do
-        for dx = -rad to rad do
-          let (xx, yy) = (cx + dx, cy + dy) in
-          if xx >= 0 && xx < v.w && yy >= 0 && yy < v.h
-          then rendered.(yy * v.w + xx) <- true
-        done
-      done
-    done;
-    iou rendered v.mask in
-  let mean vs =
-    if vs = [] then 0.
-    else List.fold_left (fun a v -> a +. score v) 0. vs
-         /. float_of_int (List.length vs) in
-  let tr = mean train in
-  let ho = mean (List.filter (fun v -> v.holdout) views.list) in
+    let o = 9 + i * 10 in
+    params.(o) <- cos a; params.(o + 1) <- sin a;
+    params.(o + 2) <- sin b; params.(o + 3) <- cos b;
+    params.(o + 4) <- v.scale; params.(o + 5) <- v.tx;
+    params.(o + 6) <- v.ty;
+    params.(o + 7) <- float_of_int v.w;
+    params.(o + 8) <- float_of_int v.h;
+    params.(o + 9) <- float_of_int rad) all;
+  let out = Array.make (na * 2) 0 in
+  csg_score occ_list (masks_bytes all) params out;
+  let mean holdout =
+    let sum = ref 0. and cnt = ref 0 in
+    List.iteri (fun i v ->
+      if v.holdout = holdout then begin
+        let inter = out.(i * 2) and uni = out.(i * 2 + 1) in
+        sum := !sum +. (if uni = 0 then 1.
+                        else float_of_int inter
+                             /. float_of_int uni);
+        incr cnt
+      end) all;
+    if !cnt = 0 then 0. else !sum /. float_of_int !cnt in
+  let tr = mean false in
+  let ho = mean true in
+  t_score := Sys.time () -. t_sc0;
+  let timing =
+    if tm then Printf.sprintf
+      " [timing hull %.2fs chamfer %.2fs sample %.2fs eval %.2fs \
+       apply %.2fs box %.2fs sub %.2fs score %.2fs total %.2fs]"
+      !t_hull !t_cham !t_sample !t_eval !t_apply !t_box !t_sub
+      !t_score (Sys.time () -. t_start)
+    else "" in
   (tree, Printf.sprintf
      "csg_fit: %d spheres, %d subtractive, hull %d voxels, \
       voxel IoU %.4f, silhouette train %.4f holdout %.4f"
      (List.length !spheres) (List.length !subs) hull_count
-     !cur tr ho)
+     !cur tr ho ^ timing)
+
 
 (* ================= multiview tighten (P1-5) ================= *)
 
@@ -3169,6 +3192,511 @@ let landmark_score views lm =
     end
   end;
   (!score, List.rev !lines)
+
+(* ---------- parametric face features ----------
+   eye / nose / mouth / ear / brow / cheek / chin as named
+   parameters with constraint-derived defaults (三庭五眼:
+   eye width = head_w/5, eye centres at +/-head_w/5,
+   brow/nose-base/chin thirds of head_h).  Each feature is
+   an implicit prim tree combined with the base SDF by
+   smin/smax at small k (local softening only).  Parameter
+   names are the fit surface: every scalar below can be
+   overridden by name and maps to a prim list for
+   fit_params.  Full constraint table:
+   docs/head-constraints.md / .json. *)
+type face_params = {
+  head_w : float; head_h : float; head_d : float;
+  eye_spacing : float; eye_w : float; eye_h : float;
+  eye_depth : float; eye_z : float;
+  brow_h : float;
+  nose_len : float; nose_h : float; nose_w : float;
+  mouth_w : float; mouth_arc : float; mouth_depth : float;
+  mouth_z : float;
+  ear_h : float; ear_w : float; ear_z : float;
+  cheek_w : float; chin_h : float;
+  hair_h : float; neck_r : float;
+  centre : v3;
+  k : float;
+}
+
+let face_defaults =
+  let hw = 0.18 and hh = 0.24 and hd = 0.20 in
+  { head_w = hw; head_h = hh; head_d = hd;
+    eye_spacing = 0.40 *. hw; eye_w = 0.20 *. hw;
+    eye_h = 0.09 *. hw; eye_depth = 0.012; eye_z = 0.12 *. hh;
+    brow_h = 0.018 *. hh;
+    nose_len = 0.28 *. hh; nose_h = 0.028; nose_w = 0.20 *. hw;
+    mouth_w = 0.38 *. hw; mouth_arc = 0.25;
+    mouth_depth = 0.010; mouth_z = -0.30 *. hh;
+    ear_h = 0.30 *. hh; ear_w = 0.13 *. hw; ear_z = -0.02 *. hh;
+    cheek_w = 0.10 *. hw; chin_h = 0.10 *. hh;
+    hair_h = 0.; neck_r = 0.; centre = zero;
+    k = 0.004 }
+
+(* front surface y of the head ellipsoid at (x,z), face -y *)
+let face_surf_y p x z =
+  let q = 1. -. (x /. (p.head_w *. 0.5)) ** 2.
+          -. (z /. (p.head_h *. 0.5)) ** 2. in
+  -. p.head_d *. 0.5 *. sqrt (max 0.05 q)
+
+(* (is_add, tree) ops in application order *)
+let face_ops p =
+  let ops = ref [] in
+  let add t = ops := (true, t) :: !ops in
+  let sub t = ops := (false, t) :: !ops in
+  let prim x = Prim x in
+  (* hair cap / neck (opt-in) *)
+  if p.hair_h > 0. then
+    add (prim (Ellipsoid
+      (v3 0. (p.head_d *. 0.06) (p.head_h *. 0.30),
+       v3 (p.head_w *. 0.54) (p.head_d *. 0.54)
+          (p.head_h *. 0.5 *. (1. +. p.hair_h)))));
+  if p.neck_r > 0. then
+    add (prim (Capsule
+      (v3 0. 0. (-. p.head_h *. 0.42),
+       v3 0. 0. (-. p.head_h *. 0.85), p.neck_r)));
+  (* cheekbones + jaw/chin *)
+  List.iter (fun s ->
+    add (prim (Ellipsoid
+      (v3 (s *. p.head_w *. 0.34)
+          (face_surf_y p (p.head_w *. 0.34) (-. p.head_h *. 0.08)
+           +. 0.012)
+          (-. p.head_h *. 0.08),
+       v3 p.cheek_w 0.020 (p.head_h *. 0.09))))) [-1.; 1.];
+  add (prim (Ellipsoid
+    (v3 0. (face_surf_y p 0. (-. p.head_h *. 0.44) +. 0.014)
+        (-. p.head_h *. 0.44),
+     v3 (p.head_w *. 0.20) 0.022 p.chin_h)));
+  (* ears: outer ellipsoid + inner-ear subtraction *)
+  List.iter (fun s ->
+    let ex = s *. p.head_w *. 0.50 in
+    add (prim (Ellipsoid
+      (v3 ex 0. p.ear_z,
+       v3 (p.ear_w *. 0.5) (p.ear_w *. 0.62) (p.ear_h *. 0.5))));
+    sub (prim (Ellipsoid
+      (v3 (ex +. s *. p.ear_w *. 0.30) (-. p.ear_w *. 0.10) p.ear_z,
+       v3 (p.ear_w *. 0.34) (p.ear_w *. 0.40) (p.ear_h *. 0.32)))))
+    [-1.; 1.];
+  (* brows *)
+  List.iter (fun s ->
+    let bx = s *. p.eye_spacing *. 0.5 in
+    let bz = p.eye_z +. p.eye_h *. 0.9 in
+    let by = face_surf_y p bx bz in
+    add (prim (Capsule
+      (v3 (bx -. p.eye_w *. 0.55) (by +. 0.004) bz,
+       v3 (bx +. p.eye_w *. 0.55) (by +. 0.004)
+          (bz +. p.brow_h *. 0.3), p.brow_h)))) [-1.; 1.];
+  (* eye sockets (subtract) + eyeballs (add) *)
+  List.iter (fun s ->
+    let ex = s *. p.eye_spacing *. 0.5 in
+    let sy = face_surf_y p ex p.eye_z in
+    sub (prim (Ellipsoid
+      (v3 ex (sy +. p.eye_depth *. 0.4) p.eye_z,
+       v3 (p.eye_w *. 0.58) (p.eye_depth +. 0.010)
+          (p.eye_h *. 0.62))));
+    add (prim (Ellipsoid
+      (v3 ex (sy +. p.eye_h *. 0.30) p.eye_z,
+       v3 (p.eye_w *. 0.42) (p.eye_h *. 0.55)
+          (p.eye_h *. 0.48))))) [-1.; 1.];
+  (* nose: bridge capsule + tip + alae - nostrils *)
+  let nose_base_z = p.eye_z -. p.nose_len in
+  let bridge_top_y = face_surf_y p 0. (p.eye_z -. p.nose_len *. 0.15) in
+  let tip_y = face_surf_y p 0. nose_base_z -. p.nose_h in
+  add (prim (Capsule
+    (v3 0. (bridge_top_y +. 0.006) (p.eye_z -. p.nose_len *. 0.10),
+     v3 0. tip_y (nose_base_z +. p.nose_len *. 0.18),
+     p.nose_w *. 0.22)));
+  add (prim (Sphere
+    (v3 0. tip_y (nose_base_z +. p.nose_len *. 0.10),
+     p.nose_w *. 0.30)));
+  List.iter (fun s ->
+    add (prim (Sphere
+      (v3 (s *. p.nose_w *. 0.42) (tip_y +. p.nose_h *. 0.35)
+          nose_base_z, p.nose_w *. 0.26)));
+    sub (prim (Sphere
+      (v3 (s *. p.nose_w *. 0.24) (tip_y +. p.nose_h *. 0.30)
+          (nose_base_z -. p.nose_len *. 0.10),
+       p.nose_w *. 0.13)))) [-1.; 1.];
+  (* mouth: arc slot (subtract) + lips (add) *)
+  let arc_pt t dz =
+    let x = t *. p.mouth_w *. 0.5 in
+    let z = p.mouth_z +. dz
+            +. p.mouth_arc *. 0.02 *. (1. -. t *. t) in
+    v3 x (face_surf_y p x z) z in
+  let segs = 6 in
+  for i = 0 to segs - 1 do
+    let t0 = -1. +. 2. *. float_of_int i /. float_of_int segs in
+    let t1 = -1. +. 2. *. float_of_int (i + 1)
+             /. float_of_int segs in
+    let a = arc_pt t0 0. and b = arc_pt t1 0. in
+    sub (prim (Capsule
+      (v3 a.x (a.y +. p.mouth_depth *. 0.3) a.z,
+       v3 b.x (b.y +. p.mouth_depth *. 0.3) b.z,
+       p.mouth_depth *. 0.55)));
+    List.iter (fun dz ->
+      let a = arc_pt t0 dz and b = arc_pt t1 dz in
+      add (prim (Capsule
+        (v3 a.x (a.y +. 0.002) a.z,
+         v3 b.x (b.y +. 0.002) b.z, p.mouth_depth *. 0.62))))
+      [p.mouth_depth *. 1.15; -. p.mouth_depth *. 1.25]
+  done;
+  let sh c = v3 (c.x +. p.centre.x) (c.y +. p.centre.y)
+               (c.z +. p.centre.z) in
+  let shift_prim = function
+    | Sphere (c, r) -> Sphere (sh c, r)
+    | Box (c, h) -> Box (sh c, h)
+    | Capsule (u, v, r) -> Capsule (sh u, sh v, r)
+    | Ellipsoid (c, r) -> Ellipsoid (sh c, r) in
+  List.rev_map (fun (is_add, t) ->
+    match t with
+    | Prim pr -> (is_add, Prim (shift_prim pr))
+    | _ -> (is_add, t)) !ops
+
+let face_ops_compiled p =
+  List.map (fun (is_add, t) -> (is_add, compile t)) (face_ops p)
+
+let face_eval_ops p ops acc (x, y, z) =
+  List.fold_left (fun acc (is_add, c) ->
+    if is_add then Sculpt.smin p.k acc (eval_c c (v3 x y z))
+    else Sculpt.smax p.k acc (-. eval_c c (v3 x y z)))
+    acc ops
+
+let face_sdf base p =
+  let ops = face_ops_compiled p in
+  fun pt -> face_eval_ops p ops (base pt) pt
+
+
+(* ---------- ellipse / left-right symmetry check ----------
+   Heads should silhouette close to an ellipse and, in
+   near-frontal views, be left/right symmetric.  A model
+   with half the face shaved off (a common generator
+   failure) shows up as a large ellipse residual and/or a
+   low mirror IoU with a skewed half-area ratio.
+   ellipse_residual = 1 - IoU(mask, moment-fitted ellipse)
+   symmetry = IoU(mask, mirror about centroid vertical)
+   half_face_warn: symmetry < 0.85 or half-area ratio
+   outside [0.80, 1.25] in any near-frontal view
+   (|sin yaw| < 0.35, i.e. front/back-ish; side views are
+   naturally front/back asymmetric and only get the
+   ellipse term). *)
+let ellipse_symmetry_report views tris =
+  let per_view = List.mapi (fun vi v ->
+    let mask = silhouette views v tris in
+    let area = ref 0 and sx = ref 0. and sy = ref 0. in
+    for y = 0 to v.h - 1 do
+      for x = 0 to v.w - 1 do
+        if mask.(y * v.w + x) then begin
+          incr area;
+          sx := !sx +. float_of_int x;
+          sy := !sy +. float_of_int y
+        end
+      done
+    done;
+    if !area = 0 then (vi, v, nan, nan, nan, 0., 0., 0., 0.)
+    else begin
+      let cx = !sx /. float_of_int !area in
+      let cy = !sy /. float_of_int !area in
+      let sxx = ref 0. and syy = ref 0. and sxy = ref 0. in
+      let left = ref 0 and right = ref 0 in
+      for y = 0 to v.h - 1 do
+        for x = 0 to v.w - 1 do
+          if mask.(y * v.w + x) then begin
+            let dx = float_of_int x -. cx in
+            let dy = float_of_int y -. cy in
+            sxx := !sxx +. dx *. dx;
+            syy := !syy +. dy *. dy;
+            sxy := !sxy +. dx *. dy;
+            if float_of_int x < cx then incr left
+            else if float_of_int x > cx then incr right
+          end
+        done
+      done;
+      let a = float_of_int !area in
+      let cxx = !sxx /. a and cyy = !syy /. a and cxy = !sxy /. a in
+      let tr = cxx +. cyy in
+      let disc = sqrt (max 0.
+        ((cxx -. cyy) *. (cxx -. cyy) *. 0.25 +. cxy *. cxy)) in
+      let l1 = tr *. 0.5 +. disc and l2 = max 1e-9 (tr *. 0.5 -. disc) in
+      (* filled ellipse: covariance eigenvalues = semi-axis^2/4 *)
+      let semi1 = 2. *. sqrt l1 and semi2 = 2. *. sqrt l2 in
+      let theta = 0.5 *. atan2 (2. *. cxy) (cxx -. cyy) in
+      let (ct, st) = (cos theta, sin theta) in
+      let inter = ref 0 and union = ref 0 in
+      for y = 0 to v.h - 1 do
+        for x = 0 to v.w - 1 do
+          let dx = float_of_int x -. cx in
+          let dy = float_of_int y -. cy in
+          let u = ct *. dx +. st *. dy in
+          let w = -. st *. dx +. ct *. dy in
+          let in_ell = (u /. semi1) *. (u /. semi1)
+                       +. (w /. semi2) *. (w /. semi2) <= 1. in
+          let m = mask.(y * v.w + x) in
+          if m && in_ell then incr inter;
+          if m || in_ell then incr union
+        done
+      done;
+      let residual =
+        if !union = 0 then nan
+        else 1. -. float_of_int !inter /. float_of_int !union in
+      (* mirror about x = cx *)
+      let mi = ref 0 and mu = ref 0 in
+      for y = 0 to v.h - 1 do
+        for x = 0 to v.w - 1 do
+          let mx = int_of_float (floor (2. *. cx -. float_of_int x)) in
+          let mir = mx >= 0 && mx < v.w && mask.(y * v.w + mx) in
+          let m = mask.(y * v.w + x) in
+          if m && mir then incr mi;
+          if m || mir then incr mu
+        done
+      done;
+      let sym = if !mu = 0 then nan
+        else float_of_int !mi /. float_of_int !mu in
+      let ratio =
+        if !right = 0 then 99.
+        else float_of_int !left /. float_of_int !right in
+      (vi, v, residual, sym, ratio, cx, cy, semi1, semi2)
+    end) views.list in
+  let valid = List.filter (fun (_, _, r, _, _, _, _, _, _) ->
+    r = r) per_view in
+  let mean_res = match valid with
+    | [] -> nan
+    | _ -> List.fold_left (fun a (_, _, r, _, _, _, _, _, _) ->
+             a +. r) 0. valid /. float_of_int (List.length valid) in
+  let worst_res = List.fold_left
+      (fun acc (vi, _, r, _, _, cx, cy, s1, s2) ->
+         match acc with
+         | Some (_, r0, _, _, _, _) when r0 >= r -> acc
+         | _ -> Some (vi, r, cx, cy, s1, s2)) None valid in
+  let frontal = List.filter (fun (_, v, _, s, _, _, _, _, _) ->
+    s = s && abs_float (sin (v.yaw *. pi /. 180.)) < 0.35) per_view in
+  let worst_sym = List.fold_left
+      (fun acc (vi, _, _, s, ratio, _, _, _, _) ->
+         match acc with
+         | Some (_, s0, _) when s0 <= s -> acc
+         | _ -> Some (vi, s, ratio)) None frontal in
+  let warn = List.exists (fun (_, _, _, s, ratio, _, _, _, _) ->
+    s < 0.85 || ratio < 0.80 || ratio > 1.25) frontal in
+  let lines = ref [] in
+  (match worst_res with
+   | Some (vi, r, cx, cy, s1, s2) ->
+       lines := Printf.sprintf
+         "mv_score ellipse: ellipse_residual mean %.4f max %.4f \
+          (view %d centre %.1f,%.1f axes %.1fx%.1fpx)"
+         mean_res r vi cx cy (2. *. s1) (2. *. s2) :: !lines
+   | None ->
+       lines := "mv_score ellipse: ellipse_residual INVALID \
+                 (empty silhouette)" :: !lines);
+  (match worst_sym with
+   | Some (vi, s, ratio) ->
+       lines := Printf.sprintf
+         "mv_score symmetry: symmetry min %.4f (view %d \
+          half-area ratio %.3f) half_face_warn=%s"
+         s vi ratio (if warn then "true" else "false") :: !lines
+   | None ->
+       lines := "mv_score symmetry: symmetry INVALID \
+                 (no near-frontal view) half_face_warn=false"
+                :: !lines);
+  List.rev !lines
+
+(* ---------- eyes / ears / facial proportions ----------
+   Landmark-based face sanity: both eyes and both ears
+   present and symmetric (height, midpoint offset from the
+   head centre, spacing), and eye-nose-mouth relative
+   proportions (eye spacing, nose length, mouth width,
+   eye-nose and nose-mouth distances, normalised by head
+   width/height) compared with the reference landmarks
+   (per-view observations, or a reference point set).
+   Deviations over threshold warn and name the item.
+   Without landmarks this is INVALID, never silently OK:
+   silhouettes alone cannot prove eyes/ears exist. *)
+let face_check_report views tris landmarks =
+  match landmarks with
+  | None ->
+      [ "mv_score face: INVALID (no landmarks; pass \
+         regions=lm.json for eye/ear/proportion checks)" ]
+  | Some lm ->
+      let model_pts =
+        if lm.lm_model <> [] then lm.lm_model else lm.lm_points in
+      (* most frontal view *)
+      let (fvi, fv) =
+        List.fold_left (fun (bi, bv) (i, v) ->
+          if abs_float (sin (v.yaw *. pi /. 180.))
+             < abs_float (sin (bv.yaw *. pi /. 180.))
+          then (i, v) else (bi, bv))
+          (0, List.hd views.list)
+          (List.mapi (fun i v -> (i, v)) views.list) in
+      let project_pt p =
+        let (ix, iy, _) = project ~yaw:fv.yaw ~pitch:fv.pitch
+            (sub p views.center) in
+        pixel_of views fv (ix, iy) in
+      let model2d =
+        List.map (fun (n, p) -> (n, project_pt p)) model_pts in
+      let ref2d =
+        let obs = List.filter_map (fun (vi, n, x, y) ->
+          if vi = fvi then Some (n, (x, y)) else None) lm.lm_obs in
+        if obs <> [] then obs
+        else List.map (fun (n, p) -> (n, project_pt p))
+               lm.lm_reference in
+      let bbox mask =
+        let x0 = ref fv.w and x1 = ref (-1)
+        and y0 = ref fv.h and y1 = ref (-1) in
+        for y = 0 to fv.h - 1 do
+          for x = 0 to fv.w - 1 do
+            if mask.(y * fv.w + x) then begin
+              if x < !x0 then x0 := x;
+              if x > !x1 then x1 := x;
+              if y < !y0 then y0 := y;
+              if y > !y1 then y1 := y
+            end
+          done
+        done;
+        if !x1 < 0 then None
+        else Some (float_of_int !x0, float_of_int !y0,
+                   float_of_int (!x1 - !x0 + 1),
+                   float_of_int (!y1 - !y0 + 1)) in
+      let model_box = bbox (silhouette views fv tris) in
+      let ref_box = bbox fv.mask in
+      let get pts names =
+        let rec go = function
+          | [] -> None
+          | n :: rest ->
+              (match List.assoc_opt n pts with
+               | Some _ as r -> r | None -> go rest) in
+        go names in
+      let eye_l_names = ["eye_l"; "eye_left"; "left_eye"] in
+      let eye_r_names = ["eye_r"; "eye_right"; "right_eye"] in
+      let ear_l_names = ["ear_l"; "ear_left"; "left_ear"] in
+      let ear_r_names = ["ear_r"; "ear_right"; "right_ear"] in
+      let nose_names = ["nose_tip"; "nose"; "tip"] in
+      let lip_names = ["lip"; "mouth"; "lip_c"; "mouth_c"] in
+      let mouth_l_names = ["mouth_l"; "lip_l"; "mouth_left"] in
+      let mouth_r_names = ["mouth_r"; "lip_r"; "mouth_right"] in
+      let lines = ref [] in
+      let pair_check label ln rn =
+        let l = get model2d ln and r = get model2d rn in
+        match l, r, model_box with
+        | None, None, _ ->
+            lines := Printf.sprintf
+              "mv_score %s: MISSING both %s_warn=true" label label
+              :: !lines
+        | None, Some _, _ ->
+            lines := Printf.sprintf
+              "mv_score %s: MISSING left %s_warn=true" label label
+              :: !lines
+        | Some _, None, _ ->
+            lines := Printf.sprintf
+              "mv_score %s: MISSING right %s_warn=true" label label
+              :: !lines
+        | Some (lx, ly), Some (rx, ry), Some (bx, _, bw, bh) ->
+            let dy = abs_float (ly -. ry) /. bh in
+            let mid_off =
+              abs_float ((lx +. rx) *. 0.5 -. (bx +. bw *. 0.5))
+              /. bw in
+            let spacing = abs_float (rx -. lx) /. bw in
+            (* optional size landmarks: <side>_inner/_outer *)
+            let size_of side =
+              match get model2d [side ^ "_inner"],
+                    get model2d [side ^ "_outer"] with
+              | Some (ax, _), Some (bx2, _) ->
+                  Some (abs_float (bx2 -. ax) /. bw)
+              | _ -> None in
+            let base = if label = "eyes" then "eye" else "ear" in
+            let size_s = match size_of (base ^ "_l"),
+                               size_of (base ^ "_r") with
+              | Some a, Some b ->
+                  Printf.sprintf " size %.3f/%.3f" a b
+              | _ -> " size n/a" in
+            let size_warn = match size_of (base ^ "_l"),
+                                  size_of (base ^ "_r") with
+              | Some a, Some b ->
+                  a <= 0. || b <= 0.
+                  || max a b /. max 1e-9 (min a b) > 1.4
+              | _ -> false in
+            let warn = dy > 0.03 || mid_off > 0.05 || size_warn in
+            lines := Printf.sprintf
+              "mv_score %s: present dy %.3f mid_off %.3f \
+               spacing %.3f%s %s_warn=%s"
+              label dy mid_off spacing size_s label
+              (if warn then "true" else "false") :: !lines
+        | Some _, Some _, None ->
+            lines := Printf.sprintf
+              "mv_score %s: INVALID (empty silhouette) %s_warn=true"
+              label label :: !lines in
+      pair_check "eyes" eye_l_names eye_r_names;
+      pair_check "ears" ear_l_names ear_r_names;
+      (* proportions: model vs reference, each normalised by
+         its own head bbox *)
+      let ratios pts box =
+        match box with
+        | None -> []
+        | Some (_, _, bw, bh) ->
+            let eye_mid = match get pts eye_l_names,
+                                get pts eye_r_names with
+              | Some (lx, ly), Some (rx, ry) ->
+                  Some ((lx +. rx) *. 0.5, (ly +. ry) *. 0.5,
+                        abs_float (rx -. lx))
+              | _ -> None in
+            let nose = get pts nose_names in
+            let lip = get pts lip_names in
+            let mouth_w = match get pts mouth_l_names,
+                                get pts mouth_r_names with
+              | Some (lx, _), Some (rx, _) ->
+                  Some (abs_float (rx -. lx) /. bw)
+              | _ -> None in
+            List.filter_map (fun x -> x)
+              [ (match eye_mid with
+                 | Some (_, _, sp) ->
+                     Some ("eye_spacing", sp /. bw)
+                 | None -> None);
+                (match eye_mid, nose with
+                 | Some (_, ey, _), Some (_, ny) ->
+                     Some ("eye_nose", (ny -. ey) /. bh)
+                 | _ -> None);
+                (match nose, lip with
+                 | Some (_, ny), Some (_, ly) ->
+                     Some ("nose_mouth", (ly -. ny) /. bh)
+                 | _ -> None);
+                (match eye_mid, lip with
+                 | Some (_, ey, _), Some (_, ly) ->
+                     Some ("nose_len", (ly -. ey) /. bh)
+                 | _ -> None);
+                (match mouth_w with
+                 | Some w -> Some ("mouth_width", w)
+                 | None -> None) ] in
+      let mr = ratios model2d model_box in
+      let rr = ratios ref2d ref_box in
+      if rr = [] then
+        lines := "mv_score proportions: INVALID (no reference \
+                  landmarks) proportions_warn=false" :: !lines
+      else begin
+        let items = ref [] and warn = ref false in
+        List.iter (fun (name, rv) ->
+          match List.assoc_opt name mr with
+          | None ->
+              warn := true;
+              items := Printf.sprintf "%s MISSING(model)" name
+                       :: !items
+          | Some mv ->
+              let dev = if rv = 0. then 0.
+                else (mv -. rv) /. abs_float rv *. 100. in
+              if abs_float dev > 25. then warn := true;
+              (* constraint-table ranges (docs/head-constraints) *)
+              let (lo, hi) = match name with
+                | "eye_spacing" -> (0.22, 0.48)
+                | "eye_nose" -> (0.06, 0.30)
+                | "nose_mouth" -> (0.05, 0.24)
+                | "nose_len" -> (0.16, 0.48)
+                | "mouth_width" -> (0.18, 0.55)
+                | _ -> (0., 9.) in
+              if mv < lo || mv > hi then warn := true;
+              items := Printf.sprintf "%s %.3f vs ref %.3f (%+.0f%%)"
+                         name mv rv dev :: !items) rr;
+        lines := Printf.sprintf
+          "mv_score proportions: %s proportions_warn=%s"
+          (String.concat "; " (List.rev !items))
+          (if !warn then "true" else "false") :: !lines
+      end;
+      List.rev !lines
 
 let composite_report views tris (m : Mesh.mesh) landmarks =
   let subset ho =
