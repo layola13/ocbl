@@ -359,6 +359,9 @@ CAMLprim value caml_gaussian_raster(value vverts, value vfaces,
   CAMLparam5(vverts, vfaces, vcolours, vpar, vimg);
   CAMLxparam3(vdepth, vw, vh);
   const double *verts = (const double *)vverts;
+  /* No colours requests a triangle ID + forward-depth pass.
+     The OCaml caller supplies a zeroed image in both modes. */
+  const int ids = Wosize_val(vcolours) == 0;
   const double *colours = (const double *)vcolours;
   double par[19];
   for (int i = 0; i < 19; i++) par[i] = Double_field(vpar, i);
@@ -372,7 +375,7 @@ CAMLprim value caml_gaussian_raster(value vverts, value vfaces,
     (fmin(1.0, fmax(0.0, par[15])) * 255.0 + 0.5);
   unsigned char bg_b = (unsigned char)
     (fmin(1.0, fmax(0.0, par[16])) * 255.0 + 0.5);
-  for (int p = 0; p < w * h; p++) {
+  if (!ids) for (int p = 0; p < w * h; p++) {
     img[p * 4] = bg_r; img[p * 4 + 1] = bg_g;
     img[p * 4 + 2] = bg_b; img[p * 4 + 3] = 0;
   }
@@ -401,32 +404,36 @@ CAMLprim value caml_gaussian_raster(value vverts, value vfaces,
     }
     if (!ortho && (sz[0] <= 1e-6 || sz[1] <= 1e-6 || sz[2] <= 1e-6))
       continue;
-    double e1[3] = {wp[1][0]-wp[0][0], wp[1][1]-wp[0][1],
-                    wp[1][2]-wp[0][2]};
-    double e2[3] = {wp[2][0]-wp[0][0], wp[2][1]-wp[0][1],
-                    wp[2][2]-wp[0][2]};
-    double nrm[3] = {e1[1]*e2[2]-e1[2]*e2[1],
-                     e1[2]*e2[0]-e1[0]*e2[2],
-                     e1[0]*e2[1]-e1[1]*e2[0]};
-    double nl = sqrt(nrm[0]*nrm[0] + nrm[1]*nrm[1] + nrm[2]*nrm[2]);
-    double ndot = nl > 0
-      ? fabs((nrm[0]*par[9] + nrm[1]*par[10] + nrm[2]*par[11]) / nl)
-      : 0;
-    double shade = 0.35 + 0.65 * ndot;
-    unsigned char r = (unsigned char)
-      (fmin(1.0, fmax(0.0, colours[ti*3] * shade)) * 255.0 + 0.5);
-    unsigned char g = (unsigned char)
-      (fmin(1.0, fmax(0.0, colours[ti*3+1] * shade)) * 255.0 + 0.5);
-    unsigned char b = (unsigned char)
-      (fmin(1.0, fmax(0.0, colours[ti*3+2] * shade)) * 255.0 + 0.5);
+    unsigned char r = 0, g = 0, b = 0;
+    if (!ids) {
+      double e1[3] = {wp[1][0]-wp[0][0], wp[1][1]-wp[0][1],
+                      wp[1][2]-wp[0][2]};
+      double e2[3] = {wp[2][0]-wp[0][0], wp[2][1]-wp[0][1],
+                      wp[2][2]-wp[0][2]};
+      double nrm[3] = {e1[1]*e2[2]-e1[2]*e2[1],
+                       e1[2]*e2[0]-e1[0]*e2[2],
+                       e1[0]*e2[1]-e1[1]*e2[0]};
+      double nl = sqrt(nrm[0]*nrm[0] + nrm[1]*nrm[1] + nrm[2]*nrm[2]);
+      double ndot = nl > 0
+        ? fabs((nrm[0]*par[9] + nrm[1]*par[10] + nrm[2]*par[11]) / nl)
+        : 0;
+      double shade = 0.35 + 0.65 * ndot;
+      r = (unsigned char)
+        (fmin(1.0, fmax(0.0, colours[ti*3] * shade)) * 255.0 + 0.5);
+      g = (unsigned char)
+        (fmin(1.0, fmax(0.0, colours[ti*3+1] * shade)) * 255.0 + 0.5);
+      b = (unsigned char)
+        (fmin(1.0, fmax(0.0, colours[ti*3+2] * shade)) * 255.0 + 0.5);
+    }
     double mnx = fmin(sx[0], fmin(sx[1], sx[2]));
     double mxx = fmax(sx[0], fmax(sx[1], sx[2]));
     double mny = fmin(sy[0], fmin(sy[1], sy[2]));
     double mxy = fmax(sy[0], fmax(sy[1], sy[2]));
-    int x0 = (int)floor(mnx); if (x0 < 0) x0 = 0;
-    int x1 = (int)ceil(mxx); if (x1 > w - 1) x1 = w - 1;
-    int y0 = (int)floor(mny); if (y0 < 0) y0 = 0;
-    int y1 = (int)ceil(mxy); if (y1 > h - 1) y1 = h - 1;
+    if (mxx < 0 || mxy < 0 || mnx >= w || mny >= h) continue;
+    int x0 = (int)floor(fmax(0.0, mnx));
+    int x1 = (int)ceil(fmin(w - 1.0, mxx));
+    int y0 = (int)floor(fmax(0.0, mny));
+    int y1 = (int)ceil(fmin(h - 1.0, mxy));
     double den = (sy[1]-sy[2]) * (sx[0]-sx[2])
                + (sx[2]-sx[1]) * (sy[0]-sy[2]);
     if (fabs(den) <= 1e-12) continue;
@@ -439,12 +446,19 @@ CAMLprim value caml_gaussian_raster(value vverts, value vfaces,
                      + (sx[0]-sx[2]) * (py-sy[2])) / den;
         double w2 = 1.0 - w0 - w1;
         if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
-          double z = w0*sz[0] + w1*sz[1] + w2*sz[2];
+          double z = (ids && !ortho)
+                   ? 1.0 / (w0/sz[0] + w1/sz[1] + w2/sz[2])
+                   : w0*sz[0] + w1*sz[1] + w2*sz[2];
           int pix = y * w + x;
           if (z < depth[pix]) {
             depth[pix] = z;
-            img[pix*4] = r; img[pix*4+1] = g;
-            img[pix*4+2] = b; img[pix*4+3] = 255;
+            if (ids) {
+              uint32_t id = (uint32_t)ti + 1;
+              memcpy(img + pix*4, &id, sizeof(id));
+            } else {
+              img[pix*4] = r; img[pix*4+1] = g;
+              img[pix*4+2] = b; img[pix*4+3] = 255;
+            }
           }
         }
       }
