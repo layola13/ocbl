@@ -1,0 +1,2 @@
+a = load("hull_al.obj") | remesh(0.0035)
+b = a | mv_score("views/views_aligned.json", shade=true, regions="lm.json", overlay="iter14_ov.png")

@@ -1,0 +1,2 @@
+a = load("iter14.obj") | multiview("views/views_aligned.json", steps=40, align=false)
+b = a | mv_score("views/views_aligned.json", shade=true, regions="lm.json", overlay="iter15_ov.png")

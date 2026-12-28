@@ -1,0 +1,2 @@
+a = load("iter13.obj") | mv_score("views/views.json", shade=true, regions="lm.json", overlay="iter13_ov.png")
+b = load("iter11.obj") | mv_score("views/views.json", shade=true, regions="lm.json")

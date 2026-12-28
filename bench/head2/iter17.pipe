@@ -1,0 +1,6 @@
+a = load("iter16.obj") | scale(1,1,0.98) | remesh(0.003)
+b = a | sculpt("add", at=(0.15,0,-0.20), r=0.085, strength=0.5, cell=0.005, mirror=x)
+c = b | multiview("views/views_aligned.json", steps=40, align=false)
+d = c | sculpt("subtract", at=(0.032,-0.095,0.044), r=0.016, strength=0.5, cell=0.002, mirror=x)
+e = d | sculpt("add", at=(0,-0.108,0.010), r=0.02, strength=0.45, cell=0.002)
+f = e | mv_score("views/views_aligned.json", shade=true, regions="lm.json", overlay="iter17_ov.png")

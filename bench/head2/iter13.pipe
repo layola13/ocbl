@@ -1,0 +1,2 @@
+a = load("hull.obj") | remesh(0.004)
+b = a | mv_score("views/views.json", shade=true, regions="lm.json", heatmap="iter13_heat.png", overlay="iter13_ov.png")

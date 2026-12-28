@@ -1,0 +1,2 @@
+a = csg_fit("views/views.json", cell=0.0025, spheres=1200, min_radius=0.0035)
+b = a | mv_score("views/views.json", shade=true, regions="lm.json", heatmap="iter10_heat.png", overlay="iter10_ov.png")

@@ -1,0 +1,3 @@
+a = load("iter12a.obj") | remesh(0.003)
+b = a | multiview("views/views.json", steps=60, align=true)
+c = b | mv_score("views/views.json", shade=true, regions="lm.json", heatmap="iter12_heat.png", overlay="iter12_ov.png")

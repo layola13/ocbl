@@ -1,0 +1,1 @@
+a = load("iter11.obj") | mv_align("views/views.json")

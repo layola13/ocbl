@@ -1,0 +1,1 @@
+a = csg_fit("views/views.json", cell=0.0025, spheres=1600, min_radius=0.003)
