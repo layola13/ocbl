@@ -26,3 +26,101 @@ Euclidean distances in pixels between foreground pixels with an
 outside or background 4-neighbour. An empty union is an error.
 One missing silhouette gives IoU 0 and null distances. Overlap
 measures registration only, not metric depth accuracy.
+
+## Fit an existing mesh
+
+```pipe
+part = sphere(0.82,segs=32,rings=20)
+  | multiview("views.json",steps=12,strength=0.65,report="fit.json")
+```
+
+Run with `./bob eval --scene --out fit.obj model.pipe`. Omit `steps`
+or set it to zero for a read-only measurement (same mesh and clay
+state). A positive value allows up to 100 iterations. Strength
+is in (0,1]. The CLI logs training IoU and loss. The optional JSON
+report contains individual before/after measurements, sample counts,
+holdout flags, accepted step count and training loss history.
+
+Example `views.json` for three 96x96 disk masks. The last camera is
+excluded from updates and step acceptance. Image paths resolve
+relative to the manifest. Manifest and report paths use the working
+directory. Use a distinct report filename for each part.
+
+```json
+{
+  "views": [
+    {"name":"front","mask":"disk.png","pos":[0,-4,0],"look":[0,0,0],"ortho_h":3},
+    {"name":"side","mask":"disk.png","pos":[4,0,0],"look":[0,0,0],"ortho_h":3},
+    {"name":"diagonal","mask":"disk.png","pos":[3,-3,1],"look":[0,0,0],
+     "ortho_h":3,"holdout":true}
+  ]
+}
+```
+
+For tiled input add e.g. `"tile":[3,3,2],"roi":[12,54,488,296]`
+to a view to select the second tile of a 3x3 sheet and measure
+the ROI. The camera still projects onto the **whole tile**.
+Use a separate view for each camera. An ROI cuts a contour at
+its edge, so leave a margin around the geometry being fitted.
+
+### View fields
+
+| Field | Meaning |
+| --- | --- |
+| `pos`, `look` | Camera position and target in model coordinates. Same Z-up convention as Gaussian previews. Keep the whole part in front of the camera. |
+| `fov` or `ortho_h` | Exactly one of vertical perspective FOV in degrees or orthographic frame height in model units. Centred principal point, square pixels. |
+| `mask`, `threshold` | Required PNG8 mask and optional green threshold (default 128). Include the part being fitted only. |
+| `depth`, `depth_scale` | Optional grayscale PNG16 with positive camera-forward Z. Raw 0 is invalid. Multiply samples by the required scale to get model units (0.001 for mm samples on a metre model). |
+| `normal` | Optional camera-space RGB8 in right, up, toward camera axes, decoded as 2×RGB/255−1 then normalized. Near-zero vectors skipped. Tangent-space maps need conversion first. |
+| `landmarks` | Optional list of `[vertex_index,u,v]` observations. Zero-based vertex in this mesh. Coordinates in the full tile, top left origin, pixel centres at half-integers. Include only visible landmarks. |
+| `holdout` | Boolean, default false. At least one training view is required. |
+
+Mask, depth and normals must have the same pixel dimensions and
+layout. Use non-interlaced PNGs without a palette. The manifest
+supports up to 128 frames and 64 MP of distinct source images.
+Use true linear Z for fitting. A contrast-adjusted 8-bit depth
+preview is suitable for `bob compare` only. Camera pose and scale
+must be provided externally.
+
+### How updates work
+
+The CPU rasterizer records the visible triangle index and camera Z.
+Both directions of boundary correspondence contribute residuals.
+Pixel centres are back-projected and their corrections distributed
+to visible triangle vertices using world-space barycentrics.
+Depth and landmark observations can add independent corrections.
+Only displacements are smoothed over adjacent triangles and a 32-cell
+spatial grid. Nearby disconnected surfaces can influence each other,
+so fit separate parts independently. Per-step displacement is capped
+at 2.5% of the initial bounding-box diagonal times strength.
+
+Step acceptance uses the mean over training cameras of
+`1 − IoU + (Chamfer + landmark RMSE) / image diagonal + Z RMSE / initial mesh diagonal`.
+Missing optional channels are omitted. Depth RMSE and mean face-normal
+angle (degrees) use valid overlapping pixels only. Missing measurements
+are null. Hausdorff and normal angles are diagnostics. A training
+view with no visible geometry or no usable requested depth is an error.
+Backtracking rejects increasing loss, face flips and near collapse
+against the starting triangle normals. This does not test global
+self-intersections. Inspect the held-out cameras as well as the mean.
+
+The fit preserves mesh indices and carries UVs across the edit. Use
+before rig binding. A successful edit refreshes the clay field using
+the inherited cell size or an explicit `cell=`. The field assumes a
+closed outward-wound mesh. On a Gaussian layer use
+`gaussian_lowpoly()` first if there is no mesh, then `multiview(...)`,
+then `gaussian_follow()` to rebind splats after editing. The phase-3
+`gaussian_optimize("views.txt",...)` still uses its own colour manifest.
+
+### Focused checks
+
+```sh
+./build.sh
+bash bench/multiview/kernel.sh
+python3 bench/multiview/probe.py
+```
+
+The probes construct synthetic inputs in a temporary directory. They
+check projection, visibility, exact distances, ROI/threshold semantics,
+measurement identity, training/holdout isolation, depth-only fitting
+and a Gaussian follow round trip.
