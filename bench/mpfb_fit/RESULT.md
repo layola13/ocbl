@@ -422,3 +422,32 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: crown still somewhat beanie-like, face still
   longish vs 76 thirds, ponytail slab, nape/jaw skin flap
   spikes; not at 95 gate, not complete.
+
+## 2026-12-29 night 16: swept-back hairline, no fringe, flatter crown
+- Measured first: front-centre hairline 0.195W above pupil vs
+  recession arcs 0.30W -- the deep centre dip read as a straight
+  bowl fringe with a centre point in render.
+- Hairline: centre raise 0.0125 -> 0.018, widow dip
+  -0.012 -> -0.004 (centre ~0.29W above pupil), recession arcs
+  first deepened to 0.017 (read M-shaped in render, recorded)
+  then smoothed to 0.009 (~0.30W), temples -0.024 -> -0.018.
+  Forehead fully exposed, edge arcs back at the sides.
+- Strands swept back: side-part diagonal azimuth drift removed
+  (sweep = 0, every strand runs straight back to the gather),
+  tips never hang past the hairline (root offset clip max
+  0.060 -> 0.0 rad, mean -0.020), back flow lengthened
+  (t_max 0.30-0.48 -> 0.38-0.58).
+- Crown flatter/narrower: side taper -10% -> -11% starting
+  lower (z 0.035 -> 0.020), crown x taper -4% -> -5%, y taper
+  -2.8% -> -3.5%, top compression 0.99 -> 0.985, low-side
+  widening 0.06 -> 0.045 (0.02 let ears poke through the side
+  panels in render, recorded and backed off).
+- Validator 0 warn at anchor W 0.1504; auto W still 1 warn
+  (lip_closure_recess, pre-existing). IoU train 0.8017 /
+  holdout 0.8135 (skin params unchanged, assembly only).
+  Plaster four views + diffuse personally viewed: no fringe,
+  forehead exposed, strands swept back.
+- Residuals: crown still somewhat beanie-like, ear disc shows
+  through side panel in side/3-4 plaster, face still longish
+  vs 76 thirds, ponytail slab, nape/jaw skin flap spikes;
+  not at 95 gate, not complete.

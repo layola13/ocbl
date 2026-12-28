@@ -81,25 +81,27 @@ def hairline_z(d):
     # temple band in front of the ears.
     yd = d[1]  # -1 front .. +1 back
     x = abs(d[0]); f = max(0.0, -yd)
-    # hairline raised back ~half of the night-14 lowering
-    # (front centre 0.160W -> 0.195W above pupil; it read as a
-    # straight low fringe) and the arc deepened: recession
-    # arcs up (0.007 -> 0.011), temples stay low (-0.024), so
-    # centre/recession lift ~5-6mm fitted while the temple
-    # wrap barely moves
+    # swept-back hairline, no fringe: centre raised again
+    # (0.195W -> ~0.27W above pupil) and widow dip shallowed
+    # (-0.012 -> -0.006; the deep centre dip + low centre read
+    # as a straight bowl fringe with a centre point), recession
+    # arcs deepened then smoothed (0.017 read as an M-shaped
+    # hairline in render; 0.009, ~0.30W), temples still
+    # descend to wrap (-0.024 -> -0.018) so the forehead is
+    # fully exposed and the edge arcs back at the sides
     return 0.0435 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-        + 0.0125 * f * (1 - x) \
+        + 0.018 * f * (1 - x) \
         + 0.012 * x * f \
         - 0.108 * x ** 2.5 * (1 - abs(yd)) \
-        - 0.012 * np.exp(-(x / 0.15) ** 2) * f \
-        + 0.011 * np.exp(-((x - 0.46) / 0.23) ** 2) * f \
-        - 0.024 * np.exp(-((x - 0.84) / 0.19) ** 2) * f
+        - 0.004 * np.exp(-(x / 0.15) ** 2) * f \
+        + 0.009 * np.exp(-((x - 0.46) / 0.23) ** 2) * f \
+        - 0.018 * np.exp(-((x - 0.84) / 0.19) ** 2) * f
 
 def cap_point(d, lift=0.0):
     p = CAP_C + CAP_R * d * (1 + lift)
     # widen low sides: ellipsoid narrows below z 0.02 and
     # left the ears (x +-0.087 base) outside the cap
-    p[0] *= 1 + 0.06 * np.clip((0.04 - p[2]) / 0.08, 0, 1) * abs(d[0])
+    p[0] *= 1 + 0.045 * np.clip((0.04 - p[2]) / 0.08, 0, 1) * abs(d[0])  # 0.06 bowl width, 0.02 ears poked through side panels in render; 0.045 covers
     # temple wrap: cap x-radius is under skin width at temple
     # height, leaving a skin band above the ears; bulge the
     # front-side quadrant out over the temples
@@ -120,12 +122,12 @@ def cap_point(d, lift=0.0):
     # and taper the crown more, plus flatten the very top
     # (z above 0.12 compressed 2%; cap top fitted 0.1499 vs
     # skin 0.1484, so only ~1mm of flattening is safe)
-    p[0] *= 1 - 0.10 * np.clip((p[2] - 0.035) / 0.045, 0, 1) * abs(d[0])
+    p[0] *= 1 - 0.11 * np.clip((p[2] - 0.020) / 0.050, 0, 1) * abs(d[0])
     taper = np.clip((p[2] - 0.08) / 0.085, 0, 1)
-    p[0] *= 1 - 0.040 * taper
-    p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.028 * taper)
+    p[0] *= 1 - 0.050 * taper
+    p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.035 * taper)
     if p[2] > 0.12:
-        p[2] = 0.12 + (p[2] - 0.12) * 0.99
+        p[2] = 0.12 + (p[2] - 0.12) * 0.985
     return p
 
 def hair_cap():
@@ -206,11 +208,12 @@ def hair_strands(xf, sc, n=900, seed=20261229):
             wave = 0.020 * np.sin(7 * th + 1.7) \
                 + 0.013 * np.sin(13 * th + 0.4) \
                 + 0.008 * np.sin(23 * th + 2.9)
-            # tips hang less past the edge (mean +0.010 ->
-            # -0.005 rad, max 0.095 -> 0.060): long tips over
-            # the lowered hairline read as a straight fringe
+            # tips never hang past the edge (clip max 0.0,
+            # mean -0.020 rad): any tip past the hairline over
+            # the forehead reads as fringe; roots start just
+            # behind the edge and sweep back
             phi0 = ph + float(np.clip(
-                wave + rng.normal(-0.005, 0.026), -0.055, 0.060))
+                wave * 0.6 + rng.normal(-0.020, 0.018), -0.070, 0.0))
         else:                     # scalp interior, top density
             phi0 = ph * rng.uniform(0.3, 0.85)
         d0 = np.array([np.sin(phi0) * np.cos(th),
@@ -219,20 +222,17 @@ def hair_strands(xf, sc, n=900, seed=20261229):
         k1 = int(np.clip(round(ang / 0.15), 4, 10))
         lift = rng.uniform(0.0003, 0.0018)
         wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.001, 0.004)
-        # side part: front/top strands sweep diagonally toward
-        # +x (part on -x side) before turning back to the gather,
-        # instead of all slicking straight back.  Azimuth drift
-        # peaks mid-path and unwinds at the gather.
-        dth = th + np.pi / 2            # 0 at front centre
-        sweep = 0.62 * np.exp(-(dth / 1.0) ** 2) \
-            * np.clip(1.15 - phi0 / 1.6, 0, 1) \
-            * (1.25 if d0[0] < 0 else 0.8)
+        # swept back: no side part.  Every strand runs straight
+        # back toward the gather (azimuth drift removed; the
+        # diagonal side-part sweep draped hair across the
+        # forehead edge and read as a fringe/bowl)
+        sweep = 0.0
         perp = np.cross(d0, dg)
         perp = perp / np.linalg.norm(perp) if np.linalg.norm(perp) > 0.05 \
             else np.array([1.0, 0, 0])
         r0 = rng.uniform(0.0008, 0.0013)
         pts, radii = [], []
-        t_max = rng.uniform(0.30, 0.48)  # ring only, not to gather
+        t_max = rng.uniform(0.38, 0.58)  # ring only, longer back flow
         for j in range(k1 + 1):
             t = t_max * j / k1
             if ang < 1e-6:
