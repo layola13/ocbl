@@ -63,16 +63,25 @@ def uv_of(V):
     # through chin/mouth/eye/brow rows measured on diffuse.jpg
     theta = np.arctan2(V[:, 0], -(V[:, 1] - 0.0))
     u = 0.5 + theta / (2 * np.pi) * 1.55
-    zk = np.array([-0.12, -0.09, -0.058, -0.024, 0.023, 0.042, 0.15])
-    vk = np.array([0.22, 0.317, 0.429, 0.50, 0.60, 0.648, 0.95])
+    # night22 landmark audit (1024px diffuse): eye centre
+    # u err 9px, vimg err 3px; nostril u err 2px; lip seam
+    # vimg err 4px; chin vimg err ~2px -- all aligned.  Brow
+    # was the outlier: diffuse brow centre vimg 0.370 vs mesh
+    # brow z 0.045 mapping to vimg 0.344 (26px, double brow).
+    # Compress v between eye and brow knots so diffuse brow
+    # lands on the brow tube (z 0.045 -> v 0.630, vimg 0.370;
+    # tube top z 0.051 -> vimg 0.350 = diffuse brow top 0.349),
+    # restoring slope by z 0.085 for the forehead.
+    zk = np.array([-0.12, -0.09, -0.058, -0.024, 0.023, 0.045, 0.085, 0.15])
+    vk = np.array([0.22, 0.317, 0.429, 0.50, 0.60, 0.630, 0.760, 0.95])
     v = np.interp(V[:, 2], zk, vk)
     return np.stack([np.clip(u, 0, 1), np.clip(v, 0, 1)], 1)
 
 COL = dict(eye_white=(0.96, 0.95, 0.93), iris=(0.16, 0.10, 0.06),
-           brow=(0.10, 0.07, 0.05), hair=(0.105, 0.082, 0.064),
-           hair_s1=(0.155, 0.120, 0.095), hair_s2=(0.170, 0.132, 0.104),
-           hair_s3=(0.185, 0.145, 0.115), hair_s4=(0.200, 0.158, 0.126),
-           lid=(0.70, 0.48, 0.38), neck=(0.70, 0.48, 0.38), collar=(0.16, 0.22, 0.28),  # diffuse skin median, no white band
+           brow=(0.16, 0.11, 0.08), hair=(0.085, 0.066, 0.052),
+           hair_s1=(0.120, 0.092, 0.072), hair_s2=(0.134, 0.103, 0.081),
+           hair_s3=(0.148, 0.115, 0.091), hair_s4=(0.162, 0.127, 0.101),
+           lid=(0.80, 0.58, 0.47), neck=(0.80, 0.58, 0.47), collar=(0.16, 0.22, 0.28),  # diffuse skin median, no white band
            skin=(0.93, 0.76, 0.66))
 
 def vertex_normals(V, F):
@@ -148,14 +157,26 @@ def render(parts, yaw, W=480, H=600, textured=True):
                            cc[..., None] * V[idx[2]] - cen) / rad
                     r = np.hypot(loc[..., 0], loc[..., 2])
                     xoff = 0.5 if cen[0] > 0 else 0.0
-                    iris = r < 0.52
-                    uu = np.where(iris, xoff + 0.25 + loc[..., 0] / 0.52 * 0.175,
+                    # night22: iris 0.52r -> 0.46r (13.5mm -> 12.0mm
+                    # diameter, human ~11.7); upper lid at +0.30r
+                    # then covers ~17% of the iris, awake gaze
+                    iris = r < 0.46
+                    uu = np.where(iris, xoff + 0.25 + loc[..., 0] / 0.46 * 0.175,
                                   xoff + 0.25 + loc[..., 0] * 0.225)
-                    vv = np.where(iris, 0.295 - loc[..., 2] / 0.52 * 0.175,
+                    vv = np.where(iris, 0.295 - loc[..., 2] / 0.46 * 0.175,
                                   0.745 - loc[..., 2] * 0.225)
                     col = eye_tex[np.clip((vv * EH).astype(int), 0, EH - 1),
                                   np.clip((uu * EW).astype(int), 0, EW - 1)]
-                    col = col * np.where(iris[..., None], 0.72, 1.0)  # deeper iris
+                    col = col * np.where(iris[..., None], 0.80, 1.0)  # deeper iris
+                    # sclera veins too pink at full strength: lift
+                    # toward white outside the iris
+                    col = np.where(iris[..., None], col,
+                                   col * 0.72 + np.array([0.28, 0.27, 0.26]))
+                    # corneal catchlight (eye texture has none):
+                    # small gaussian upper-inner, the gaze cue
+                    hl = np.exp(-(((loc[..., 0] + 0.16) / 0.13) ** 2
+                                  + ((loc[..., 2] - 0.20) / 0.13) ** 2))
+                    col = np.clip(col + hl[..., None] * 0.55, 0, 1)
                 elif textured and name == "iris":
                     col = np.full(gx.shape + (3,), [0.05, 0.04, 0.03])
                 elif textured and name == "hair":
@@ -172,12 +193,12 @@ def render(parts, yaw, W=480, H=600, textured=True):
                     ph = az * 260 + pos[..., 2] * 190 \
                         + 3.0 * np.sin(az * 23 + pos[..., 2] * 55) \
                         + 1.2 * np.sin(az * 61 - pos[..., 2] * 90)
-                    stripe = 0.90 + 0.10 * np.sin(ph)
+                    stripe = 0.84 + 0.16 * np.sin(ph)  # night22: strand contrast
                     fine = 0.94 + 0.06 * np.sin(ph * 2.7 + 1.3)
                     # anisotropic highlight band across the crown
                     band = np.exp(-((pos[..., 2] - 0.095) / 0.045) ** 2) \
-                        * (0.30 + 0.10 * np.sin(ph))
-                    base = np.array(COL["hair"]) * 1.12
+                        * (0.18 + 0.08 * np.sin(ph))
+                    base = np.array(COL["hair"]) * 0.92  # night22: dark base, no beanie volume
                     col = base * (stripe * fine)[..., None] + band[..., None] * \
                         np.array([0.16, 0.12, 0.09])
                 elif textured:

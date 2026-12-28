@@ -19,8 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MEAS = json.load(open(os.path.join(HERE, "..", "..", "demos/head/measured-76.json")))["items"]
 # character settings (the AI-callable knobs, in user order)
 CFG = dict(sex="female", age="young", race="asian",
-           skin=(0.93, 0.76, 0.66), lid=(0.70, 0.48, 0.38), nose_height=0.35,   # morph weight
-           eye_colour=(0.16, 0.10, 0.06), brow=(0.10, 0.07, 0.05),
+           skin=(0.93, 0.76, 0.66), lid=(0.80, 0.58, 0.47), nose_height=0.35,  # night22 lid lightened (was 0.70/0.48/0.38 heavy band)
+           eye_colour=(0.16, 0.10, 0.06), brow=(0.16, 0.11, 0.08),  # night22 lighter: diffuse carries brow pigment
            mouth=0.15, hair=(0.17, 0.13, 0.10), hairstyle="ponytail")
 
 def sphere(c, r, seg=24, rings=16, squash=(1, 1, 1)):
@@ -171,7 +171,7 @@ def hair_cap():
     for j, phi in enumerate(np.linspace(0, np.pi, 65)):       # phi from top
         for i, th in enumerate(np.linspace(0, 2 * np.pi, 97)[:-1]):
             d = np.array([np.sin(phi) * np.cos(th), np.sin(phi) * np.sin(th), np.cos(phi)])
-            p = cap_point(d)
+            p = cap_point(d, lift=0.008)  # night22: ring-only strands exposed scalp specks at top corners; +~0.8mm cap lift covers
             zmin = hairline_z(d)
             if p[2] > zmin:
                 grid[(j, i)] = len(V); V.append(p)
@@ -195,10 +195,12 @@ def pony_centre(t):
                      np.interp(t, tt, PONY_CTRL[:, 2])]), \
         float(np.interp(t, tt, PONY_RAD))
 
-def hair_strands(xf, sc, n=1200, seed=20261229):
-    """Strand-bundle assembly over the whole head: 1200 fine
-    tapered tubes, ~45% rooted at the hairline (tips irregularly
-    past the cap edge) and ~55% rooted over the crown/sides,
+def hair_strands(xf, sc, n=900, seed=20261229):
+    """Strand-bundle assembly, hairline ring only (night 22):
+    900 fine tapered tubes all rooted at the hairline; the
+    crown is the dark strand-textured cap base alone, so no
+    full-head strand volume stacks into a beanie.  Was 1200
+    with ~55% crown/side roots,
     all sweeping back toward the gather with per-strand radius,
     lift and length jitter so the silhouette breaks up instead
     of the cap shell's smooth beanie outline.  The cap shell
@@ -216,8 +218,8 @@ def hair_strands(xf, sc, n=1200, seed=20261229):
                 phi_h[k] = phi; break
     G = np.array([0, 0.058, 0.088])           # gather, base frame
     dg = (G - CAP_C) / CAP_R; dg /= np.linalg.norm(dg)
-    shades = [(0.155, 0.120, 0.095), (0.170, 0.132, 0.104),
-              (0.185, 0.145, 0.115), (0.200, 0.158, 0.126)]
+    shades = [(0.120, 0.092, 0.072), (0.134, 0.103, 0.081),
+              (0.148, 0.115, 0.091), (0.162, 0.127, 0.101)]  # night22: ~20% darker
     buckets = [([], []) for _ in shades]
     for _ in range(n):
         # bias roots to front/sides (visible hairline); uniform
@@ -228,7 +230,7 @@ def hair_strands(xf, sc, n=1200, seed=20261229):
         else:
             th = rng.uniform(-np.pi, np.pi)
         ph = float(np.interp(th, ths, phi_h))
-        ring = rng.random() < 0.45
+        ring = True  # night22: hairline ring only
         if ring:   # rooted at the hairline edge
             # tips irregular along the curve: smooth per-azimuth
             # wave (clusters of longer/shorter tips) + per-strand
@@ -266,7 +268,7 @@ def hair_strands(xf, sc, n=1200, seed=20261229):
             else np.array([1.0, 0, 0])
         r0 = rng.uniform(0.0006, 0.0013)  # irregular bundle radius
         pts, radii = [], []
-        t_max = rng.uniform(0.38, 0.62) if ring else rng.uniform(0.55, 1.0)
+        t_max = rng.uniform(0.30, 0.50) if ring else rng.uniform(0.55, 1.0)
         for j in range(k1 + 1):
             t = t_max * j / k1
             if ang < 1e-6:
@@ -540,7 +542,7 @@ def main():
                     -0.154 + 0.016 * t * t,
                     bz + 0.052 * W * np.sin(np.pi * t) - 0.030 * W * t])
                 for t in (0, 0.25, 0.5, 0.75, 1.0)]
-        bv, bf = tube(bpts, [r * sc for r in (0.0010, 0.0016, 0.0017, 0.0013, 0.0007)], seg=10, squash_y=0.45)
+        bv, bf = tube(bpts, [r * sc for r in (0.0008, 0.0012, 0.0013, 0.0010, 0.0005)], seg=10, squash_y=0.45)  # night22 ~25% thinner
         parts.append(("brow", bv, bf, CFG["brow"]))
     # neck skin rings + round-shoulder collar/clothing assembly:
     # crew-neck rim scooped at the front, shoulder dome curving
@@ -595,17 +597,17 @@ def main():
             for _i in range(12):
                 _pf.append([_j * 13 + _i, _j * 13 + _i + 1,
                             (_j + 1) * 13 + _i + 1, (_j + 1) * 13 + _i])
-        parts.append(("hair", np.array(_pv), _pf, (0.105, 0.082, 0.064)))
+        parts.append(("hair", np.array(_pv), _pf, (0.085, 0.066, 0.052)))
     # cap shell (strand texture in renderer) + hairline strand
     # ring breaking the smooth edge; ponytail core near-full
     # radius, textured like the cap
     hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv])
-    parts.append(("hair", hv, hf, (0.105, 0.082, 0.064)))
+    parts.append(("hair", hv, hf, (0.085, 0.066, 0.052)))  # night22: dark strand base
     _tt = np.linspace(0, 1, 17)
     pts = [pony_centre(t)[0] for t in _tt]
     _rad = [pony_centre(t)[1] * 0.95 for t in _tt]
     tv, tf = tube([xf(q) for q in pts], [r * sc for r in _rad], seg=20)
-    parts.append(("hair", tv, tf, (0.145, 0.113, 0.089)))
+    parts.append(("hair", tv, tf, (0.110, 0.086, 0.068)))
     parts.extend(hair_strands(xf, sc))
     # no fringe / no side locks / no shoulder strand (read as a
     # straight slab from the front); ponytail hangs at the back

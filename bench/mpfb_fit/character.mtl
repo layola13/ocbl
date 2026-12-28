@@ -3,39 +3,39 @@ Kd 0.93 0.76 0.66
 newmtl eye_white
 Kd 0.96 0.95 0.93
 newmtl lid
-Kd 0.7 0.48 0.38
+Kd 0.8 0.58 0.47
 newmtl brow
-Kd 0.1 0.07 0.05
+Kd 0.16 0.11 0.08
 newmtl brow
-Kd 0.1 0.07 0.05
+Kd 0.16 0.11 0.08
 newmtl eye_white
 Kd 0.96 0.95 0.93
 newmtl lid
-Kd 0.7 0.48 0.38
+Kd 0.8 0.58 0.47
 newmtl brow
-Kd 0.1 0.07 0.05
+Kd 0.16 0.11 0.08
 newmtl brow
-Kd 0.1 0.07 0.05
+Kd 0.16 0.11 0.08
 newmtl neck
-Kd 0.7 0.48 0.38
+Kd 0.8 0.58 0.47
 newmtl collar
 Kd 0.16 0.22 0.28
 newmtl hair
-Kd 0.105 0.082 0.064
+Kd 0.085 0.066 0.052
 newmtl hair
-Kd 0.105 0.082 0.064
+Kd 0.085 0.066 0.052
 newmtl hair
-Kd 0.105 0.082 0.064
+Kd 0.085 0.066 0.052
 newmtl hair
-Kd 0.145 0.113 0.089
+Kd 0.11 0.086 0.068
 newmtl hair_s1
-Kd 0.155 0.12 0.095
+Kd 0.12 0.092 0.072
 newmtl hair_s2
-Kd 0.17 0.132 0.104
+Kd 0.134 0.103 0.081
 newmtl hair_s3
-Kd 0.185 0.145 0.115
+Kd 0.148 0.115 0.091
 newmtl hair_s4
-Kd 0.2 0.158 0.126
+Kd 0.162 0.127 0.101
 newmtl skin_diffuse
 Kd 1 1 1
 map_Kd diffuse.jpg

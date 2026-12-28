@@ -622,3 +622,40 @@ skin IoU, eye/brow measured errors, plaster sheet.
   longish vs 76 thirds (chin 0.783 vs 0.698W), ponytail
   slab, nape/jaw skin flap spikes, side panel disc in
   side plaster; not at 95 gate, not complete.
+
+## 2026-12-29 night 22: diffuse landmarks, gaze, brow, hair base
+- Landmark audit first (1024px diffuse vs mesh UV): eye
+  centre u err 9px / vimg err 3px, nostril u err 2px, lip
+  seam vimg err 4px, chin vimg err ~2px -- aligned.  Brow
+  was the outlier: diffuse brow centre vimg 0.370 vs mesh
+  brow tube z 0.045 mapping to vimg 0.344 (26px, double
+  brow: thin tube floating over thick diffuse brow).
+- UV v knots compressed between eye and brow (z 0.045 ->
+  v 0.630, restoring slope by z 0.085): diffuse brow now
+  lands on the brow tube (centre vimg 0.370, tube top
+  0.350 = diffuse brow top 0.349).  Brow tube ~25% thinner
+  and lighter (0.16/0.11/0.08; diffuse carries the pigment),
+  arch/length stay 76 (length 0.319W, interbrow 0.133W).
+- Gaze: iris 0.52r -> 0.46r (13.5 -> 12.0mm diameter),
+  upper lid +0.30r covers ~17% of iris; corneal catchlight
+  gaussian added (eye texture has none); sclera veins
+  lifted toward white; lid colour lightened
+  0.70/0.48/0.38 -> 0.80/0.58/0.47 (heavy dark lid band).
+  Lip colour/shape from diffuse + existing volume params
+  (lip_upper 0.048W / lip_lower 0.072W vs 76 0.052/0.067).
+- Hair: strands hairline ring only (900, travel 0.30-0.50;
+  was 1200 with 55% crown roots stacking beanie volume),
+  cap base darkened (0.085/0.066/0.052, renderer base
+  x0.92, stripe contrast 0.10 -> 0.16, highlight band
+  0.30 -> 0.18), strand shades ~20% darker.  Ring-only
+  exposed scalp specks at top corners; cap lift +0.008
+  (~0.8mm) shrank them, small specks remain.
+- Validator 0 warn at anchor W 0.1504.  IoU train 0.7969 /
+  holdout 0.8037 (skin params untouched).  Plaster four
+  views + diffuse personally viewed: single aligned brow,
+  catchlight in both eyes, darker hair mass.
+- Residuals: crown silhouette still somewhat beanie-like,
+  small scalp specks at top corners, face still longish vs
+  76 thirds (chin 0.783 vs 0.698W), ponytail slab,
+  nape/jaw skin flap spikes, side panel disc in side
+  plaster; not at 95 gate, not complete.
