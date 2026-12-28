@@ -226,8 +226,12 @@ let resolve reg ?(renormalize = false) p =
     let base = Filename.basename name in
     (* universal average-muscle/average-weight is the base mesh
        itself: identity, no target file exists or is needed *)
-    if fam = Universal
-       && Morph.has_suffix name "averagemuscle-averageweight" then ()
+    if (fam = Universal
+        && Morph.has_suffix name "averagemuscle-averageweight")
+       || (fam = Breast
+           && Morph.has_suffix name
+                "averagemuscle-averageweight-averagecup-averagefirmness")
+    then () (* average breast is likewise the base identity *)
     else if Hashtbl.mem reg name then applied := (fam, name, wt) :: !applied
     else if Hashtbl.mem reg base then
       applied := (fam, base, wt) :: !applied

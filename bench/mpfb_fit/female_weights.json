@@ -1,0 +1,15 @@
+{
+ "preset": "young_caucasian_female(base identity)",
+ "scale": 1.0500000000000003,
+ "ty": 0.05,
+ "tz": -0.01999999999999999,
+ "train_iou": 0.8070400254571867,
+ "holdout_iou": 0.8249505968109663,
+ "weights": {
+  "african-female-young": 0.25,
+  "asian-female-young": 0.5,
+  "head-back-scale-depth": 0.375,
+  "head-scale-vert": 0.5,
+  "head-trans": -0.25
+ }
+}

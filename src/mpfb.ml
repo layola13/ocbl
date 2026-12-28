@@ -10,13 +10,31 @@
    (default 0.1 = dm->m) about the head centre
    (0, 0.6, 7.27) dm, then translated by [at].
 
-   Morph targets (other MPFB threads) plug in through
-   [offsets]: a function from the ORIGINAL base-mesh
-   vertex index (Mpfb_data orig table) to a displacement
-   in MakeHuman dm, applied before the axis/scale map.
-   [weights] names are validated against [known_weights]
-   (empty until target threads register theirs): an
-   unknown name fails loudly, never silently ignored. *)
+   Morph targets plug in through [offsets]: a function
+   from the ORIGINAL base-mesh vertex index (Mpfb_data
+   orig table) to a displacement in MakeHuman dm,
+   applied before the axis/scale map.  [weights] names
+   are validated against [known_weights] (empty until
+   target threads register theirs): an unknown name
+   fails loudly, never silently ignored.
+
+   Presets (age/race/sex) resolve by default through
+   [default_preset_offsets]: Morph.load_dir on
+   demos/assets/mpfb/targets + Mpfb_macro.  NOTE the
+   shipped .target indices address the base_head.obj
+   SUBSET (0..5455, verified: nose-width entries land
+   on the nose only under subset addressing), not the
+   full mesh; index_map.txt (subset -> original) is
+   the bridge to the orig table above, and deltas are
+   metres in ocbl axes (x right, y back, z up), so
+   they are converted to MakeHuman dm here.  A preset
+   whose macro targets are not all shipped fails
+   loudly listing the missing targets -- the base
+   mesh is never silently passed off as the preset.
+
+   [eyes]/[brows] append eyeball spheres / brow strips
+   fitted to the measured socket geometry (constants
+   and measurements at [eye_centre_mh] below). *)
 
 open Math
 
@@ -105,13 +123,11 @@ let known_weights : string list ref = ref []
    "old_african_female", "young_asian_male" (spaces and
    hyphens accepted, case-insensitive).  A preset is the
    MakeHuman macro-target combination for that age/sex/
-   race; the macro thread registers the resolver in
-   [preset_offsets].  Until then requesting a preset
-   fails loudly instead of silently returning the base.
-   Skin first: the base mesh is skin with eye sockets
-   and lids but no eyeballs/brows; [eyes]/[brows] are
-   reserved switches for the later eye/brow threads and
-   requesting them now also fails loudly. *)
+   race; [preset_offsets] holds the resolver (the
+   shipped-data default below; replaceable by tests /
+   other threads).  The base mesh is skin with eye
+   sockets and lids but no eyeballs/brows; [eyes] and
+   [brows] append those (see below). *)
 
 type age = Baby | Child | Young | Middleage | Old
 type sex = Female | Male
@@ -144,18 +160,353 @@ let preset_of_string s =
       ("Mpfb.face: unknown preset " ^ s
        ^ " (want age_race_sex, e.g. middleage_caucasian_female;           ages baby/child/young/middleage/old, races           caucasian/african/asian, sexes female/male)")
 
-(* macro-target resolver: preset -> orig-index -> dm offset *)
-let preset_offsets : (preset -> int -> v3) option ref = ref None
+(* ---- preset resolver: shipped targets + macro ---- *)
+
+(* Preset -> macro sliders.  Age sculpt points are
+   baby/child/young/old; middleage has no sculpt, so it
+   interpolates at 45 years on the macro age scale.
+   Muscle/weight/height/proportions/cup/firmness stay
+   neutral (0.5): a preset names age/race/sex only. *)
+let params_of_preset p =
+  let age = match p.age with
+    | Baby -> 0. | Child -> 0.1875 | Young -> 0.5
+    | Middleage -> Mpfb_macro.age_of_years 45.
+    | Old -> 1. in
+  { Mpfb_macro.default_params with
+    gender = (match p.sex with Female -> 0. | Male -> 1.);
+    age;
+    african = (if p.race = African then 1. else 0.);
+    asian = (if p.race = Asian then 1. else 0.);
+    caucasian = (if p.race = Caucasian then 1. else 0.) }
+
+(* Asset root: demos/assets/mpfb under the cwd (the repo
+   root in normal use), overridable with MPFB_ASSETS. *)
+let assets_root () =
+  match Sys.getenv_opt "MPFB_ASSETS" with
+  | Some d -> d
+  | None -> "demos/assets/mpfb"
+
+(* (registry, subset-index -> original-index), loaded
+   once on first preset use; a missing tree is loud. *)
+let shipped : (Morph.registry * int array) lazy_t = lazy (
+  let root = assets_root () in
+  let targets_dir = Filename.concat root "targets" in
+  let reg =
+    try Morph.load_dir targets_dir
+    with Morph.Morph_error e ->
+      invalid_arg ("Mpfb.face: cannot load morph targets: " ^ e
+                   ^ " (run from the repo root or set MPFB_ASSETS)") in
+  let map_path = Filename.concat root "index_map.txt" in
+  let text =
+    try Morph.read_file map_path
+    with Morph.Morph_error e ->
+      invalid_arg ("Mpfb.face: cannot load index map: " ^ e) in
+  let index_map =
+    String.split_on_char '\n' text
+    |> List.concat_map (String.split_on_char ' ')
+    |> List.concat_map (String.split_on_char '\t')
+    |> List.filter (fun s -> s <> "" && s <> "\r")
+    |> List.map (fun s ->
+         match int_of_string_opt s with
+         | Some i when i >= 0 -> i
+         | _ -> invalid_arg
+             ("Mpfb.face: bad index_map entry " ^ s
+              ^ " in " ^ map_path))
+    |> Array.of_list in
+  if Array.length index_map = 0 then
+    invalid_arg ("Mpfb.face: empty index map " ^ map_path);
+  (reg, index_map))
+
+(* Resolved offset tables, cached per preset name. *)
+let preset_cache : (string, int -> v3) Hashtbl.t =
+  Hashtbl.create 32
+
+let default_preset_offsets p =
+  let name = preset_name p in
+  match Hashtbl.find_opt preset_cache name with
+  | Some f -> f
+  | None ->
+      let (reg, index_map) = Lazy.force shipped in
+      let (applied, missing) =
+        Mpfb_macro.resolve reg (params_of_preset p) in
+      if missing <> [] then
+        invalid_arg
+          ("Mpfb.face: preset " ^ name
+           ^ " macro targets not shipped (missing: "
+           ^ String.concat ", "
+               (List.map (fun (fam, n, w) ->
+                  Printf.sprintf "%s/%s=%.3f"
+                    (Mpfb_macro.family_name fam) n w) missing)
+           ^ "); refusing to pass off the base mesh as "
+           ^ name);
+      let table : (int, v3) Hashtbl.t = Hashtbl.create 4096 in
+      List.iter (fun (tname, w) ->
+        let t = Morph.registry_find reg tname in
+        Array.iteri (fun k subset ->
+          if subset >= Array.length index_map then
+            invalid_arg
+              (Printf.sprintf
+                 "Mpfb.face: target %s index %d outside \
+                  index_map (%d entries)"
+                 tname subset (Array.length index_map));
+          (* subset -> original full-mesh index; delta
+             metres ocbl (x, y-back, z-up) -> dm
+             MakeHuman (x, y-up, z-front) *)
+          let orig = index_map.(subset) in
+          let d = v3 (w *. t.Morph.delta.(3 * k))
+                     (w *. t.Morph.delta.(3 * k + 2))
+                     (-. (w *. t.Morph.delta.(3 * k + 1))) in
+          let old = match Hashtbl.find_opt table orig with
+            | Some v -> v | None -> zero in
+          Hashtbl.replace table orig (add old d)) t.Morph.idx)
+        applied;
+      let f orig = match Hashtbl.find_opt table orig with
+        | Some v -> v | None -> zero in
+      Hashtbl.replace preset_cache name f;
+      f
+
+(* macro-target resolver: preset -> orig-index -> dm
+   offset.  Defaults to the shipped-data resolver;
+   assign None / another resolver to override. *)
+let preset_offsets : (preset -> int -> v3) option ref =
+  ref (Some default_preset_offsets)
 
 let centre_x = 0. and centre_y = 7.27 and centre_z = 0.6 (* dm *)
+
+(* MakeHuman dm -> ocbl output, same map as the skin. *)
+let to_out ~scale ~at v =
+  v3 (at.x +. scale *. (v.x -. centre_x))
+     (at.y -. scale *. (v.z -. centre_z))
+     (at.z +. scale *. (v.y -. centre_y))
+
+(* ---- eyes ----
+   Measured on demos/assets/mpfb/base_head.obj (metres,
+   ocbl axes, face -y; skin = orig < 13380):
+   - the eye-helper component (orig 14598..14669) is a
+     sphere: centre (+-0.03078, -0.12454, 0.72841),
+     every vertex at radius 0.01495 from it;
+   - the skin aperture (ray scan) spans x 0.024..0.044,
+     z 0.726..0.732 per eye; lid-margin front surface
+     y = -0.1413 (upper) / -0.1405 (lower);
+   - head width W = 0.1504 (max |x| over z 0.735..0.785,
+     temple band, ears excluded), so IPD = 0.06156
+     = 0.409 W (constraint 0.412 W).
+   The helper sphere's front pole (-0.1395) sits behind
+   the lid margins, so the centre is shifted 2.5 mm
+   forward: pole -0.1420, convex past both margins,
+   while the sphere still meets the skin inside the
+   aperture rim -- only the iris cap shows.  Constants
+   below are MakeHuman dm (x, y-up, z-front); the
+   forward shift is +z there. *)
+let eye_centre_mh side =
+  v3 (side *. 0.3078) 7.2841 (1.2454 +. 0.025)
+let eye_radius_dm = 0.1495
+
+(* Mean morph offset of the socket skin, so preset /
+   detail morphs carry the eyeball with the socket. *)
+let socket_offset b offsets side =
+  let c = eye_centre_mh side in
+  let sum = ref zero and n = ref 0 in
+  Array.iteri (fun i v ->
+    if (v.x -. c.x) ** 2. +. (v.y -. c.y) ** 2.
+       +. (v.z -. c.z) ** 2. < 0.18 ** 2.
+       && v.z > 1.1 then begin
+      sum := add !sum (offsets b.orig.(i)); incr n
+    end) b.verts_mh;
+  if !n = 0 then zero else mul !sum (1. /. float_of_int !n)
+
+(* Complete convex sphere, poles on the front-back axis
+   so the exposed cap is smooth.  Returns verts/faces
+   with indices offset by [base_i]. *)
+let eyeball ~scale ~at ~centre_mh ~base_i =
+  let seg = 32 and rings = 24 in
+  let r = eye_radius_dm in
+  let pt theta phi =
+    (* phi from +z (front) pole *)
+    let sp = sin phi in
+    to_out ~scale ~at
+      (add centre_mh
+         (v3 (r *. sp *. cos theta) (r *. sp *. sin theta)
+             (r *. cos phi))) in
+  let verts = ref [ pt 0. 0. ] in        (* front pole *)
+  for j = 1 to rings - 1 do
+    let phi = pi *. float_of_int j /. float_of_int rings in
+    for i = 0 to seg - 1 do
+      verts := pt (2. *. pi *. float_of_int i
+                   /. float_of_int seg) phi :: !verts
+    done
+  done;
+  verts := pt 0. pi :: !verts;            (* back pole *)
+  let verts = Array.of_list (List.rev !verts) in
+  let ring j i = base_i + 1 + (j - 1) * seg + (i mod seg) in
+  let faces = ref [] in
+  for i = 0 to seg - 1 do
+    faces := [ base_i; ring 1 i; ring 1 (i + 1) ] :: !faces
+  done;
+  for j = 1 to rings - 2 do
+    for i = 0 to seg - 1 do
+      faces := [ ring j i; ring (j + 1) i;
+                 ring (j + 1) (i + 1); ring j (i + 1) ]
+               :: !faces
+    done
+  done;
+  let back = base_i + Array.length verts - 1 in
+  for i = 0 to seg - 1 do
+    faces := [ back; ring (rings - 1) (i + 1);
+               ring (rings - 1) i ] :: !faces
+  done;
+  (verts, !faces)
+
+(* ---- brows ----
+   Constraint values (docs/head-constraints.md): length
+   0.311 W, interbrow 0.124 W, centreline 0.117 W above
+   the pupil.  The strip is laid over the morphed skin:
+   each station keeps its designed (x, z) -- so length
+   and height hold exactly in projection -- and takes
+   its depth + normal from a distance-weighted average
+   of nearby front skin vertices, i.e. it follows the
+   brow-ridge curvature instead of floating flat. *)
+
+(* vertex normals of the morphed skin, output axes *)
+let skin_normals verts faces =
+  let n = Array.make (Array.length verts) zero in
+  List.iter (fun f ->
+    match f with
+    | a :: b :: c :: _ ->
+        let fn = cross (sub verts.(b) verts.(a))
+                       (sub verts.(c) verts.(a)) in
+        List.iter (fun i -> n.(i) <- add n.(i) fn) f
+    | _ -> ()) faces;
+  Array.map norm n
+
+(* head width W in output units: temple band above the
+   eye line (ears/shoulders excluded), as measured. *)
+let head_width ~scale ~at verts =
+  let xmax = ref 0. in
+  Array.iter (fun v ->
+    let dz = (v.z -. at.z) /. scale in  (* dm rel centre *)
+    if dz > 0.08 && dz < 0.58 then
+      xmax := max !xmax (abs_float (v.x -. at.x))) verts;
+  2. *. !xmax
+
+let brow_strip ~scale ~at ~verts ~faces ~normals ~w ~side ~base_i =
+  let pupil_z = at.z +. scale *. (7.2841 -. centre_y) in
+  let len = 0.311 *. w and inner = 0.062 *. w in
+  let stations = 17 in
+  let centre t =
+    let x = at.x +. side *. (inner +. t *. len) in
+    (* gentle arch, tail dropping past the outer third;
+       offset is 0 at the pupil x (t ~ 0.46), so the
+       centreline sits exactly 0.117 W above the pupil
+       there, ~2.8 mm lower at the inner end and
+       ~3.3 mm lower at the tail *)
+    let z = pupil_z +. 0.117 *. w
+            +. w *. (-0.015 *. (1. -. t) ** 2.
+                     +. 0.010 *. sin (pi *. t ** 1.3)
+                     -. 0.018 *. t ** 4. -. 0.0039) in
+    (x, z) in
+  (* Skin surface point + normal under (x, z), by ray
+     cast along y against the morphed skin: the brow
+     ridge vertices are sparse and the socket interior
+     sits right below, so nearest-vertex depth jumps
+     between exterior and interior surface.  Frontmost
+     front-facing hit wins. *)
+  let surface x z =
+    let best_y = ref infinity and best_n = ref zero in
+    List.iter (fun f ->
+      match f with
+      | a :: b :: c :: d :: _ ->
+          List.iter (fun (i, j, k) ->
+            let va = verts.(i) and vb = verts.(j)
+            and vc = verts.(k) in
+            let den = (vb.z -. vc.z) *. (va.x -. vc.x)
+                      +. (vc.x -. vb.x) *. (va.z -. vc.z) in
+            if abs_float den > 1e-12 then begin
+              let l1 = ((vb.z -. vc.z) *. (x -. vc.x)
+                        +. (vc.x -. vb.x) *. (z -. vc.z)) /. den in
+              let l2 = ((vc.z -. va.z) *. (x -. vc.x)
+                        +. (va.x -. vc.x) *. (z -. vc.z)) /. den in
+              let l3 = 1. -. l1 -. l2 in
+              if l1 >= -1e-9 && l2 >= -1e-9 && l3 >= -1e-9 then begin
+                let y = l1 *. va.y +. l2 *. vb.y +. l3 *. vc.y in
+                let fn = norm (cross (sub vb va) (sub vc va)) in
+                if y < at.y -. scale *. 0.3 && fn.y < 0.
+                   && y < !best_y then begin
+                  best_y := y;
+                  best_n := norm
+                    (add (add (mul normals.(i) l1)
+                              (mul normals.(j) l2))
+                         (mul normals.(k) l3))
+                end
+              end
+            end) [ (a, b, c); (a, c, d) ]
+      | _ -> ()) faces;
+    if !best_y = infinity then
+      invalid_arg "Mpfb.face: brow station off the skin";
+    (v3 x !best_y z, !best_n) in
+  let pts =
+    Array.init stations (fun j ->
+      let t = float_of_int j /. float_of_int (stations - 1) in
+      let (x, z) = centre t in
+      let (sp, sn) = surface x z in
+      (* keep designed x/z, depth from the skin *)
+      let c = add (v3 x sp.y z) (mul sn (0.004 *. w)) in
+      (t, c, sn)) in
+  (* smooth station depth (nearest-vertex jitter) *)
+  let pts = Array.mapi (fun j (t, c, sn) ->
+    let (_, c0, _) = pts.(max 0 (j - 1)) in
+    let (_, c1, _) = pts.(min (stations - 1) (j + 1)) in
+    (t, { c with y = (c0.y +. 2. *. c.y +. c1.y) /. 4. }, sn))
+    pts in
+  (* rectangular cross-section: half-width across the
+     brow (tapered at both ends), half-thickness along
+     the skin normal, back face embedded in the skin *)
+  let half_thick = 0.007 *. w in
+  let verts_out = ref [] in
+  Array.iteri (fun j (t, c, sn) ->
+    let tangent =
+      let (_, c0, _) = pts.(max 0 (j - 1)) in
+      let (_, c1, _) = pts.(min (stations - 1) (j + 1)) in
+      norm (sub c1 c0) in
+    let across = norm (cross sn tangent) in
+    let half_w =
+      0.020 *. w *. (0.35 +. 0.65 *. sin (pi *. (0.15 +. 0.7 *. t))) in
+    let corner a b =
+      add c (add (mul across (a *. half_w))
+                 (mul sn (b *. half_thick))) in
+    (* front-top, front-bottom, back-bottom, back-top;
+       "top" = +across, flipped for the mirrored side so
+       winding stays outward on both brows *)
+    let s = if side > 0. then 1. else -1. in
+    verts_out := corner s 1. :: !verts_out;
+    verts_out := corner (-. s) 1. :: !verts_out;
+    verts_out := corner (-. s) (-1.) :: !verts_out;
+    verts_out := corner s (-1.) :: !verts_out) pts;
+  let verts_out = Array.of_list (List.rev !verts_out) in
+  let v j k = base_i + j * 4 + k in
+  let faces = ref [] in
+  for j = 0 to stations - 2 do
+    for k = 0 to 3 do
+      let k' = (k + 1) mod 4 in
+      faces := [ v j k; v (j + 1) k; v (j + 1) k'; v j k' ]
+               :: !faces
+    done
+  done;
+  faces := [ v 0 0; v 0 1; v 0 2; v 0 3 ] :: !faces;
+  let last = stations - 1 in
+  faces := [ v last 3; v last 2; v last 1; v last 0 ] :: !faces;
+  (* station order runs inner->outer, i.e. +x on the
+     right brow and -x on the left: flip one side so
+     both windings face outward *)
+  let faces =
+    if side > 0. then List.map List.rev !faces else !faces in
+  (verts_out, faces)
 
 let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
     ?preset ?(eyes = false) ?(brows = false)
     ?(offsets = fun _ -> zero) () : Mesh.mesh =
-  if eyes then invalid_arg
-    "Mpfb.face: eyes not yet (skin first, eyeballs later)";
-  if brows then invalid_arg
-    "Mpfb.face: brows not yet (skin first, brows later)";
+  if scale <= 0. then
+    invalid_arg "Mpfb.face: scale must be positive";
   let offsets = match preset with
     | None -> offsets
     | Some name ->
@@ -163,7 +514,7 @@ let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
         (match !preset_offsets with
          | None -> invalid_arg
              ("Mpfb.face: preset " ^ preset_name p
-              ^ " targets not loaded yet (macro thread)")
+              ^ " requested but preset_offsets is unset")
          | Some resolve ->
              let po = resolve p in
              fun i -> add (offsets i) (po i)) in
@@ -172,10 +523,28 @@ let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
       invalid_arg ("Mpfb.face: unknown morph weight " ^ name))
     weights;
   let b = Lazy.force base in
-  let verts = Array.mapi (fun i v ->
-    let d = offsets b.orig.(i) in
-    v3 (at.x +. scale *. (v.x +. d.x -. centre_x))
-       (at.y -. scale *. (v.z +. d.z -. centre_z))
-       (at.z +. scale *. (v.y +. d.y -. centre_y)))
-    b.verts_mh in
-  { Mesh.verts; faces = b.faces }
+  let skin = Array.mapi (fun i v ->
+    to_out ~scale ~at (add v (offsets b.orig.(i)))) b.verts_mh in
+  let verts = ref [ skin ] and faces = ref [ b.faces ] in
+  let next = ref (Array.length skin) in
+  let append (vs, fs) =
+    verts := vs :: !verts; faces := fs :: !faces;
+    next := !next + Array.length vs in
+  if eyes then
+    List.iter (fun side ->
+      let centre_mh =
+        add (eye_centre_mh side) (socket_offset b offsets side) in
+      append (eyeball ~scale ~at ~centre_mh ~base_i:!next))
+      [ 1.; -1. ];
+  if brows then begin
+    let normals = skin_normals skin b.faces in
+    let w = head_width ~scale ~at skin in
+    if w <= 0. then
+      invalid_arg "Mpfb.face: cannot measure head width";
+    List.iter (fun side ->
+      append (brow_strip ~scale ~at ~verts:skin ~faces:b.faces
+                ~normals ~w ~side ~base_i:!next))
+      [ 1.; -1. ]
+  end;
+  { Mesh.verts = Array.concat (List.rev !verts);
+    faces = List.concat (List.rev !faces) }
