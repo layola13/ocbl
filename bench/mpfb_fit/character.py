@@ -76,7 +76,7 @@ def hairline_z(d):
     return 0.052 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
         + 0.024 * max(0.0, -yd) * (1 - abs(d[0])) \
         + 0.012 * abs(d[0]) * max(0.0, -yd) \
-        - 0.088 * abs(d[0]) ** 3 * (1 - abs(yd))  # sides lower over ears
+        - 0.108 * abs(d[0]) ** 2.5 * (1 - abs(yd))  # sides lower over ears
 
 def cap_point(d, lift=0.0):
     p = CAP_C + CAP_R * d * (1 + lift)
@@ -123,14 +123,16 @@ def pony_centre(t):
                      np.interp(t, tt, PONY_CTRL[:, 2])]), \
         float(np.interp(t, tt, PONY_RAD))
 
-def hair_strands(xf, sc, n=400, seed=20261229):
-    """Strand-bundle assembly: ~300 tapered tubes rooted at the
-    hairline (tips irregularly 0-5mm past the cap edge, so the
-    smooth beanie rim disappears) or on the scalp, swept over
-    the cap surface to the ponytail gather, then coating the
-    ponytail core down to varying lengths.  Per-bundle radius
-    and shade vary; 4 shade groups hair_s1..s4 (validator and
-    renderer treat hair* as assembly, not skin)."""
+def hair_strands(xf, sc, n=800, seed=20261229):
+    """Strand-bundle assembly: 800 fine tapered tubes (r halved
+    vs the first 400-bundle pass, whose grooves read as slicked-
+    back ribs) rooted at the hairline (tips irregularly past the
+    cap edge, so the smooth beanie rim disappears) or on the
+    scalp, side-part swept diagonally over the cap surface to
+    the ponytail gather, then coating the ponytail core down to
+    varying lengths.  Per-bundle radius and shade vary in a
+    compressed shade range; 4 shade groups hair_s1..s4
+    (validator and renderer treat hair* as assembly, not skin)."""
     rng = np.random.default_rng(seed)
     # hairline phi per azimuth (scan cap surface vs hairline_z)
     ths = np.linspace(-np.pi, np.pi, 721); phi_h = np.full(721, np.pi)
@@ -142,11 +144,17 @@ def hair_strands(xf, sc, n=400, seed=20261229):
                 phi_h[k] = phi; break
     G = np.array([0, 0.058, 0.088])           # gather, base frame
     dg = (G - CAP_C) / CAP_R; dg /= np.linalg.norm(dg)
-    shades = [(0.14, 0.105, 0.08), (0.175, 0.135, 0.105),
-              (0.21, 0.165, 0.13), (0.245, 0.195, 0.155)]
+    shades = [(0.155, 0.120, 0.095), (0.170, 0.132, 0.104),
+              (0.185, 0.145, 0.115), (0.200, 0.158, 0.126)]
     buckets = [([], []) for _ in shades]
     for _ in range(n):
-        th = rng.uniform(-np.pi, np.pi)
+        # bias roots to front/sides (visible hairline); uniform
+        # azimuth left a smooth cap band above the forehead
+        if rng.random() < 0.55:
+            th = -np.pi / 2 + rng.normal(0, 0.85)
+            th = (th + np.pi) % (2 * np.pi) - np.pi
+        else:
+            th = rng.uniform(-np.pi, np.pi)
         ph = float(np.interp(th, ths, phi_h))
         if rng.random() < 0.72:   # rooted at the hairline edge
             phi0 = ph + rng.uniform(-0.01, 0.03)
@@ -156,12 +164,20 @@ def hair_strands(xf, sc, n=400, seed=20261229):
                        np.sin(phi0) * np.sin(th), np.cos(phi0)])
         ang = float(np.arccos(np.clip(d0 @ dg, -1, 1)))
         k1 = int(np.clip(round(ang / 0.15), 4, 10))
-        lift = rng.uniform(0.002, 0.010)
-        wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.004, 0.015)
+        lift = rng.uniform(0.001, 0.005)
+        wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.002, 0.008)
+        # side part: front/top strands sweep diagonally toward
+        # +x (part on -x side) before turning back to the gather,
+        # instead of all slicking straight back.  Azimuth drift
+        # peaks mid-path and unwinds at the gather.
+        dth = th + np.pi / 2            # 0 at front centre
+        sweep = 0.62 * np.exp(-(dth / 1.0) ** 2) \
+            * np.clip(1.15 - phi0 / 1.6, 0, 1) \
+            * (1.25 if d0[0] < 0 else 0.8)
         perp = np.cross(d0, dg)
         perp = perp / np.linalg.norm(perp) if np.linalg.norm(perp) > 0.05 \
             else np.array([1.0, 0, 0])
-        r0 = rng.uniform(0.0020, 0.0032)
+        r0 = rng.uniform(0.0010, 0.0016)
         pts, radii = [], []
         for j in range(k1 + 1):
             t = j / k1
@@ -172,8 +188,14 @@ def hair_strands(xf, sc, n=400, seed=20261229):
                      + np.sin(t * ang) * dg) / np.sin(ang)
             d = d + perp * (wamp * np.sin(wig + t * 6) * np.sin(np.pi * t))
             d /= np.linalg.norm(d)
+            # diagonal side-part drift: rotate azimuth about z,
+            # in by t=0.35, held, unwound into the gather
+            az = sweep * np.sin(np.pi * min(t * 1.12, 1.0)) ** 0.8
+            ca, sa = np.cos(az), np.sin(az)
+            d = np.array([ca * d[0] - sa * d[1],
+                          sa * d[0] + ca * d[1], d[2]])
             pts.append(cap_point(d, lift * (0.35 + 0.65 * t)))
-            radii.append(r0 * min(1.0, 0.35 + 0.35 * j))
+            radii.append(r0 * min(1.0, 0.65 + 0.20 * j))
         # coat the ponytail: offset ramps out from the gather,
         # strand ends at varying length -> tapered silhouette
         oa = rng.uniform(0, 2 * np.pi)
@@ -468,17 +490,17 @@ def main():
             for _i in range(12):
                 _pf.append([_j * 13 + _i, _j * 13 + _i + 1,
                             (_j + 1) * 13 + _i + 1, (_j + 1) * 13 + _i])
-        parts.append(("hair", np.array(_pv), _pf, (0.13, 0.10, 0.075)))
+        parts.append(("hair", np.array(_pv), _pf, (0.150, 0.117, 0.092)))
     # dark cap under-layer + strand bundles over it (the bundles
     # break the smooth beanie edge); ponytail core shrunk x0.8
     # so the strands form its outer surface
     hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv])
-    parts.append(("hair", hv, hf, (0.13, 0.10, 0.08)))
+    parts.append(("hair", hv, hf, (0.150, 0.117, 0.092)))
     _tt = np.linspace(0, 1, 17)
     pts = [pony_centre(t)[0] for t in _tt]
     _rad = [pony_centre(t)[1] * 0.8 for t in _tt]
     tv, tf = tube([xf(q) for q in pts], [r * sc for r in _rad], seg=20)
-    parts.append(("hair", tv, tf, (0.11, 0.085, 0.065)))
+    parts.append(("hair", tv, tf, (0.145, 0.113, 0.089)))
     parts.extend(hair_strands(xf, sc))
     # no fringe / no side locks / no shoulder strand (read as a
     # straight slab from the front); ponytail hangs at the back

@@ -261,3 +261,26 @@ skin IoU, eye/brow measured errors, plaster sheet.
   strand ramp, side panel rectangle edge at ear, nape/jaw skin
   flap spikes, forehead largish, face longish/masculine; not
   at 95 gate, not complete.
+
+## 2026-12-29 night 9: fine strands, side-part sweep, lower sides
+- Hair strands doubled and fined: 400 -> 800 bundles, radius
+  2.0-3.2mm -> 1.0-1.6mm, lift 2-10mm -> 1-5mm, wiggle halved;
+  shade groups compressed (s1 0.155 .. s4 0.200, was
+  0.14..0.245) and cap/panel/ponytail-core colours moved to
+  the strand mean, so grooves no longer read as slicked-back
+  ribs. Roots biased to front/sides (55% front Gaussian) after
+  uniform azimuth left a smooth cap band above the forehead;
+  bundle tip radius factor 0.35 -> 0.65.
+- Side part: front/top strands sweep diagonally toward +x
+  (part on -x; azimuth drift up to ~0.62 rad mid-path,
+  unwound into the gather) instead of all slicking straight
+  back; diagonal flow visible in plaster.
+- Hairline sides lowered: side term 0.088*|x|^3 ->
+  0.108*|x|^2.5, sides cover more of the ears.
+- Validator 0 warn at anchor W 0.1504; auto W 1 warn
+  (lip_closure_recess, pre-existing); iter20 control
+  chin_neck_fusion_warn still fires (12 warn). IoU train
+  0.8079 / holdout 0.8232 (params unchanged, assembly only).
+- Residuals: diffuse hair still beanie-like silhouette,
+  forehead largish, face longish/masculine, ponytail slab,
+  nape/jaw skin flap spikes; not at 95 gate, not complete.
