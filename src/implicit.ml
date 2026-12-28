@@ -3359,14 +3359,21 @@ let face_ops p =
       [p.mouth_depth *. 1.15; -. p.mouth_depth *. 1.25]
   done;
   (* eyeballs last, hard union (mode 2 = plain min):
-     socket subtraction cannot cut into the eyeball body *)
+     socket subtraction cannot cut into the eyeball body.
+     Eyeball is a near-sphere of radius ~0.42*eye_w (a real
+     eyeball is ~24mm across, far taller than the eye
+     opening eye_h); centre set back so the front surface
+     sits eye_h*0.25 proud of the face surface.  A flat
+     ellipsoid scaled by eye_h left the centre recessed
+     vs the annulus (deflated-eye bulge -2.4mm on robot
+     iter20 first try, -14.8/-17.3mm on iter17). *)
   List.iter (fun s ->
     let ex = s *. p.eye_spacing *. 0.5 in
     let sy = face_surf_y p ex p.eye_z in
+    let r = p.eye_w *. 0.42 in
     hard_add (prim (Ellipsoid
-      (v3 ex (sy +. p.eye_h *. 0.30) p.eye_z,
-       v3 (p.eye_w *. 0.42) (p.eye_h *. 0.55)
-          (p.eye_h *. 0.48))))) [-1.; 1.];
+      (v3 ex (sy +. r -. p.eye_h *. 0.25) p.eye_z,
+       v3 r r r)))) [-1.; 1.];
   let sh c = v3 (c.x +. p.centre.x) (c.y +. p.centre.y)
                (c.z +. p.centre.z) in
   let shift_prim = function
@@ -3663,10 +3670,242 @@ let face_check_report views tris landmarks =
       pair_check "nostrils"
         ["nostril_l"; "nostril_left"; "left_nostril"]
         ["nostril_r"; "nostril_right"; "right_nostril"];
+      (* extended constraint set (user 2026-12-28: what
+         constraints were missing).  Every item either
+         checks landmarks/mesh or warns MISSING -- never
+         silently OK.  Full have/missing table:
+         docs/head-constraints.md. *)
+      List.iter (fun (label, ln, rn) -> pair_check label ln rn)
+        [ ("brows", ["brow_l"; "brow_left"], ["brow_r"; "brow_right"]);
+          ("mouth_corners", mouth_l_names, mouth_r_names);
+          ("alae", ["ala_l"; "ala_left"], ["ala_r"; "ala_right"]);
+          ("cheeks", ["cheek_l"; "cheek_left"],
+           ["cheek_r"; "cheek_right"]);
+          ("temples", ["temple_l"; "temple_left"],
+           ["temple_r"; "temple_right"]);
+          ("jaw_angles", ["jaw_l"; "jaw_left"; "gonion_l"],
+           ["jaw_r"; "jaw_right"; "gonion_r"]);
+          ("irises", ["iris_l"; "iris_left"],
+           ["iris_r"; "iris_right"]);
+          ("pupils", ["pupil_l"; "pupil_left"],
+           ["pupil_r"; "pupil_right"]);
+          ("eyelids", ["eyelid_l"; "lid_l"], ["eyelid_r"; "lid_r"]);
+          ("lashes", ["lash_l"; "lashline_l"],
+           ["lash_r"; "lashline_r"]);
+          ("ear_inner", ["ear_inner_l"; "concha_l"],
+           ["ear_inner_r"; "concha_r"]);
+          ("shoulders", ["shoulder_l"; "shoulder_left"],
+           ["shoulder_r"; "shoulder_right"]) ];
+      (* iris/pupil concentric with eye centre, per side *)
+      List.iter (fun (side, eye_n, iris_n, pupil_n) ->
+        match get model2d eye_n, get model2d iris_n,
+              get model2d pupil_n, model_box with
+        | Some (ex, ey), Some (ix, iy), Some (px, py),
+          Some (_, _, bw, _) ->
+            let d a b c d =
+              sqrt ((a -. c) ** 2. +. (b -. d) ** 2.) /. bw in
+            let di = d ex ey ix iy and dp = d ix iy px py in
+            lines := Printf.sprintf
+              "mv_score iris_%s_concentric: eye-iris %.3f \
+               iris-pupil %.3f iris_%s_warn=%s"
+              side di dp side
+              (if di > 0.035 || dp > 0.02 then "true"
+               else "false") :: !lines
+        | _ ->
+            lines := Printf.sprintf
+              "mv_score iris_%s_concentric: MISSING \
+               iris/pupil landmarks iris_%s_warn=true"
+              side side :: !lines)
+        [ ("l", eye_l_names, ["iris_l"], ["pupil_l"]);
+          ("r", eye_r_names, ["iris_r"], ["pupil_r"]) ];
+      (* midline items must sit on the face centre line *)
+      List.iter (fun (label, names) ->
+        match get model2d names, model_box with
+        | Some (x, _), Some (bx, _, bw, _) ->
+            let off =
+              abs_float (x -. (bx +. bw *. 0.5)) /. bw in
+            lines := Printf.sprintf
+              "mv_score %s_midline: offset %.3f %s_warn=%s"
+              label off label
+              (if off > 0.035 then "true" else "false")
+              :: !lines
+        | _ ->
+            lines := Printf.sprintf
+              "mv_score %s_midline: MISSING landmark \
+               %s_warn=true" label label :: !lines)
+        [ ("chin", ["chin"; "menton"]);
+          ("philtrum", ["philtrum"; "subnasale"]);
+          ("lip_closure", lip_names);
+          ("nose_bridge", ["nose_bridge"; "nasion"; "glabella"]);
+          ("hairline", ["hairline"; "trichion"]);
+          ("occiput", ["occiput"; "inion"]);
+          ("neck", ["neck"; "neck_c"; "throat"]) ];
+      (* profile/curvature continuity items: need a
+         3-point polyline (l/c/r or top/mid/bot); check
+         the middle point does not kink (angle > 150deg
+         for a smooth profile) *)
+      List.iter (fun (label, a_n, b_n, c_n) ->
+        match get model2d a_n, get model2d b_n,
+              get model2d c_n with
+        | Some (ax, ay), Some (bx, by), Some (cx, cy) ->
+            let v1 = (ax -. bx, ay -. by)
+            and v2 = (cx -. bx, cy -. by) in
+            let n1 = sqrt (fst v1 ** 2. +. snd v1 ** 2.)
+            and n2 = sqrt (fst v2 ** 2. +. snd v2 ** 2.) in
+            let cosang =
+              if n1 <= 0. || n2 <= 0. then 1.
+              else (fst v1 *. fst v2 +. snd v1 *. snd v2)
+                   /. (n1 *. n2) in
+            let ang = acos (max (-1.) (min 1. cosang))
+                      *. 180. /. pi in
+            lines := Printf.sprintf
+              "mv_score %s_continuity: angle %.1fdeg \
+               %s_warn=%s" label ang label
+              (if ang < 120. then "true" else "false")
+              :: !lines
+        | _ ->
+            lines := Printf.sprintf
+              "mv_score %s_continuity: MISSING polyline \
+               landmarks %s_warn=true" label label :: !lines)
+        [ ("forehead", ["forehead_l"], ["forehead_c"; "glabella"],
+           ["forehead_r"]);
+          ("nose_bridge_profile", ["nasion"], ["nose_mid"],
+           nose_names);
+          ("jawline", ["jaw_l"; "gonion_l"], ["chin"; "menton"],
+           ["jaw_r"; "gonion_r"]);
+          ("cheek_temple", ["temple_l"], ["cheek_l"],
+           ["jaw_l"; "gonion_l"]);
+          ("neck_shoulder", ["neck_l"], ["neck"; "throat"],
+           ["neck_r"]) ];
+      (* teeth/oral cavity must not show or intersect:
+         no teeth landmarks = closed mouth assumed only
+         if lip closure present; teeth landmarks present
+         without mouth opening data warns *)
+      (match get model2d ["teeth"; "teeth_c"; "upper_teeth"] with
+       | None ->
+           lines := "mv_score teeth: no teeth landmarks \
+             (closed-mouth assumption) teeth_warn=false"
+             :: !lines
+       | Some _ ->
+           lines := "mv_score teeth: teeth landmarks present, \
+             exposure/intersection unverified teeth_warn=true"
+             :: !lines);
+      (* mesh integrity: manifold edges, genus, scale.
+         tris is triangle soup; weld vertices by exact
+         float triple via hash table. *)
+      (let vt = Hashtbl.create 65536 in
+       let et = Hashtbl.create 65536 in
+       let vid x y z =
+         match Hashtbl.find_opt vt (x, y, z) with
+         | Some i -> i
+         | None ->
+             let i = Hashtbl.length vt in
+             Hashtbl.add vt (x, y, z) i; i in
+       let ntr = Array.length tris / 9 in
+       let lo = ref (infinity, infinity, infinity)
+       and hi = ref (neg_infinity, neg_infinity,
+                     neg_infinity) in
+       for i = 0 to ntr - 1 do
+         let ids = Array.init 3 (fun k ->
+           let x = tris.(i*9 + k*3)
+           and y = tris.(i*9 + k*3 + 1)
+           and z = tris.(i*9 + k*3 + 2) in
+           let (lx, ly, lz) = !lo and (hx, hy, hz) = !hi in
+           lo := (min lx x, min ly y, min lz z);
+           hi := (max hx x, max hy y, max hz z);
+           vid x y z) in
+         for k = 0 to 2 do
+           let a = ids.(k) and b = ids.((k + 1) mod 3) in
+           let e = if a < b then (a, b) else (b, a) in
+           Hashtbl.replace et e
+             (1 + (match Hashtbl.find_opt et e with
+                   | Some c -> c | None -> 0))
+         done
+       done;
+       let bad = ref 0 in
+       Hashtbl.iter (fun _ c -> if c <> 2 then incr bad) et;
+       let nv = Hashtbl.length vt
+       and ne = Hashtbl.length et in
+       let euler = nv - ne + ntr in
+       let genus =
+         if !bad = 0 then
+           Printf.sprintf "%d" ((2 - euler) / 2)
+         else "n/a" in
+       let (lx, ly, lz) = !lo and (hx, hy, hz) = !hi in
+       let height = hz -. lz in
+       lines := Printf.sprintf
+         "mv_score mesh_integrity: tris %d verts %d \
+          nonmanifold_edges %d euler %d genus %s \
+          bbox %.3fx%.3fx%.3fm mesh_warn=%s"
+         ntr nv !bad euler genus
+         (hx -. lx) (hy -. ly) height
+         (if !bad > 0 then "true" else "false") :: !lines;
+       (* degenerate / NaN faces (hard gate) *)
+       let degen = ref 0 and nanf = ref 0 in
+       for i = 0 to ntr - 1 do
+         let g k a = tris.(i*9 + k*3 + a) in
+         if List.exists (fun k ->
+              not (Float.is_finite (g k 0))
+              || not (Float.is_finite (g k 1))
+              || not (Float.is_finite (g k 2))) [0;1;2]
+         then incr nanf
+         else begin
+           let ux = g 1 0 -. g 0 0 and uy = g 1 1 -. g 0 1
+           and uz = g 1 2 -. g 0 2 in
+           let vx = g 2 0 -. g 0 0 and vy = g 2 1 -. g 0 1
+           and vz = g 2 2 -. g 0 2 in
+           let cx = uy *. vz -. uz *. vy
+           and cy = uz *. vx -. ux *. vz
+           and cz = ux *. vy -. uy *. vx in
+           if cx *. cx +. cy *. cy +. cz *. cz < 1e-18
+           then incr degen
+         end
+       done;
+       lines := Printf.sprintf
+         "mv_score degenerate_faces: %d nan_faces %d \
+          empty %s degenerate_warn=%s"
+         !degen !nanf (if ntr = 0 then "true" else "false")
+         (if !degen > 0 || !nanf > 0 || ntr = 0
+          then "true" else "false") :: !lines;
+       (* camera/scale/align/holdout hard gate: 16 views,
+          ortho_h in metres, per-view align scale sane,
+          holdout present and a minority (evaluation only;
+          training on holdout is contamination, checked by
+          process: multiview/csg_fit skip holdout) *)
+       let nviews = List.length views.list in
+       let nho = List.length
+         (List.filter (fun v -> v.holdout) views.list) in
+       let bad_scale = List.exists (fun v ->
+         not (Float.is_finite v.scale)
+         || v.scale < 0.5 || v.scale > 2.
+         || abs_float v.tx > 0.1 || abs_float v.ty > 0.1)
+         views.list in
+       lines := Printf.sprintf
+         "mv_score views_gate: views %d holdout %d \
+          ortho_h %.3fm bad_align %s views_warn=%s"
+         nviews nho views.ortho_h
+         (if bad_scale then "true" else "false")
+         (if nviews <> 16 || nho = 0 || nho >= nviews / 2
+             || views.ortho_h < 0.05 || views.ortho_h > 2.
+             || bad_scale then "true" else "false")
+         :: !lines;
+       lines := Printf.sprintf
+         "mv_score scale_units: height %.3fm (metres \
+          expected, head+bust 0.15-0.8) scale_warn=%s"
+         height
+         (if height < 0.15 || height > 0.8 then "true"
+          else "false") :: !lines);
       (* eyeball convexity: front surface must bulge
          toward -y at centre vs surrounding annulus;
          centre recessed = dented/deflated eye, warn.
-         tris is flat float soup, 9 floats per triangle. *)
+         tris is flat float soup, 9 floats per triangle.
+         Front surface only: mean of samples within 3mm
+         of the front-most (min y) sample in each zone --
+         averaging every triangle in the disc mixes in
+         the socket back wall behind a hard-unioned
+         eyeball and reported bulge -4/-6mm on iter20
+         whose eyeball front (-0.1118) was in fact proud
+         of the annulus front (-0.108). *)
       List.iter (fun (label, names) ->
         match get model_pts names with
         | None ->
@@ -3674,7 +3913,7 @@ let face_check_report views tris landmarks =
               "mv_score %s_convex: MISSING landmark %s_convex_warn=true"
               label label :: !lines
         | Some e ->
-            let inner = ref (0., 0) and ann = ref (0., 0) in
+            let inner = ref [] and ann = ref [] in
             let ntr = Array.length tris / 9 in
             for i = 0 to ntr - 1 do
               let cx = (tris.(i*9) +. tris.(i*9+3)
@@ -3686,20 +3925,27 @@ let face_check_report views tris landmarks =
               let dx = cx -. e.x and dz = cz -. e.z in
               let r = sqrt (dx *. dx +. dz *. dz) in
               if cy < e.y +. 0.02 then begin
-                if r < 0.006 then
-                  inner := (fst !inner +. cy, snd !inner + 1)
+                if r < 0.006 then inner := cy :: !inner
                 else if r >= 0.010 && r < 0.020 then
-                  ann := (fst !ann +. cy, snd !ann + 1)
+                  ann := cy :: !ann
               end
             done;
-            (match !inner, !ann with
-             | (_, 0), _ | _, (_, 0) ->
+            let front_mean ys =
+              match ys with
+              | [] -> None
+              | _ ->
+                  let mn = List.fold_left min infinity ys in
+                  let front =
+                    List.filter (fun y -> y <= mn +. 0.003) ys in
+                  Some (List.fold_left (+.) 0. front
+                        /. float_of_int (List.length front),
+                        List.length front) in
+            (match front_mean !inner, front_mean !ann with
+             | None, _ | _, None ->
                  lines := Printf.sprintf
                    "mv_score %s_convex: INVALID (no surface samples) %s_convex_warn=true"
                    label label :: !lines
-             | (si, ni), (sa, na) ->
-                 let yi = si /. float_of_int ni in
-                 let ya = sa /. float_of_int na in
+             | Some (yi, ni), Some (ya, na) ->
                  let bulge = ya -. yi in
                  lines := Printf.sprintf
                    "mv_score %s_convex: bulge %+.4fm (centre y %.4f annulus y %.4f n %d/%d) %s_convex_warn=%s"

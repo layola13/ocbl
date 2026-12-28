@@ -1,0 +1,1 @@
+a = load("iter20.obj") | mv_score("views/views_aligned.json", shade=true, regions="lm20.json", overlay="iter20_ov.png")

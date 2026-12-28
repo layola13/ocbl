@@ -40,3 +40,33 @@ named primitive tree, mouth landmark-guided depth.
 Files: iter16-19.png comparison grids, *.pipe, make_views.py,
 align_views.py, hull2.py, lm.json, views/views*.json.
 Large .obj/.pgm/.npy not committed.
+
+## iter20 (2026-12-28, measured-76 constraints)
+iter17 + remesh + face() at measured scale (W=0.165m:
+IPD 0.412W, eye 0.181x0.066W, nose_w 0.197W, mouth
+0.332W, ear 0.290x0.091W ear_z measured) + multiview40.
+Eyeball now true sphere r=0.42*eye_w hard-unioned last;
+convexity check fixed to front-surface mean (was mixing
+socket back wall). Bulge -14.8/-17.3mm (iter17) ->
++4.9/+3.3mm, no warn. Nostrils/brows/ears/mouth
+corners/alae/cheeks/temples/jaw/iris/pupil/eyelid/lash/
+ear-inner/shoulders pair checks all pass; midline
+chin/philtrum/lip/nose-bridge/hairline/occiput/neck
+pass; continuity forehead/nose/jawline/cheek-temple/
+neck-shoulder pass; teeth closed-mouth; degenerate 0,
+NaN 0; views_gate pass (16 views, holdout 3).
+Mesh integrity WARN: nonmanifold_edges 61, euler -11,
+genus n/a (target genus 0, nostril dimples blind).
+IoU train 0.8961 / holdout 0.8707, chamfer 4.35px,
+composite 0.393, grad 0.042 -- slightly below iter17
+0.8980/0.8715 (revoxelisation at cell 3.2mm; multiview
+120 steps accepted 3, no gain). Acceptance gate
+0.946/0.891 NOT met. Jev separate score: expected
+79.9/100 (text-metric calibre), NOT 95.
+Proportions vs measured by construction at head-width
+calibre; mv_score proportions still normalise by full
+silhouette bbox (hair/shoulders) and warn -60% etc --
+calibre artefact, recorded in docs.
+Extended constraint checklist + coordinate/provenance/
+hard-alarm/soft-L/acceptance: docs/head-constraints.md.
+Files: iter20.pipe, lm20.json, iter20.png, score20.pipe.
