@@ -35,7 +35,7 @@ let () =
     if p <> 7 then Bytes.set_uint16_be d (2*p) 2250;
     Bytes.set_uint8 normals (3*p) 255
   done done;
-  let v = {name="front"; holdout=false; cam; width=8; height=8; x0=1; y0=1;
+  let v = {name="front"; holdout=false; align_px=0; cam; width=8; height=8; x0=1; y0=1;
            mask; edge=C.contour mask; depth=Some (d,0.001);
            normal=Some normals; landmarks=[0,5.,2.]} in
   let m = measure vs tris (Gaussian.raster_vertices vs)

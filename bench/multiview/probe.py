@@ -70,6 +70,36 @@ def sheets(d):
     print("PASS sheet thresholds, grid, ROI, exact and nested contours")
 
 
+def registration(d):
+    # The square extends across one ROI border before alignment. Incoming
+    # pixels must be available when the projected geometry shifts right.
+    png(d/"shift.png", 64, 64, lambda x, y: bytes([
+        255 if 21 <= x < 53 and 13 <= y < 45 else 0]))
+    view = dict(pos=[0, -4, 0], look=[0, 0, 0], ortho_h=4, mask="shift.png",
+                roi=[20, 5, 40, 50], align_px=8)
+    manifest, report, script = d/"shift.json", d/"alignment.json", d/"align.pipe"
+    script.write_text(f'a=box(2) | multiview("{manifest}",steps=4,report="{report}")\n')
+
+    def score(obj):
+        manifest.write_text(json.dumps(dict(views=[obj, dict(obj, holdout=True)])))
+        run("eval", script)
+        return json.loads(report.read_text())
+
+    measured = score(view)
+    aligned, held = measured["registration"]
+    assert aligned["shift_px"] == [5, -3] and held["shift_px"] == [0, 0]
+    assert measured["train_iou_registered"] == 1 and measured["accepted_steps"] == 0
+    assert measured["holdout_iou_before"] == measured["holdout_iou_after"] < 1
+    limited = score(dict(view, align_px=2))
+    assert limited["registration"][0]["shift_px"] == [2, -2]
+    assert limited["train_iou_registered"] < 1
+    perspective = dict(view, fov=45)
+    del perspective["ortho_h"]
+    manifest.write_text(json.dumps(dict(views=[perspective])))
+    run("eval", script, error="align_px requires ortho_h")
+    print("PASS bounded camera shift, overscan and isolated holdout")
+
+
 def geometry(d):
     png(d/"disk.png", 96, 96, lambda x, y: bytes([
         255 if (x-47.5)**2 + (y-47.5)**2 < 32**2 else 0]))
@@ -154,5 +184,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         obj_indices(Path(tmp))
         sheets(Path(tmp))
+        registration(Path(tmp))
         geometry(Path(tmp))
         channels_and_follow(Path(tmp))

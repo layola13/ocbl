@@ -73,6 +73,7 @@ its edge, so leave a margin around the geometry being fitted.
 | `depth`, `depth_scale` | Optional grayscale PNG16 with positive camera-forward Z. Raw 0 is invalid. Multiply samples by the required scale to get model units (0.001 for mm samples on a metre model). |
 | `normal` | Optional camera-space RGB8 in right, up, toward camera axes, decoded as 2×RGB/255−1 then normalized. Near-zero vectors skipped. Tangent-space maps need conversion first. |
 | `landmarks` | Optional list of `[vertex_index,u,v]` observations. Zero-based vertex in this mesh. Coordinates in the full tile, top left origin, pixel centres at half-integers. Include only visible landmarks. |
+| `align_px` | Optional integer 0–32 (default 0). Search that many pixels in each direction for a framing offset on an orthographic training camera. |
 | `holdout` | Boolean, default false. At least one training view is required. |
 
 Mask, depth and normals must have the same pixel dimensions and
@@ -81,6 +82,27 @@ supports up to 128 frames and 64 MP of distinct source images.
 Use true linear Z for fitting. A contrast-adjusted 8-bit depth
 preview is suitable for `bob compare` only. Camera pose and scale
 must be provided externally.
+
+### Optional framing correction
+
+For a roughly framed orthographic view set e.g. `"align_px":12`.
+Before moving the mesh, the solver scans integer screen translations
+within ±12 pixels on both axes. It includes pixels just outside the
+ROI, chooses the highest mask IoU (smallest shift on ties), and keeps
+the change only if the training loss for that view improves. The
+camera moves parallel to the image plane. Rotation, scale, the input
+manifest and all holdout cameras stay fixed. Use zero on trusted
+cameras. Perspective views require zero.
+
+JSON separates original `train_iou_before`, camera-only
+`train_iou_registered` and final `train_iou_after`. The loss history
+starts after registration. Each `registration` entry records
+`shift_px` (right, down positive), IoU, and the resulting
+`camera_pos` and `camera_look` (a point one unit forward). Copy
+those into `pos` and `look` with alignment disabled to reuse a camera.
+With `steps=0` a requested camera search still runs without editing
+the mesh. Check `holdout_iou_before` and `holdout_iou_after` for
+independent performance, or null if no views were reserved.
 
 ### How updates work
 

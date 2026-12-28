@@ -90,6 +90,7 @@ let compare_sheets ~decode ~grid:(cols,rows) ~roi ~mask_min ~depth_min a b =
 type view = {
   name : string;
   holdout : bool;
+  align_px : int;
   cam : Gaussian.camera;
   width : int; height : int;
   x0 : int; y0 : int;
@@ -156,6 +157,10 @@ let load_views ~decode ~nv path =
       | Some f,None when f>0. && f<180. -> f,0.
       | None,Some h when h>0. -> 60.,h
       | _ -> fail "give either fov (0..180 exclusive) or positive ortho_h" in
+    let align_px = default "align_px" int 0 in
+    if align_px<0 || align_px>32 || width+2*align_px>16384 ||
+       height+2*align_px>16384 then fail "align_px must be 0..32 and fit the raster";
+    if align_px>0 && ortho_h=0. then fail "align_px requires ortho_h";
     let cam = Gaussian.camera_of ~pos ~look ~fov_deg ~ortho_h ~h:height in
     let plane kind stride file =
       let src = image kind file in
@@ -178,7 +183,7 @@ let load_views ~decode ~nv path =
           then fail "landmark outside mesh or image";
           i,u,v
       | _ -> fail "expected landmark [vertex,u,v]") (default "landmarks" list []) in
-    {name;holdout;cam;width;height;x0;y0;mask;edge=C.contour mask;
+    {name;holdout;align_px;cam;width;height;x0;y0;mask;edge=C.contour mask;
      depth;normal;landmarks} in
   let json = J.parse_exn (read_binary path) in
   match J.find "views" json with
@@ -367,6 +372,64 @@ let loss diag (v,m) =
   1. -. c.iou +. (c.chamfer_px +. m.landmark_rmse) /. pixels
   +. m.depth_rmse /. diag
 
+(* A bounded translation for approximate orthographic framing. Rasterize
+   once with overscan, then intersect horizontal runs with the reference
+   using row prefix sums. Each offset uses the same fixed reference ROI.
+   Moving the camera along right/up is exact for an orthographic camera. *)
+let best_shift ~radius ~reference:(r:C.mask) ~foreground =
+  let w = r.w and h = r.h and stride = r.w+1 in
+  let prefix = Array.make (stride*h) 0 in
+  for y=0 to h-1 do
+    for x=0 to w-1 do
+      let k = y*stride+x in
+      prefix.(k+1) <- prefix.(k) + Bool.to_int r.px.(y*w+x)
+    done
+  done;
+  let area = C.mask_count r in
+  let runs = Array.init (h+2*radius) (fun j ->
+    let spans = ref [] and start = ref None in
+    for x = -radius to w+radius do
+      let inside = x<w+radius && foreground x (j-radius) in
+      match !start,inside with
+      | None,true -> start := Some x
+      | Some a,false -> spans := (a,x)::!spans; start := None
+      | _ -> ()
+    done;
+    !spans) in
+  let best = ref (-1.) and xbest = ref 0 and ybest = ref 0 in
+  for dy = -radius to radius do
+    for dx = -radius to radius do
+      let total = ref 0 and common = ref 0 in
+      for y=0 to h-1 do
+        let off = y*stride in
+        List.iter (fun (l,u) ->
+          let a = max 0 (l+dx) and b = min w (u+dx) in
+          if a<b then begin
+            total := !total + b-a;
+            common := !common + prefix.(off+b) - prefix.(off+a)
+          end) runs.(y+radius-dy)
+      done;
+      let iou = float !common /. float (area + !total - !common) in
+      if iou > !best || (iou = !best &&
+          dx*dx+dy*dy < !xbest * !xbest + !ybest * !ybest) then begin
+        best := iou; xbest := dx; ybest := dy
+      end
+    done
+  done;
+  !xbest,!ybest
+
+let register packed faces v =
+  let radius = v.align_px in
+  let w = v.width+2*radius and h = v.height+2*radius in
+  let padded = {v.cam with ortho_h=v.cam.ortho_h *. float h /. float v.height} in
+  let ids,_ = Gaussian.raster_buffers packed faces [||] padded ~w ~h ~bg:zero in
+  let foreground x y =
+    let i = (y+radius+v.y0)*w + x+radius+v.x0 in
+    Bytes.get_int32_ne ids (4*i) <> 0l in
+  let dx,dy = best_shift ~radius ~reference:v.mask ~foreground in
+  let shift = screen_delta v 1. (float dx) (float dy) in
+  {v with cam={v.cam with pos=sub v.cam.pos shift}}, (dx,dy)
+
 let fit ~steps ~strength (m:Mesh.mesh) views =
   if steps<0 || steps>100 then fail "steps must be in 0..100";
   if not (strength>0. && strength<=1.) then fail "strength must be in (0,1]";
@@ -392,7 +455,17 @@ let fit ~steps ~strength (m:Mesh.mesh) views =
   let usable (v,ms) =
     Float.is_finite (loss diag (v,ms)) && (v.depth=None || ms.depth_n>0) in
   let before = measure_all m.verts views in
-  let initial = training before in
+  let packed = lazy (Gaussian.raster_vertices m.verts) in
+  let registered,offsets = List.split (List.map (fun ((v,_) as start) ->
+    if v.holdout || v.align_px=0 then start,(0,0) else
+    let moved,shift = register (Lazy.force packed) faces v in
+    if shift=(0,0) then start,shift else
+    let candidate = moved,measure m.verts tris (Lazy.force packed) faces moved in
+    if usable candidate && (not (usable start) || loss diag candidate < loss diag start)
+    then candidate,shift else start,(0,0)) before) in
+  let views = List.map fst registered in
+  let train = List.filter (fun v -> not v.holdout) views in
+  let initial = training registered in
   List.iter (fun (v,ms) ->
     if not (usable (v,ms)) then
       fail "view %s: no visible mesh or no valid overlapping depth" v.name) initial;
@@ -425,13 +498,26 @@ let fit ~steps ~strength (m:Mesh.mesh) views =
     in try_step 0 strength in
   let start = objective initial in
   let verts,accepted,history = loop 0 m.verts start [start] in
-  let after = if accepted=0 then before else measure_all verts views in
+  let after = if accepted=0 then registered else measure_all verts views in
   let summary results =
     let all = training results in
     mean (fun (_,ms) -> ms.contour.iou) all in
   let rows results = J.Array (List.map (fun (v,ms) -> measurement_json v ms) results) in
   let a = summary before and b = summary after in
+  let held results =
+    match List.filter (fun (v,_) -> v.holdout) results with
+    | [] -> J.Null
+    | xs -> number (mean (fun (_,m) -> m.contour.iou) xs) in
+  let alignments = List.map2 (fun (v,ms) (dx,dy) ->
+    let x = v.cam.pos and target = add v.cam.pos v.cam.fwd in
+    J.Object ["view",J.String v.name; "shift_px",J.Array [count dx;count dy];
+              "camera_pos",J.Array [number x.x;number x.y;number x.z];
+              "camera_look",J.Array [number target.x;number target.y;number target.z];
+              "iou",number ms.contour.iou]) registered offsets in
   let report = J.Object [
+    "registration",J.Array alignments;
+    "train_iou_registered",number (summary registered);
+    "holdout_iou_before",held before; "holdout_iou_after",held after;
     "train",count (List.length train); "holdout",count (List.length views - List.length train);
     "accepted_steps",count accepted; "loss",J.Array (List.rev_map number history);
     "train_iou_before",number a; "train_iou_after",number b;
@@ -440,4 +526,7 @@ let fit ~steps ~strength (m:Mesh.mesh) views =
       "multiview: train=%d holdout=%d accepted=%d/%d IoU=%.6f->%.6f loss=%.6g->%.6g"
       (List.length train) (List.length views - List.length train)
       accepted steps a b start (List.hd history) in
+  let msg = if List.exists (fun v -> v.align_px>0 && not v.holdout) views
+    then msg ^ Printf.sprintf " registered_iou=%.6f" (summary registered)
+    else msg in
   (if accepted=0 then m else {m with verts}), report, msg
