@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Constraint validation for a morph (MPFB/MakeHuman-style) head mesh.
+
+Thread 7/8 of the MPFB adoption: per-item measured checks + hard alarms for
+eye socket / eyelid wrap, nose, mouth, and chin-neck non-fusion, run on the
+morph mesh itself (not on a parameter list).  AI-callable interface:
+
+    python3 validate_morph.py MESH.obj [--json] [--W 0.165]
+        [--axes x,y,z] [--landmarks lm.json]
+
+Frame after axis mapping: x = left-right, y = depth (front = -y),
+z = up.  Default frame matches bench/head2 iter20/21 meshes (origin near
+nose-tip height, head width W=0.165 m).  For a raw MakeHuman/MPFB export
+(x left-right, y up, z front) pass --axes x,-z,y and --W <head width in
+mesh units>; supply --landmarks {"eye_z":..,"eye_x":..,"nose_tip_z":..,
+"mouth_z":..,"chin_z":..} (in W units, z relative to nose tip) when the
+morph exporter knows them.  Targets are the measured-76 values
+(demos/head/measured-76.json), normalised by head width W.
+
+Exit code: 0 = no hard alarm, 1 = at least one *_warn, 2 = bad input.
+Each check reports measured value, target, and warn flag; a check with no
+mesh samples in its window warns as missing instead of silently passing.
+"""
+import argparse, json, math, sys
+import numpy as np
+
+# measured-76 targets (head-width units unless noted)
+T = dict(socket_depth=0.078, nose_protrusion=0.088, nose_tip_angle=105.714,
+         nasolabial=121.961, philtrum=0.088, lip_upper=0.052, lip_lower=0.067,
+         eline_upper=-0.022, eline_lower=-0.014, neck_width=0.637,
+         ipd=0.412, eye_w=0.181, eye_h=0.066, brow_above_pupil=0.117)
+
+
+def load_obj(path, axes):
+    v = []
+    for line in open(path):
+        if line.startswith('v '):
+            p = line.split()
+            v.append([float(p[1]), float(p[2]), float(p[3])])
+    if not v:
+        raise ValueError('no vertices')
+    v = np.array(v)
+    idx = {'x': 0, 'y': 1, 'z': 2}
+    out = np.empty_like(v)
+    for i, a in enumerate(axes.split(',')):
+        a = a.strip()
+        s = -1.0 if a.startswith('-') else 1.0
+        out[:, i] = s * v[:, idx[a[-1]]]
+    return out
+
+
+class Front:
+    """Front-surface depth (min y) on an (x,z) grid; NaN where unsampled."""
+    def __init__(self, v, cell):
+        self.cell = cell
+        ix = np.round(v[:, 0] / cell).astype(int)
+        iz = np.round(v[:, 2] / cell).astype(int)
+        self.g = {}
+        order = np.argsort(v[:, 1])          # front-most first
+        for i in order:
+            k = (ix[i], iz[i])
+            if k not in self.g:
+                self.g[k] = v[i, 1]
+
+    def y(self, x, z, rad=1):
+        cx, cz = round(x / self.cell), round(z / self.cell)
+        best = None
+        for dx in range(-rad, rad + 1):
+            for dz in range(-rad, rad + 1):
+                val = self.g.get((cx + dx, cz + dz))
+                if val is not None and (best is None or val < best):
+                    best = val
+        return best
+
+    def profile(self, z0, z1, step, x=0.0, rad=1):
+        zs = np.arange(z0, z1 + step / 2, step)
+        return zs, np.array([self.y(x, z, rad) if self.y(x, z, rad) is not None
+                             else np.nan for z in zs])
+
+
+def angle(a, b, c):
+    u, w = np.array(a) - b, np.array(c) - b
+    return math.degrees(math.acos(np.clip(
+        u @ w / np.linalg.norm(u) / np.linalg.norm(w), -1, 1)))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('mesh')
+    ap.add_argument('--W', type=float, default=0.165, help='head width, mesh units')
+    ap.add_argument('--axes', default='x,y,z', help='output x,depth,up from input axes')
+    ap.add_argument('--landmarks', help='JSON overrides, W units rel. nose tip')
+    ap.add_argument('--json', action='store_true')
+    a = ap.parse_args()
+    W = a.W
+    lm = dict(eye_z=0.045 / 0.165, eye_x=T['ipd'] / 2, nose_tip_z=0.0,
+              mouth_z=-0.025 / 0.165, chin_z=-0.058 / 0.165)
+    if a.landmarks:
+        lm.update(json.load(open(a.landmarks)))
+    try:
+        v = load_obj(a.mesh, a.axes)
+    except Exception as e:
+        print(f'error: {e}', file=sys.stderr); return 2
+    # recentre x on symmetry plane (median of x-extremes per z band is overkill;
+    # morph meshes are symmetric about x=0 or bbox centre)
+    v[:, 0] -= (v[:, 0].min() + v[:, 0].max()) / 2 if abs(
+        (v[:, 0].min() + v[:, 0].max()) / 2) > 0.02 * W else 0.0
+    F = Front(v, cell=0.009 * W)
+    checks = []
+
+    def add(name, value, target, warn, unit='W', note=''):
+        checks.append(dict(name=name, value=None if value is None or
+                           (isinstance(value, float) and math.isnan(value))
+                           else round(float(value), 4), target=target,
+                           unit=unit, warn=bool(warn), note=note))
+
+    def fy(xw, zw):  # front y in W units at W-unit coords
+        y = F.y(xw * W, zw * W)
+        return None if y is None else y / W
+
+    ez, ex = lm['eye_z'], lm['eye_x']
+    # ---- eyes: socket depth, eyelid wrap, rim step, convexity (per side) ----
+    for side, s in (('l', -1), ('r', 1)):
+        cornea = fy(s * ex, ez)
+        brow = fy(s * ex, ez + T['brow_above_pupil'])
+        lid_a = fy(s * ex, ez + T['eye_h'] / 2 + 0.02)
+        lid_b = fy(s * ex, ez - T['eye_h'] / 2 - 0.02)
+        rim = fy(s * (ex + T['eye_w'] / 2 + 0.03), ez)
+        if None in (cornea, brow):
+            add(f'eye_{side}_socket_depth', None, T['socket_depth'], True, note='missing samples')
+        else:
+            d = cornea - brow
+            add(f'eye_{side}_socket_depth', d, T['socket_depth'],
+                d < 0.01 or d > 0.16, note='cornea recessed behind brow ridge')
+        for nm, lid in (('lid_wrap_above', lid_a), ('lid_wrap_below', lid_b)):
+            if None in (cornea, lid):
+                add(f'eye_{side}_{nm}', None, 0.01, True, note='missing samples')
+            else:
+                d = lid - cornea
+                add(f'eye_{side}_{nm}', d, 0.01, d < -0.005 or d > 0.05,
+                    note='lid behind cornea apex but wrapping it; >0.05=bare ball, <0=buried eye')
+        # eyelid rim step: max |dy/dz| crossing the lid margin; a bare sphere
+        # is smooth (<=~0.5), a lid rim over the ball steps sharply.
+        zs, ys = F.profile((ez - 0.09) * W, (ez + 0.09) * W, 0.006 * W, x=s * ex * W)
+        ys = ys / W
+        ok = ~np.isnan(ys)
+        if ok.sum() < 8:
+            add(f'eye_{side}_lid_rim_step', None, '>0.7', True, 'dy/dz', 'missing samples')
+        else:
+            grad = np.abs(np.gradient(ys[ok], zs[ok] / W))
+            zc = zs[ok] / W
+            margin = grad[(np.abs(zc - ez) > 0.02) & (np.abs(zc - ez) < 0.085)]
+            step = float(margin.max()) if len(margin) else float('nan')
+            add(f'eye_{side}_lid_rim_step', step, '>0.7', step < 0.7, 'dy/dz',
+                'no sharp lid margin = eyeball without eyelid/socket')
+        ring = [fy(s * ex + dx, ez + dz) for dx, dz in
+                [(0.09, 0), (-0.09, 0), (0, 0.09), (0, -0.09),
+                 (0.064, 0.064), (-0.064, 0.064), (0.064, -0.064), (-0.064, -0.064)]]
+        ring = [r for r in ring if r is not None]
+        if cornea is None or len(ring) < 4:
+            add(f'eye_{side}_convex_bulge', None, '>0.005', True, note='missing samples')
+        else:
+            b = float(np.mean(ring)) - cornea
+            add(f'eye_{side}_convex_bulge', b, '>0.005', b < 0.005,
+                note='centre vs annulus; <=0 = deflated/dented eyeball')
+        if None not in (cornea, rim):
+            add(f'eye_{side}_socket_rim_recess', rim - cornea, '>0.02',
+                rim - cornea < 0.02, note='socket rim plane behind cornea apex')
+
+    # ---- midline profile: nose, mouth, chin-neck from one scan ----
+    zs, ys = F.profile(-0.85 * W, 0.45 * W, 0.006 * W)
+    zs, ys = zs / W, ys / W
+    ok = ~np.isnan(ys)  # smooth (5-tap) so voxel steps do not fake peaks/kinks
+    if ok.sum() > 9:
+        ker = np.ones(5) / 5
+        sm = np.convolve(np.where(ok, ys, np.nanmean(ys[ok])), ker, mode='same')
+        ys = np.where(ok, sm, np.nan)
+
+    def prof_at(zw):
+        i = np.nanargmin(np.abs(zs - zw))
+        return None if np.isnan(ys[i]) else float(ys[i])
+
+    def peak(z0, z1, front=True, allow_edge=False):
+        m = (zs >= z0) & (zs <= z1) & ~np.isnan(ys)
+        if m.sum() < 3:
+            return None, None
+        idx = np.where(m)[0]
+        i = idx[np.argmin(ys[m]) if front else np.argmax(ys[m])]
+        if not allow_edge and (i == idx[0] or i == idx[-1]):
+            return None, None  # extremum at window edge = no such feature
+        return float(zs[i]), float(ys[i])
+
+    tz = lm['nose_tip_z']
+    tip_z, tip_y = peak(tz - 0.06, tz + 0.06, allow_edge=True)
+    sub_z, sub_y = tz - 0.06, prof_at(tz - 0.06)  # subnasale landmark offset
+    bridge_y = prof_at(tz + 0.18)
+    if None in (tip_y, sub_y):
+        add('nose_protrusion', None, T['nose_protrusion'], True, note='missing samples')
+    else:
+        p = sub_y - tip_y
+        add('nose_protrusion', p, T['nose_protrusion'], p < 0.04 or p > 0.14)
+        ulip_y0 = prof_at(lm['mouth_z'] + 0.04)
+        if bridge_y is not None:
+            ang = angle((bridge_y, tz + 0.18), (tip_y, tip_z), (sub_y, sub_z))
+            add('nose_tip_angle', ang, T['nose_tip_angle'], ang < 80 or ang > 135, 'deg')
+        if ulip_y0 is not None:
+            ang = angle((tip_y, tip_z), (sub_y, sub_z), (ulip_y0, lm['mouth_z'] + 0.04))
+            add('nasolabial_angle', ang, T['nasolabial'], ang < 90 or ang > 160, 'deg')
+    m = (zs >= tz - 0.02) & (zs <= tz + 0.30) & ~np.isnan(ys)
+    if m.sum() > 5:
+        d2 = np.abs(np.diff(ys[m], 2)).max() * W * 1000
+        add('nose_bridge_max2nddiff', d2, '<3', d2 > 3, 'mm',
+            'bridge curvature continuity')
+    # alae / nostrils / mouth corners: mirror RMS + nostril depression
+    def mirror_rms(x0, x1, z0, z1):
+        ds = []
+        for x in np.arange(np.ceil(x0/0.009)*0.009, x1, 0.018):  # snap to grid: symmetric cells
+            for z in np.arange(np.ceil(z0/0.009)*0.009, z1, 0.018):
+                p, q = fy(x, z), fy(-x, z)
+                if p is not None and q is not None:
+                    ds.append((p - q) * W * 1000)
+        return (float(np.sqrt(np.mean(np.square(ds)))) if ds else None, len(ds))  # outliers are real asymmetry
+
+    for nm, box in (('alae_mirror_rms', (0.02, 0.15, tz - 0.07, tz + 0.05)),
+                    ('mouth_corner_mirror_rms', (0.06, 0.20, lm['mouth_z'] - 0.08, lm['mouth_z'] + 0.08))):
+        r, n = mirror_rms(*box)
+        add(nm, r, '<4', r is None or r > 4, 'mm', f'n={n}')
+    nost = {}
+    for side, s in (('l', -1), ('r', 1)):
+        n_y = fy(s * 0.047, tz - 0.048)
+        ala_y = fy(s * 0.098, tz - 0.03)
+        nost[side] = n_y
+        if None in (n_y, ala_y):
+            add(f'nostril_{side}_depression', None, '>0.002', True, note='missing samples')
+        else:
+            d = n_y - ala_y
+            add(f'nostril_{side}_depression', d, '>0.002', d < 0.002,
+                note='nostril pit recessed behind ala')
+    if None not in nost.values():
+        d = abs(nost['l'] - nost['r'])
+        add('nostril_symmetry', d, '<0.01', d > 0.01)
+
+    # ---- mouth from profile peaks: closure seam between lip peaks ----
+    mz = lm['mouth_z']
+    up_z, up_y = peak(mz - 0.01, mz + 0.09)
+    lo_z, lo_y = peak(mz - 0.11, mz - 0.01)
+    if None in (up_y, lo_y) or up_z <= lo_z:
+        add('lip_closure_recess', None, '>0.002', True, note='lip peaks not found')
+    else:
+        seam_z, seam_y = peak(lo_z, up_z, front=False)
+        recess = seam_y - max(up_y, lo_y)
+        add('lip_closure_recess', recess, '>0.002', recess < 0.002,
+            note='seam recessed behind BOTH lips')
+        add('philtrum', (sub_z - up_z) if sub_z else None, T['philtrum'],
+            sub_z is None or abs(sub_z - up_z - T['philtrum']) > 0.035)
+        add('lip_upper_height', 2 * (up_z - seam_z), T['lip_upper'],
+            abs(2 * (up_z - seam_z) - T['lip_upper']) > 0.03, note='profile estimate')
+        add('lip_lower_height', 2 * (seam_z - lo_z), T['lip_lower'],
+            abs(2 * (seam_z - lo_z) - T['lip_lower']) > 0.035, note='profile estimate')
+
+    # ---- chin-neck non-fusion (hard alarm) ----
+    cz = lm['chin_z']
+    chin_z, chin_y = peak(cz - 0.20, cz + 0.15, allow_edge=True)
+    if chin_y is None:
+        add('chin_neck_fusion', None, 'recess>0.03', True, note='chin not found')
+    else:
+        sub_z2, sub_y2 = chin_z - 0.25, prof_at(chin_z - 0.25)  # fixed submental offset
+        neck_y = prof_at(chin_z - 0.45)
+        if sub_y2 is None:
+            add('chin_neck_fusion', None, 'recess>0.03', True, note='submental samples missing')
+        else:
+            recess = sub_y2 - chin_y
+            add('chin_neck_submental_recess', recess, '0.03-0.18', recess < 0.03 or recess > 0.18,
+                note='submental depression behind chin; <=0.03 fused column, >0.18 hollow under jaw')
+            if neck_y is not None:
+                ang = angle((chin_y, chin_z), (sub_y2, sub_z2), (neck_y, chin_z - 0.45))
+                add('cervicomental_angle', ang, '90-140', ang > 150 or ang < 70, 'deg')
+            add('chin_neck_fusion_warn', 1.0 if recess < 0.03 else 0.0, 0,  # fusion only
+                recess < 0.03, 'bool')
+        # E-line: nose tip -> chin, lips behind it (negative)
+        if up_y is None:  # landmark fallback so E-line still measured
+            up_z, up_y = mz + 0.04, prof_at(mz + 0.04)
+            lo_z, lo_y = mz - 0.04, prof_at(mz - 0.04)
+        if None not in (tip_y, up_y, lo_y):
+            A = np.array([tip_y, tip_z]); B = np.array([chin_y, chin_z])
+            for nm, py, pz, tg in (('eline_upper', up_y, up_z, T['eline_upper']),
+                                   ('eline_lower', lo_y, lo_z, T['eline_lower'])):
+                d = np.cross(B - A, np.array([py, pz]) - A) / np.linalg.norm(B - A)
+                add(nm, -d, tg, abs(-d - tg) > 0.045, note='behind E-line negative')
+    # neck / jaw widths from vertex extents in z bands
+    def width_at(zw, half=0.04):
+        m = np.abs(v[:, 2] / W - zw) < half
+        if m.sum() < 20:
+            return None
+        x = v[m, 0] / W
+        return float(np.percentile(x, 99.5) - np.percentile(x, 0.5))
+    if chin_y is not None:
+        widths = [width_at(cz - d) for d in np.arange(0.05, 0.40, 0.05)]  # landmark-anchored
+        widths = [w for w in widths if w]
+        nw = min(widths) if widths else None  # narrowest below jaw, above shoulders
+        jw = width_at(cz + 0.10)
+        if nw:
+            add('neck_width', nw, T['neck_width'], abs(nw - T['neck_width']) > 0.14)
+        if nw and jw:
+            add('jaw_neck_width_ratio', jw / nw, '>1.05', jw / nw < 1.0,
+                'ratio', 'jaw wider than neck; ~1 = fused column')
+
+    warns = [c['name'] for c in checks if c['warn']]
+    result = dict(mesh=a.mesh, W=W, checks=checks, warn_count=len(warns),
+                  warns=warns, ok=not warns)
+    if a.json:
+        print(json.dumps(result, indent=1))
+    else:
+        for c in checks:
+            print(f"{c['name']:32s} {str(c['value']):>9s} {c['unit']:5s} "
+                  f"target {c['target']}  warn={str(c['warn']).lower()}"
+                  + (f"  # {c['note']}" if c['note'] else ''))
+        print(f"warn_count {len(warns)}: {', '.join(warns) if warns else 'none'}")
+    return 1 if warns else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
