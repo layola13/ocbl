@@ -71,18 +71,32 @@ def tube(points, radii, seg=14, squash_y=0.7):
 CAP_C = np.array([0, -0.042, 0.060]); CAP_R = np.array([0.089, 0.100, 0.106])
 
 def hairline_z(d):
-    # hairline by azimuth: front high, sides above ear, back low
+    # hairline by azimuth: front high, sides above ear, back low.
+    # Front edge is a natural curve, not a straight beanie rim:
+    # slight widow's peak dipping at centre, shallow recession
+    # arcs either side, then temples descending to wrap the
+    # temple band in front of the ears.
     yd = d[1]  # -1 front .. +1 back
+    x = abs(d[0]); f = max(0.0, -yd)
     return 0.046 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-        + 0.014 * max(0.0, -yd) * (1 - abs(d[0])) \
-        + 0.012 * abs(d[0]) * max(0.0, -yd) \
-        - 0.108 * abs(d[0]) ** 2.5 * (1 - abs(yd))  # sides lower over ears
+        + 0.014 * f * (1 - x) \
+        + 0.012 * x * f \
+        - 0.108 * x ** 2.5 * (1 - abs(yd)) \
+        - 0.010 * np.exp(-(x / 0.15) ** 2) * f \
+        + 0.007 * np.exp(-((x - 0.46) / 0.23) ** 2) * f \
+        - 0.022 * np.exp(-((x - 0.84) / 0.19) ** 2) * f
 
 def cap_point(d, lift=0.0):
     p = CAP_C + CAP_R * d * (1 + lift)
     # widen low sides: ellipsoid narrows below z 0.02 and
     # left the ears (x +-0.087 base) outside the cap
     p[0] *= 1 + 0.06 * np.clip((0.04 - p[2]) / 0.08, 0, 1) * abs(d[0])
+    # temple wrap: cap x-radius is under skin width at temple
+    # height, leaving a skin band above the ears; bulge the
+    # front-side quadrant out over the temples
+    temple = np.exp(-((abs(d[0]) - 0.78) / 0.28) ** 2) \
+        * max(0.0, -d[1]) * np.clip((0.11 - p[2]) / 0.09, 0, 1)
+    p[0] *= 1 + 0.055 * temple
     return p
 
 def hair_cap():
@@ -157,7 +171,14 @@ def hair_strands(xf, sc, n=800, seed=20261229):
             th = rng.uniform(-np.pi, np.pi)
         ph = float(np.interp(th, ths, phi_h))
         if rng.random() < 0.72:   # rooted at the hairline edge
-            phi0 = ph + rng.uniform(-0.01, 0.03)
+            # tips irregular along the curve: smooth per-azimuth
+            # wave (clusters of longer/shorter tips) + per-strand
+            # jitter, so the edge reads as hair, not a cut rim
+            wave = 0.020 * np.sin(7 * th + 1.7) \
+                + 0.013 * np.sin(13 * th + 0.4) \
+                + 0.008 * np.sin(23 * th + 2.9)
+            phi0 = ph + float(np.clip(
+                wave + rng.normal(0.010, 0.026), -0.055, 0.095))
         else:                     # scalp interior, top density
             phi0 = ph * rng.uniform(0.3, 0.85)
         d0 = np.array([np.sin(phi0) * np.cos(th),
@@ -481,11 +502,21 @@ def main():
     # x ~+-0.090 base, ear x max 0.087, bottom at ear mid height
     for _side in (1, -1):
         _pv, _pf = [], []
-        for _j, _z in enumerate(np.linspace(0.062, 0.014, 9)):
-            for _i, _y in enumerate(np.linspace(-0.088, 0.006, 13)):
-                _x = 0.0885 - 0.16 * ((_y + 0.041) / 0.055) ** 2 \
-                    - 0.05 * ((_z - 0.038) / 0.05) ** 2
-                _pv.append(xf([_side * max(_x, 0.078), _y, _z]))
+        for _j in range(9):
+            for _i, _y in enumerate(np.linspace(-0.098, 0.006, 13)):
+                # curved top edge: high over the temple at front,
+                # descending toward the ear (was a rectangle edge);
+                # bottom edge likewise rises at front so the panel
+                # tapers into the temple instead of a dark block
+                _ztop = 0.080 - 0.048 * ((_y + 0.098) / 0.104) ** 2
+                _zbot = 0.014 + 0.034 * max(0.0, (-0.045 - _y) / 0.053) ** 2
+                _z = _ztop + (_zbot - _ztop) * _j / 8
+                # hug the head ellipsoid: x falls toward front/
+                # top (steep fall + floor clamp made a flat sheet
+                # reading as a white rectangle from the side)
+                _x = 0.0895 - 0.055 * ((_y + 0.049) / 0.070) ** 2 \
+                    - 0.030 * ((_z - 0.038) / 0.060) ** 2
+                _pv.append(xf([_side * max(_x, 0.052), _y, _z]))
         for _j in range(8):
             for _i in range(12):
                 _pf.append([_j * 13 + _i, _j * 13 + _i + 1,

@@ -300,3 +300,28 @@ skin IoU, eye/brow measured errors, plaster sheet.
   band above ears, forehead largish, face longish/masculine,
   ponytail slab, nape/jaw skin flap spikes; not at 95 gate,
   not complete.
+
+## 2026-12-29 night 11: natural hairline curve, temple wrap
+- Hairline front edge is now a natural curve instead of a
+  straight beanie rim: slight widow's peak dipping at centre
+  (-0.010 gaussian, sigma 0.15 in direction-x), shallow
+  recession arcs either side (+0.007 at |x|~0.46), temples
+  descending (-0.022 at |x|~0.84) to wrap the temple band.
+- Temple wrap: cap_point bulges the front-side quadrant out
+  (+5.5% x at |dx|~0.78, front, below z 0.11) where cap radius
+  was under skin width and left a skin band above the ears;
+  side panels extended forward/up over the temple with curved
+  top AND bottom edges tapering into the temple, x hugging the
+  head ellipsoid (steep fall + floor clamp had made a flat
+  sheet reading as a white rectangle from the side, then a
+  dark block from the front; both fixed and re-rendered).
+- Strand tips irregular along the curve: per-azimuth smooth
+  wave (7/13/23 cycles) + per-strand jitter, root phi offset
+  clipped [-0.055, 0.095] (was uniform [-0.01, 0.03]).
+- Validator 0 warn at anchor W 0.1504; auto W 1 warn
+  (lip_closure_recess, pre-existing). IoU train 0.8079 /
+  holdout 0.8232 (params unchanged, assembly only).
+- Residuals: hair top still beanie-like silhouette, forehead
+  largish, face longish/masculine, ponytail slab with bare
+  core at back, nape/jaw skin flap spikes; not at 95 gate,
+  not complete.
