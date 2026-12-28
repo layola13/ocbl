@@ -154,6 +154,17 @@ closed outward-wound mesh. On a Gaussian layer use
 then `gaussian_follow()` to rebind splats after editing. The phase-3
 `gaussian_optimize("views.txt",...)` still uses its own colour manifest.
 
+### Head landmarks
+
+The [head landmark guide](HEAD_MARKERS.md) and
+[front view schematic](OCBl-Head-Markers-Front.png) use the subject's left and right.
+Keep each ID on the same physical point across views. Omit obscured points.
+
+The [annotation template](OCBl-Head-Markers-v1.template.json) defines
+20 base IDs and 26 optional IDs. Bind the IDs to your own mesh and
+write visible observations to `views[].landmarks` in your view manifest.
+The template alone has no camera data or mesh bindings.
+
 ### Focused checks
 
 ```sh

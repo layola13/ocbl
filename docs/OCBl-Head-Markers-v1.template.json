@@ -1,0 +1,400 @@
+{
+  "spec": "OCBl.HeadMarkers",
+  "version": "1.0",
+  "kind": "annotation_template",
+  "colors": {
+    "R": {
+      "hex": "#FF0000",
+      "rgb": [
+        255,
+        0,
+        0
+      ],
+      "meaning_zh": "五官和脸颊"
+    },
+    "B": {
+      "hex": "#0000FF",
+      "rgb": [
+        0,
+        0,
+        255
+      ],
+      "meaning_zh": "发际线、太阳穴、下颌和耳朵"
+    },
+    "G": {
+      "hex": "#00FF00",
+      "rgb": [
+        0,
+        255,
+        0
+      ],
+      "meaning_zh": "颈部和肩部"
+    }
+  },
+  "coordinates": {
+    "side": "subject_anatomical",
+    "mirror": false,
+    "origin": "top_left_edge",
+    "first_pixel_center": [
+      0.5,
+      0.5
+    ],
+    "axes": [
+      "right",
+      "down"
+    ],
+    "units": "px",
+    "space": "full_tile",
+    "tile_order": "row_major",
+    "tile_index_base": 1,
+    "vertex_index_base": 0
+  },
+  "annotation": {
+    "states": [
+      "visible",
+      "occluded",
+      "uncertain",
+      "outside",
+      "unlabeled"
+    ],
+    "export_states": [
+      "visible"
+    ],
+    "missing_uv": null,
+    "unique_key": [
+      "tile",
+      "id"
+    ],
+    "overlay": {
+      "format": "PNG RGBA8",
+      "background": "transparent",
+      "circle_diameter_px_at_384": 5,
+      "labels": false
+    }
+  },
+  "catalog": {
+    "R01": {
+      "label_zh": "右眼外角",
+      "side": "right",
+      "placement_zh": "上下眼睑在靠近太阳穴一侧的交点。避开眼线和睫毛。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R02": {
+      "label_zh": "左眼外角",
+      "side": "left",
+      "placement_zh": "上下眼睑在靠近太阳穴一侧的交点。避开眼线和睫毛。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R03": {
+      "label_zh": "右眼内角",
+      "side": "right",
+      "placement_zh": "靠近鼻梁的上下眼睑交点。不要取眼白中心。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R04": {
+      "label_zh": "左眼内角",
+      "side": "left",
+      "placement_zh": "靠近鼻梁的上下眼睑交点。不要取眼白中心。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R05": {
+      "label_zh": "鼻尖",
+      "side": "midline",
+      "placement_zh": "鼻头向前最突出的皮肤点。优先从侧面确认。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R06": {
+      "label_zh": "下巴底点",
+      "side": "midline",
+      "placement_zh": "下巴正中下缘的固定点。避开颈部阴影和喉部。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R07": {
+      "label_zh": "右嘴角",
+      "side": "right",
+      "placement_zh": "上下唇真正汇合处。不要延长到口角外的阴影。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R08": {
+      "label_zh": "左嘴角",
+      "side": "left",
+      "placement_zh": "上下唇真正汇合处。不要延长到口角外的阴影。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R09": {
+      "label_zh": "右眉峰",
+      "side": "right",
+      "placement_zh": "眉毛中轴的最高转折点。保持自然眉形。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R10": {
+      "label_zh": "左眉峰",
+      "side": "left",
+      "placement_zh": "眉毛中轴的最高转折点。保持自然眉形。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R11": {
+      "label_zh": "右眉尾",
+      "side": "right",
+      "placement_zh": "连续眉毛中轴的外侧末端。忽略零散眉毛。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R12": {
+      "label_zh": "左眉尾",
+      "side": "left",
+      "placement_zh": "连续眉毛中轴的外侧末端。忽略零散眉毛。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R13": {
+      "label_zh": "右脸颊",
+      "side": "right",
+      "placement_zh": "外眼角下方的颧部固定皮肤点。转头后追踪原点。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R14": {
+      "label_zh": "左脸颊",
+      "side": "left",
+      "placement_zh": "外眼角下方的颧部固定皮肤点。转头后追踪原点。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "B01": {
+      "label_zh": "右额角发际线",
+      "side": "right",
+      "placement_zh": "前额发际线向侧面转折处。避开浮动碎发。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "B02": {
+      "label_zh": "左额角发际线",
+      "side": "left",
+      "placement_zh": "前额发际线向侧面转折处。避开浮动碎发。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "B03": {
+      "label_zh": "右太阳穴",
+      "side": "right",
+      "placement_zh": "眉尾外上方、鬓角前的固定表面点。不要追逐剪影。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "B04": {
+      "label_zh": "左太阳穴",
+      "side": "left",
+      "placement_zh": "眉尾外上方、鬓角前的固定表面点。不要追逐剪影。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "B05": {
+      "label_zh": "右下颌角区",
+      "side": "right",
+      "placement_zh": "耳垂下前方的下颌转折区。先定皮肤点再跨图追踪。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "B06": {
+      "label_zh": "左下颌角区",
+      "side": "left",
+      "placement_zh": "耳垂下前方的下颌转折区。先定皮肤点再跨图追踪。",
+      "group": "base",
+      "vertex_index": null
+    },
+    "R15": {
+      "label_zh": "鼻根",
+      "side": "midline",
+      "placement_zh": "两眼内角之间、鼻梁起始的正中凹点。用侧面确认。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "R16": {
+      "label_zh": "鼻下点",
+      "side": "midline",
+      "placement_zh": "鼻小柱基部与上唇皮肤相接的正中转折。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "R17": {
+      "label_zh": "右鼻翼根",
+      "side": "right",
+      "placement_zh": "鼻翼与脸颊交界的外侧沟底。避开鼻孔暗部。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "R18": {
+      "label_zh": "左鼻翼根",
+      "side": "left",
+      "placement_zh": "鼻翼与脸颊交界的外侧沟底。避开鼻孔暗部。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "R19": {
+      "label_zh": "上唇缘中点",
+      "side": "midline",
+      "placement_zh": "上唇红唇边界正中凹口，即两侧唇峰之间。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "R20": {
+      "label_zh": "下唇缘中点",
+      "side": "midline",
+      "placement_zh": "下唇红唇下边界的正中点。避开唇下阴影。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "R21": {
+      "label_zh": "右眉头",
+      "side": "right",
+      "placement_zh": "靠近鼻梁处的连续眉毛内端中点。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "R22": {
+      "label_zh": "左眉头",
+      "side": "left",
+      "placement_zh": "靠近鼻梁处的连续眉毛内端中点。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B07": {
+      "label_zh": "发际线中点",
+      "side": "midline",
+      "placement_zh": "面部中线与前发际线交点。避开中分缝的后端。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B08": {
+      "label_zh": "后发际线中点",
+      "side": "midline",
+      "placement_zh": "后颈中线与真实发根边界交点。马尾遮住时跳过。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B09": {
+      "label_zh": "右耳轮上缘",
+      "side": "right",
+      "placement_zh": "耳廓顶部的固定耳轮点。头发遮挡时跳过。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B10": {
+      "label_zh": "左耳轮上缘",
+      "side": "left",
+      "placement_zh": "耳廓顶部的固定耳轮点。头发遮挡时跳过。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B11": {
+      "label_zh": "右耳屏",
+      "side": "right",
+      "placement_zh": "耳道前方小软骨突起的中心。避开耳道深色区域。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B12": {
+      "label_zh": "左耳屏",
+      "side": "left",
+      "placement_zh": "耳道前方小软骨突起的中心。避开耳道深色区域。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B13": {
+      "label_zh": "右耳垂底点",
+      "side": "right",
+      "placement_zh": "耳垂本体下缘的固定点。排除耳环和耳钉。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B14": {
+      "label_zh": "左耳垂底点",
+      "side": "left",
+      "placement_zh": "耳垂本体下缘的固定点。排除耳环和耳钉。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B15": {
+      "label_zh": "右耳后发际线",
+      "side": "right",
+      "placement_zh": "耳廓后下方、发根边界的转折点。避开皮筋与发束。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "B16": {
+      "label_zh": "左耳后发际线",
+      "side": "left",
+      "placement_zh": "耳廓后下方、发根边界的转折点。避开皮筋与发束。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "G01": {
+      "label_zh": "右上颈侧",
+      "side": "right",
+      "placement_zh": "下颌角下方的可追踪皮肤点。先做实体点或选稳定纹理。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "G02": {
+      "label_zh": "左上颈侧",
+      "side": "left",
+      "placement_zh": "下颌角下方的可追踪皮肤点。先做实体点或选稳定纹理。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "G03": {
+      "label_zh": "右下颈侧",
+      "side": "right",
+      "placement_zh": "同侧上颈点下方、颈根上方的固定皮肤点。避开衣领。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "G04": {
+      "label_zh": "左下颈侧",
+      "side": "left",
+      "placement_zh": "同侧上颈点下方、颈根上方的固定皮肤点。避开衣领。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "G05": {
+      "label_zh": "前颈根中点",
+      "side": "midline",
+      "placement_zh": "两侧锁骨内端之间的颈窝中心。衣物遮挡时跳过。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "G06": {
+      "label_zh": "后颈根中点",
+      "side": "midline",
+      "placement_zh": "后颈根部中线可辨的突起。无法定位时跳过。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "G07": {
+      "label_zh": "右肩峰",
+      "side": "right",
+      "placement_zh": "肩部外上方可定位的骨性突起。不要用衣服接缝代替。",
+      "group": "optional",
+      "vertex_index": null
+    },
+    "G08": {
+      "label_zh": "左肩峰",
+      "side": "left",
+      "placement_zh": "肩部外上方可定位的骨性突起。不要用衣服接缝代替。",
+      "group": "optional",
+      "vertex_index": null
+    }
+  },
+  "observations": []
+}
