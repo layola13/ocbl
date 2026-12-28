@@ -45,3 +45,21 @@ let () =
   assert (m.normal_n=16 && abs_float (m.normal_deg -. 90.) < 0.3);
   assert (m.landmark_n=1 && m.landmark_rmse=5.);
   print_endline "PASS cropped projection, depth/invalid pixels, normal angle, landmarks"
+
+let () =
+  (* A small, densely sampled patch must not dilute a landmark.
+     Repeated views contribute one mean displacement per vertex. *)
+  let patch n observations =
+    let vs = Array.init (n+3) (fun i ->
+      if i=0 then zero else if i=1 then v3 1. 1. 1.
+      else v3 0.5 0.5 (0.5 +. float (i-2) *. 1e-6)) in
+    let _,anchor,finish = Multiview.displacement vs [||] in
+    List.iter (fun x -> anchor 2 (v3 x 0. 0.)) observations;
+    finish () in
+  let sparse = patch 0 [0.02] and dense = patch 500 [0.01;0.03] in
+  assert (dense.(0)=zero && dense.(1)=zero);
+  assert (dense.(2).x >= 0.0099 && dense.(2).x <= 0.02);
+  assert (abs_float (dense.(2).x -. sparse.(2).x) < 1e-12);
+  assert (len (sub dense.(2) dense.(3)) < 1e-5);
+  assert (Array.for_all ((=) zero) (patch 50 [0.02; -0.02]));
+  print_endline "PASS local landmark influence, view averaging and sampling density"

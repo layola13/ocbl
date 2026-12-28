@@ -297,7 +297,7 @@ let measure ?surface ?anchor vs tris packed faces v =
    especially at poles. Interpolate a continuous displacement field
    instead of assigning conflicting pixel residuals to those vertices.
    The lattice covers the current mesh, independent of model units. *)
-let coherent_updates vs delta =
+let coherent_updates vs delta anchors =
   let lo = Array.fold_left vmin vs.(0) vs and hi = Array.fold_left vmax vs.(0) vs in
   let cells = 32 in
   let scale = float cells /. len (sub hi lo) and side = cells+2 in
@@ -319,6 +319,18 @@ let coherent_updates vs delta =
       weights.(j) <- weights.(j) +. w;
       sums.(j) <- add sums.(j) (mul delta.(i) w))) vs;
   Array.iteri (fun j w -> if w>0. then sums.(j) <- mul sums.(j) (1. /. w)) weights;
+  (* Fuse one observation per marked vertex, independent of local mesh
+     density. Each trilinear splat touches eight nodes. Give the base
+     field the weight of one equally distributed observation per node. *)
+  if Hashtbl.length anchors > 0 then begin
+    let prior = 1. /. 8. in
+    Array.fill weights 0 (Array.length weights) prior;
+    Hashtbl.iter (fun i (total,count) ->
+      let d = mul total (1. /. count) in
+      scatter vs.(i) (fun j w ->
+        weights.(j) <- weights.(j) +. w;
+        sums.(j) <- lerp sums.(j) d (w /. weights.(j)))) anchors
+  end;
   Array.map (fun p ->
     let result = ref zero in
     scatter p (fun j w -> result := add !result (mul sums.(j) w));
@@ -344,7 +356,10 @@ let displacement vs tris =
       let push i w = accumulate i d (weight *. max 0. (min 1. w)) in
       push a (1. -. w1 -. w2); push b w1; push c w2
     end in
-  let anchor i d = accumulate i d 32. in
+  let anchors = Hashtbl.create ~random:false 16 in
+  let anchor i d =
+    let total,count = Option.value (Hashtbl.find_opt anchors i) ~default:(zero,0.) in
+    Hashtbl.replace anchors i (add total d,count+.1.) in
   let finish () =
     let direct = Array.mapi (fun i d ->
       if weights.(i)=0. then zero else mul d (1. /. weights.(i))) delta in
@@ -360,7 +375,7 @@ let displacement vs tris =
           let avg = mul d (1. /. float counts.(i)) in
           if weights.(i)>0. then lerp direct.(i) avg 0.35 else avg) sums)
       end in
-    coherent_updates vs (spread 3 direct) in
+    coherent_updates vs (spread 3 direct) anchors in
   surface,anchor,finish
 
 let mean f xs =

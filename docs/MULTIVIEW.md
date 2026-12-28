@@ -115,6 +115,21 @@ Both directions of boundary correspondence contribute residuals.
 Pixel centres are back-projected and their corrections distributed
 to visible triangle vertices using world-space barycentrics.
 Depth and landmark observations can add independent corrections.
+For landmarks, average the screen corrections in model coordinates
+for each marked vertex, then blend them into the eight surrounding
+grid nodes. This gives a sparse marker local influence even on dense
+meshes. Each node starts with a base weight of 1/8. Points observed
+in several views share one vertex ID. Omit hidden or ambiguous points.
+The solver takes numeric coordinates, not coloured dots in the
+photograph. Keep unmarked colour sources for texturing.
+
+To test a set of markers, fix the mesh, cameras, masks, steps and
+holdouts. Remove only the training landmarks in the control run.
+Keep the same landmarks on the holdouts for both runs. Pool their
+errors as `sqrt(sum(landmark_n * landmark_rmse_px^2) / sum(landmark_n))`,
+skipping views without observations. This tests projected positions
+in pixels, not physical distances in 3D.
+
 Only displacements are smoothed over adjacent triangles and a 32-cell
 spatial grid. Nearby disconnected surfaces can influence each other,
 so fit separate parts independently. Per-step displacement is capped

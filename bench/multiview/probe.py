@@ -144,6 +144,12 @@ def geometry(d):
     interleaved = json.loads(report.read_text())
     assert interleaved["after"] == [r["after"][i] for i in (0, 2, 1)]
     assert interleaved["raster_passes"] == r["raster_passes"]
+    reserved = dict(views[2], landmarks=[[0, 5, 6]])
+    manifest.write_text(json.dumps(dict(views=[views[0], views[1], reserved])))
+    assert evaluate("reserved_marks", fit(12)) == fitted
+    measured = json.loads(report.read_text())
+    assert measured["after"][2]["landmark_n"] == 1
+    assert measured["loss"] == r["loss"]
     manifest.write_text(json.dumps(dict(views=views[:2])))
     assert evaluate("train_only", fit(12)) == fitted
     # Deferred voxelisation must still honour the fitted part's pitch.
