@@ -1228,18 +1228,18 @@ def main():
     wall(10350, 10600, 10350, 12200, 160, h=1.05, wtype="partition")
     wall(5750, 12200, 10350, 12200, 160, h=1.05, wtype="partition")
     # door leaves (closed, in opening plane)
-    door_unit(7450, 0, 950, True, t_out, open_t=27.5, front=True,
+    door_unit(7450, 0, 950, True, t_out, open_t=27.5, angle=105, front=True,
               color="(0.38,0.29,0.22)")  # front door opens for entry
     door_unit(2750, 4150, 900, True, t_in, open_t=67, angle=105)
     door_unit(9050, 3900, 850, True, t_in, open_t=42, angle=105)
     door_unit(10750, 3750, 900, False, t_in, open_t=47, angle=105)
     door_unit(10750, 4650, 900, False, t_in, open_t=52, angle=105)
-    door_unit(2100, 5850, 800, False, t_in, open_t=72, angle=105,
+    door_unit(2100, 5850, 800, False, t_in, open_t=72, angle=-105,
               color=DOOR_COLORS[MAIN_BATH_DOOR],
               panel_color="(0.11,0.34,0.41)",
               frame_color="(0.10,0.30,0.37)")  # main-bath door: teal, distinct
-    door_unit(5000, 5600, 950, False, t_in, open_t=63, angle=105)  # dressing, swings to living
-    door_unit(6800, 2700, 850, False, t_in, open_t=33, angle=105)  # kitchen, swings to corridor
+    door_unit(5000, 5600, 950, False, t_in, open_t=63, angle=-105)  # dressing, swings inward
+    door_unit(6800, 2700, 850, False, t_in, open_t=33, angle=-105)  # kitchen, swings inward
     for (x1, y1, x2, y2) in BEAMS:  # structural beams, bottom 2.30m
         if y1 == y2:
             box("beam", min(x1,x2), y1-120, abs(x2-x1), 240, 0.6, BEAM_BOTTOM,

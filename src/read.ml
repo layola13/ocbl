@@ -524,7 +524,11 @@ let gltf j files bin (a : acc) =
       List.init count (fun i ->
         let at = start + i * step in
         let x k = if k < n
-          then number data (at + size * k) t false /. top else 0. in
+          then
+            (* upstream 1.3.2: signed lowest stands for -1 *)
+            max (if top > 1. then -1. else -1e300)
+              (number data (at + size * k) t false /. top)
+          else 0. in
         v3 (x 0) (x 1) (x 2)) in
   let material k p =
     if k = no then p
@@ -650,15 +654,22 @@ let unzip_models b (a : acc) =
     let name = text_of b (!at + 46) long in
     let stored = two (!at + 10) = 0 in
     a.bad <- a.bad || word b !at <> 0x02014b50;
-    if String.length name >= 6
-       && String.sub name (String.length name - 6) 6 = ".model" then begin
+    let rels = name = "_rels/.rels" in
+    if rels || (String.length name >= 6
+       && String.sub name (String.length name - 6) 6 = ".model") then begin
       let start = from + 30 + two (from + 26) + two (from + 28) in
       let z = text_of b start packed in
       ignore (go a (size * if size / 1032 > packed then no else 1));
       if not a.bad then begin
         let d = if stored then z else inflate z size in
         a.bad <- a.bad || String.length d <> size;
-        Printf.bprintf out "<file path=\"/%s\">%s" name d
+        (* upstream 1.3.2: rels in front, says root model *)
+        if rels then begin
+          let rest = Buffer.contents out in
+          Buffer.clear out;
+          Printf.bprintf out "<file path=\"/%s\">%s%s" name d rest
+        end else
+          Printf.bprintf out "<file path=\"/%s\">%s" name d
       end
     end;
     at := !at + 46 + long + two (!at + 30) + two (!at + 32)
@@ -709,11 +720,18 @@ let attr t key =
     match find_from t key i with
     | None -> ""
     | Some k ->
-      let q = k + String.length key in
+      let gap q =
+        let q = ref q in
+        while (let c = byte t !q in c >= 1 && c <= 32) do
+          incr q
+        done;
+        !q in
+      let q = gap (k + String.length key) in
       if k > 0 && (Char.code t.[k - 1] <= 32 || t.[k - 1] = ':')
          && byte t q = Char.code '=' then
-        let quote = if byte t (q + 1) = Char.code '\'' then "'" else "\"" in
-        let from = q + 2 in
+        let q = gap (q + 1) in
+        let quote = if byte t q = Char.code '\'' then "'" else "\"" in
+        let from = q + 1 in
         (match find_from t quote from with
          | Some stop -> String.sub t from (stop - from)
          | None -> "")
@@ -758,6 +776,15 @@ let transform_mesh (m : Mesh.mesh) at =
 let mf3 b (a : acc) =
   let text = unzip_models b a in
   let file = ref "" and list_id = ref "" in
+  let root = ref "" and cur_unit = ref "" in
+  let after_slash s =
+    match String.rindex_opt s '/' with
+    | Some i -> String.sub s (i + 1) (String.length s - i - 1)
+    | None -> s in
+  let ends_with s suf =
+    String.length s >= String.length suf
+    && String.sub s (String.length s - String.length suf)
+         (String.length suf) = suf in
   let objects = ref [] in   (* file, id, name, verts, faces *)
   let links = ref [] in     (* owner index or no, file, id, matrix *)
   let t = { s = text; i = 0 } in
@@ -770,9 +797,20 @@ let mf3 b (a : acc) =
         let path = if String.length path > 0 && path.[0] = '/'
           then String.sub path 1 (String.length path - 1) else path in
         (match tag with
+         | "Relationship" ->
+           if ends_with (attr attrs "Type") "/3dmodel" then
+             root := attr attrs "Target"
          | "item" | "component" ->
-           let owner = if tag = "item" then no
-             else List.length !objects - 1 in
+           let owner =
+             if tag = "item" then begin
+               (* upstream 1.3.2: only root plate counts *)
+               let of_ =
+                 if !root = ""
+                    || after_slash !root = after_slash !file
+                 then no else no - 1 in
+               if of_ = no || a.unit = "" then a.unit <- !cur_unit;
+               of_
+             end else List.length !objects - 1 in
            links := (owner,
                      (if path = "" then !file else path),
                      attr attrs "objectid",
@@ -783,7 +821,7 @@ let mf3 b (a : acc) =
                   ref [], ref []) ]
          | "basematerials" -> list_id := attr attrs "id"
          | "file" -> file := path
-         | "model" -> a.unit <- attr attrs "unit"
+         | "model" -> cur_unit := attr attrs "unit"
          | "vertex" ->
            (match List.rev !objects with
             | (_, _, _, verts, _) :: _ ->
@@ -809,6 +847,7 @@ let mf3 b (a : acc) =
       if o = owner then todo := (deep, f, id, mat_mul at m) :: !todo)
       !links in
   open_links no (mat_ident ()) 0;
+  if !todo = [] then open_links (no - 1) (mat_ident ()) 0;
   while !todo <> [] && not a.bad do
     let deep, f, id, at = List.hd !todo in
     todo := List.tl !todo;
@@ -1105,7 +1144,18 @@ let load_bytes ?(path = "") data =
     gltf j files bin a
   end else if ends ".ply" || ends ".off" || starts "ply"
               || starts "OFF" || starts "STOFF" then
-    add_part a (ply_off data a)
+    (* gaussian splat PLY has no faces: never fake triangles.
+       It loads through Gaussian / load_gaussian / inspect. *)
+    (match Gaussian.classify data with
+     | `Gaussian ->
+         a.bad <- true;
+         a.why <- (match Gaussian.of_ply_bytes data with
+           | Ok g -> Printf.sprintf
+               "gaussian splat PLY (%s): not a mesh; use \
+                load_gaussian() or bob inspect"
+               (Gaussian.report g)
+           | Error msg -> msg)
+     | _ -> add_part a (ply_off data a))
   else if ends ".obj" then obj data a
   else if ends ".stl" || starts "solid" then
     (match stl_binary data with

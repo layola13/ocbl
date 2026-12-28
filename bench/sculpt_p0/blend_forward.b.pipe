@@ -1,0 +1,5 @@
+c=0.02
+base = clay("ellipsoid", size=(0.86,0.91,1), cell=c)
+_a = sphere(0.60,segs=28,rings=16)
+_b = sphere(0.44,segs=24,rings=14) | move(0,0,-0.59)
+a = _a | smooth_add(_b, r=0.08, voxel_size=0.075)

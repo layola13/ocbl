@@ -1,0 +1,1 @@
+g = load_gaussian("teapot_body.ply") | gaussian_save("teapot_body_rt.ply")

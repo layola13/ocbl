@@ -1,0 +1,1 @@
+a = clay("ellipsoid", size=(0.86,0.91,1), cell=0.02) | sculpt("smooth", at=(0,0,0), r=0.08, strength=0, cell=0.02)

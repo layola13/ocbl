@@ -1,0 +1,6 @@
+ball = sphere(0.55, segs=48, rings=32, at=(-0.6, 0, 0.55)) | mat(color=(0.75, 0.3, 0.25), roughness=0.45)
+cube = box(0.8, 0.8, 0.8, at=(0.75, 0.15, 0.4)) | rot(0, 0, 30) | mat(color=(0.3, 0.55, 0.8), roughness=0.5)
+ghost = box(0.6, 0.6, 1.2, at=(0.05, 0.8, 0.6)) | mat(color=(0.4, 0.8, 0.5), roughness=0.8, alpha=0.4)
+light("area", at=(2.5, -2.5, 3.5), look=(0, 0, 0.5), size=2.0, power=200)
+camera((2.0, -3.6, 1.9), (0, 0.1, 0.55), fov=42)
+render(size=(320, 240), spp=16, seed=5, transparent=true)

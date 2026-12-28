@@ -1,0 +1,2 @@
+camera((0.05,-1.545,0.63), (0.001,0,0.2), fov=36.2)
+g = load_gaussian("teapot_body.ply") | gaussian_preview("p1.png", mode="gaussian", size=(640,480), threads=1) | gaussian_preview("p8.png", mode="gaussian", size=(640,480), threads=8)

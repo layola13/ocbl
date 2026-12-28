@@ -1,0 +1,2 @@
+wind(speed=(2,0,0))
+a = box(1,1,1) | fur(length=0.1, export=1000)

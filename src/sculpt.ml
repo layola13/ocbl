@@ -284,14 +284,18 @@ let sdf_capsule a b r p =
    of the radius, so a dragged brush leaves a continuous
    clay ridge / scoop / crease instead of one blob. *)
 let apply_stroke f brush ~a ~b ~radius ~strength =
-  let len = vlen (vsub b a) in
-  let n = max 1 (int_of_float (ceil (len /. max 1e-9
-                                       (radius *. 0.35)))) in
-  for i = 0 to n do
-    let t = float_of_int i /. float_of_int n in
-    let centre = vadd a (vscale t (vsub b a)) in
-    apply_brush f brush ~centre ~radius ~strength
-  done
+  (* P0-D: a zero-length stroke is one dab, not two *)
+  if a = b then apply_brush f brush ~centre:a ~radius ~strength
+  else begin
+    let len = vlen (vsub b a) in
+    let n = max 1 (int_of_float (ceil (len /. max 1e-9
+                                         (radius *. 0.35)))) in
+    for i = 0 to n do
+      let t = float_of_int i /. float_of_int n in
+      let centre = vadd a (vscale t (vsub b a)) in
+      apply_brush f brush ~centre ~radius ~strength
+    done
+  end
 
 (* Subtractive carving.  All tools cut with a hard (k=0)
    difference by default, so edges stay sharp like a knife

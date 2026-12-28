@@ -26,20 +26,31 @@ let area2 (l : p list) =
   match l with
   | [] | [_] -> 0.
   | (fx, fy) :: rest ->
+    (* upstream 1.3.2 csg::area2: first point as origin *)
     let s = ref 0. and px = ref fx and py = ref fy in
     List.iter (fun (bx, by) ->
-      s := !s +. !px *. by -. bx *. !py;
+      s := !s +. (!px -. fx) *. (by -. fy)
+                 -. (bx -. fx) *. (!py -. fy);
       px := bx; py := by) rest;
-    (!s +. !px *. fy -. fx *. !py) *. 0.5
+    !s *. 0.5
 
 (* flat.rt tidy: drop points on the line through their neighbours.
    Ping-pong flat buffers instead of an array copy + cons list +
    reversal per pass; same cross/dist arithmetic and keep rule,
    list materialised once at the exit. *)
 let tidy (from : p list) : p list =
+  (* upstream 1.3.2 flat::tidy: half span, translation must
+     not enlarge the weld distance *)
   let size =
-    List.fold_left (fun s (x, y) -> max s (max (abs_float x) (abs_float y)))
-      0. from in
+    match from with
+    | [] -> 0.
+    | (x0, y0) :: _ ->
+      let lox = ref x0 and loy = ref y0
+      and hix = ref x0 and hiy = ref y0 in
+      List.iter (fun (x, y) ->
+        lox := min !lox x; loy := min !loy y;
+        hix := max !hix x; hiy := max !hiy y) from;
+      max (!hix -. !lox) (!hiy -. !loy) *. 0.5 in
   let n0 = List.length from in
   if n0 = 0 then []
   else begin
@@ -100,7 +111,10 @@ let sides (a : loops) (b : loops) =
   List.iter (fun ls ->
     List.iter (fun l -> total := !total + List.length l) ls) [b; a];
   let ends = Array.make (4 * !total) 0. in
-  let nout = ref 0 and own = ref 0 and size = ref 0. in
+  let nout = ref 0 and own = ref 0 in
+  (* upstream 1.3.2 flat::sides: half span, not max |coord| *)
+  let lox = ref 1e300 and loy = ref 1e300
+  and hix = ref (-1e300) and hiy = ref (-1e300) in
   List.iter (fun ls ->
     own := !nout;
     List.iter (fun l ->
@@ -110,12 +124,13 @@ let sides (a : loops) (b : loops) =
         let (lx, ly) = List.fold_left (fun _ q -> q) first l in
         let px = ref lx and py = ref ly in
         List.iter (fun (qx, qy) ->
-          size := max !size (max (abs_float qx) (abs_float qy));
+          lox := min !lox qx; loy := min !loy qy;
+          hix := max !hix qx; hiy := max !hiy qy;
           let o = 4 * !nout in
           ends.(o) <- !px; ends.(o + 1) <- !py;
           ends.(o + 2) <- qx; ends.(o + 3) <- qy;
           incr nout; px := qx; py := qy) l) ls) [b; a];
-  (ends, !own, !size)
+  (ends, !own, max 0. (max (!hix -. !lox) (!hiy -. !loy)) *. 0.5)
 
 let side2 (ax, ay) (bx, by) (px, py) =
   (bx -. ax) *. (py -. ay) -. (by -. ay) *. (px -. ax)

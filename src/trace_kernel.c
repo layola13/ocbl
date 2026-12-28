@@ -3701,6 +3701,75 @@ static TK_TARGET __attribute__((always_inline)) int tk_dirt_t(const tk_scene *s,
   *t_out = best;
   return hit;
 }
+/* upstream 1.3.2 stored light (render.rt Ctx::spots) + worth():
+ * first pass fills spots, second-pass diffuse paths end there.
+ * Words: low 40 bits light sum, high bits count / place marks;
+ * atomic adds make the sums order-independent. tk_exp is the
+ * denoise exposure (Ctx::exp), set by the batch/meter wrappers. */
+static _Atomic unsigned long long *tk_spots = NULL;
+static int tk_spot_known = 0;
+static double tk_spot_exp = 0;
+static double tk_exp = 0;
+#define TK_SPOT_N 131072
+#define TK_SUMS ((1ULL << 40) - 1)
+static TK_TARGET double tk_worth(v3 v, int bounce, int fur,
+                                 tk_rng *rng) {
+  double much = max_comp(v) * tk_exp * (fur ? 10.0 : 20.0);
+  if ((bounce == 0 && !fur) || much >= 1.0 || tk_exp <= 0)
+    return 1.0;
+  return rng_f(rng) < much ? 1.0 / much : 0.0;
+}
+static TK_TARGET void tk_spot_at(v3 p, v3 ng, double far,
+                                 long *idx, unsigned long long *mark) {
+  double f = tk_fmax(far * 0.05, 1e-9);
+  unsigned long long bits;
+  memcpy(&bits, &f, 8);
+  long e = (long)((bits >> 52) & 2047);
+  unsigned long long kbits =
+    (unsigned long long)(2046 - (e < 2045 ? e : 2045)) << 52;
+  double k;
+  memcpy(&k, &kbits, 8);
+  unsigned long long h = (unsigned long long)e;
+  double at[6] = { p.x * k + 0.371, ng.x * 1.4 + 0.5,
+                   p.y * k + 0.371, ng.y * 1.4 + 0.5,
+                   p.z * k + 0.371, ng.z * 1.4 + 0.5 };
+  for (int i = 0; i < 6; i++) {
+    h = (h ^ (unsigned long long)(long long)floor(at[i]))
+        * 0x9E3779B97F4A7C15ULL;
+    h ^= h >> 29;
+  }
+  *idx = (long)(h % TK_SPOT_N) * 3;
+  *mark = h;
+}
+static TK_TARGET int tk_spot_light(long idx,
+                                   unsigned long long mark, v3 *out) {
+  unsigned long long a = tk_spots[idx], b = tk_spots[idx + 1],
+                     c = tk_spots[idx + 2];
+  unsigned long long n = a >> 40;
+  if (n < (unsigned long long)tk_spot_known
+      || (b & ~TK_SUMS) != (mark & ~TK_SUMS) * n
+      || (c & ~TK_SUMS) != ((mark << 24) & ~TK_SUMS) * n)
+    return 0;
+  double f = 1.0 / ((double)n * 4096.0 * tk_spot_exp);
+  *out = v3_((double)(a & TK_SUMS) * f, (double)(b & TK_SUMS) * f,
+             (double)(c & TK_SUMS) * f);
+  return 1;
+}
+static TK_TARGET void tk_spot_deposit(long idx,
+                                      unsigned long long mark,
+                                      v3 was, v3 by, v3 l) {
+  double v[3] = { l.x - was.x, l.y - was.y, l.z - was.z };
+  double bb[3] = { by.x, by.y, by.z };
+  unsigned long long mk[3] = { 1ULL << 40, mark & ~TK_SUMS,
+                               (mark << 24) & ~TK_SUMS };
+  for (int i = 0; i < 3; i++) {
+    double q = bb[i] == 0 ? 0
+               : dclamp(v[i] / bb[i] * tk_spot_exp, 0, 4000);
+    if (!isfinite(q)) q = 0;
+    tk_spots[idx + i] += mk[i]
+      + (unsigned long long)(q * 4096.0 + 0.5);
+  }
+}
 static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
                                tk_rng *rng, double pix_angle,
                                int guide_want, double clamp_over,
@@ -3732,6 +3801,9 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
     pend[4];
   int np = 0, splits = 0;
   int alive = 1;
+  long note_idx = -1;
+  unsigned long long note_mark = 0;
+  v3 note_was = v3_(0, 0, 0), note_by = v3_(0, 0, 0);
   while (alive || np > 0) {
     if (!alive) {
       np--;
@@ -3930,9 +4002,7 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
       memset(&raw, 0, sizeof raw);
       raw.base = sg[15] != 0 ? bright3(col) : col;
       raw.rough = sg[16]; raw.ior = 1.55;
-      { int hm = (int)sg[23];
-        raw.alpha = hm >= 0 && hm < s->nmat
-          ? s->mats[(size_t)hm * MAT_STRIDE + 12] : 1; }
+      raw.alpha = 1; /* upstream 1.3.2: no strand alpha cutout */
       raw.hd = 0; raw.cc_a = hair_h; raw.asp = 1; /* f0, cc_a = h */
     } else {
       raw = material_at(s, mi, surf == 2 ? prim : -1, p, n, d,
@@ -4050,12 +4120,18 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
                       ahead_hg(-vdot(ls.wi, wo), m.rough));
           if (pk.few) f = vmul(f, many);
           if (max_comp(f) > 0) {
-            v3 tr = tk_shadow(s, po, ls.wi, ls.dist);
+            v3 v0 = v3_(beta.x * f.x * ls.radiance.x,
+                        beta.y * f.y * ls.radiance.y,
+                        beta.z * f.z * ls.radiance.z);
+            double more = tk_worth(
+              pk.few ? v0 : vmul(v0, many), bounce, 1, rng);
+            v3 tr = more > 0 ? tk_shadow(s, po, ls.wi, ls.dist)
+                             : v3_(0, 0, 0);
             if (max_comp(tr) > 0) {
               v3 before = l;
-              l = acc3(l, beta.x * f.x * ls.radiance.x * tr.x,
-                          beta.y * f.y * ls.radiance.y * tr.y,
-                          beta.z * f.z * ls.radiance.z * tr.z,
+              l = acc3(l, v0.x * tr.x * more,
+                          v0.y * tr.y * more,
+                          v0.z * tr.z * more,
                        bounce >= 1, clampv);
               if (pk.subset)
                 l = v3_(before.x + (l.x - before.x) * many,
@@ -4073,13 +4149,18 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
           double fx, fy;
           env_pix(s, wi, &fx, &fy);
           double epdf = env_pdf(s, wi, fx, fy);
-          v3 tr = tk_shadow(s, po, wi, 1e30);
-          if (max_comp(tr) > 0 && epdf > 0) {
-            v3 le = env_le(s, fx, fy);
-            double w = 1.0 / epdf;
-            l = acc3(l, beta.x * f.x * le.x * tr.x * w,
-                        beta.y * f.y * le.y * tr.y * w,
-                        beta.z * f.z * le.z * tr.z * w,
+          v3 le = env_le(s, fx, fy);
+          double w = epdf > 0 ? 1.0 / epdf : 0;
+          v3 v0 = v3_(beta.x * f.x * le.x * w,
+                      beta.y * f.y * le.y * w,
+                      beta.z * f.z * le.z * w);
+          double more = tk_worth(v0, bounce, 1, rng);
+          v3 tr = more > 0 ? tk_shadow(s, po, wi, 1e30)
+                           : v3_(0, 0, 0);
+          if (max_comp(tr) > 0) {
+            l = acc3(l, v0.x * tr.x * more,
+                        v0.y * tr.y * more,
+                        v0.z * tr.z * more,
                      bounce >= 1, clampv);
           }
         }
@@ -4091,12 +4172,17 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
           v3 f = vmul(m.base,
                       ahead_hg(-vdot(ewi, wo), m.rough));
           if (max_comp(f) > 0) {
-            v3 tr = tk_shadow(s, po, ewi, edist);
+            double w = 1.0 / epdf; /* pdf_opaque lam>1 = 0 */
+            v3 v0 = v3_(beta.x * f.x * ele.x * w,
+                        beta.y * f.y * ele.y * w,
+                        beta.z * f.z * ele.z * w);
+            double more = tk_worth(v0, bounce, 1, rng);
+            v3 tr = more > 0 ? tk_shadow(s, po, ewi, edist)
+                             : v3_(0, 0, 0);
             if (max_comp(tr) > 0) {
-              double w = 1.0 / epdf; /* pdf_opaque lam>1 = 0 */
-              l = acc3(l, beta.x * f.x * ele.x * tr.x * w,
-                          beta.y * f.y * ele.y * tr.y * w,
-                          beta.z * f.z * ele.z * tr.z * w,
+              l = acc3(l, v0.x * tr.x * more,
+                          v0.y * tr.y * more,
+                          v0.z * tr.z * more,
                        bounce >= 1, clampv);
             }
           }
@@ -4153,12 +4239,18 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
                              wo, ls.wi, NULL, &dummy);
           if (pk.few) f = vmul(f, many);
           if (max_comp(f) > 0) {
-            v3 tr = tk_shadow(s, po, ls.wi, ls.dist);
+            v3 v0 = v3_(beta.x * f.x * ls.radiance.x,
+                        beta.y * f.y * ls.radiance.y,
+                        beta.z * f.z * ls.radiance.z);
+            double more = tk_worth(
+              pk.few ? v0 : vmul(v0, many), bounce, 1, rng);
+            v3 tr = more > 0 ? tk_shadow(s, po, ls.wi, ls.dist)
+                             : v3_(0, 0, 0);
             if (max_comp(tr) > 0) {
               v3 before = l;
-              l = acc3(l, beta.x * f.x * ls.radiance.x * tr.x,
-                          beta.y * f.y * ls.radiance.y * tr.y,
-                          beta.z * f.z * ls.radiance.z * tr.z,
+              l = acc3(l, v0.x * tr.x * more,
+                          v0.y * tr.y * more,
+                          v0.z * tr.z * more,
                        bounce >= 1, clampv);
               if (pk.subset)
                 l = v3_(before.x + (l.x - before.x) * many,
@@ -4177,13 +4269,18 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
           double fx, fy;
           env_pix(s, wi, &fx, &fy);
           double epdf = env_pdf(s, wi, fx, fy);
-          v3 tr = tk_shadow(s, po, wi, 1e30);
-          if (max_comp(tr) > 0 && epdf > 0) {
-            v3 le = env_le(s, fx, fy);
-            double w = 1.0 / epdf;
-            l = acc3(l, beta.x * f.x * le.x * tr.x * w,
-                        beta.y * f.y * le.y * tr.y * w,
-                        beta.z * f.z * le.z * tr.z * w,
+          v3 le = env_le(s, fx, fy);
+          double w = epdf > 0 ? 1.0 / epdf : 0;
+          v3 v0 = v3_(beta.x * f.x * le.x * w,
+                      beta.y * f.y * le.y * w,
+                      beta.z * f.z * le.z * w);
+          double more = tk_worth(v0, bounce, 1, rng);
+          v3 tr = more > 0 ? tk_shadow(s, po, wi, 1e30)
+                           : v3_(0, 0, 0);
+          if (max_comp(tr) > 0) {
+            l = acc3(l, v0.x * tr.x * more,
+                        v0.y * tr.y * more,
+                        v0.z * tr.z * more,
                      bounce >= 1, clampv);
           }
         }
@@ -4196,12 +4293,17 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
           v3 f = strand_bsdf(m.base, m.rough, ng, hair_h, asp,
                              wo, ewi, NULL, &dummy);
           if (max_comp(f) > 0) {
-            v3 tr = tk_shadow(s, po, ewi, edist);
+            double w = 1.0 / epdf; /* pdf_opaque lam>1 = 0 */
+            v3 v0 = v3_(beta.x * f.x * ele.x * w,
+                        beta.y * f.y * ele.y * w,
+                        beta.z * f.z * ele.z * w);
+            double more = tk_worth(v0, bounce, 1, rng);
+            v3 tr = more > 0 ? tk_shadow(s, po, ewi, edist)
+                             : v3_(0, 0, 0);
             if (max_comp(tr) > 0) {
-              double w = 1.0 / epdf; /* pdf_opaque lam>1 = 0 */
-              l = acc3(l, beta.x * f.x * ele.x * tr.x * w,
-                          beta.y * f.y * ele.y * tr.y * w,
-                          beta.z * f.z * ele.z * tr.z * w,
+              l = acc3(l, v0.x * tr.x * more,
+                          v0.y * tr.y * more,
+                          v0.z * tr.z * more,
                        bounce >= 1, clampv);
             }
           }
@@ -4366,17 +4468,22 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
             if (sample_light(L, xp, rng, &ls)) {
               double nl = vdot(xn, ls.wi);
               if (nl > 0 && vdot(ls.wi, xng) > 0) {
-                v3 tr = tk_shadow(s, xpo, ls.wi, ls.dist);
+                v3 v0 = vmul(vhad(beta, ls.radiance), nl / TK_PI);
+                double more = tk_worth(vmul(v0, many), bounce, 0,
+                                       rng);
+                v3 tr = more > 0
+                        ? tk_shadow(s, xpo, ls.wi, ls.dist)
+                        : v3_(0, 0, 0);
                 if (max_comp(tr) > 0) {
                   /* ls.pdf is a >0 marker for area lights;
                      inv_pdf carries 1/pdf (x glare), as generic */
                   double ratio = (nl / TK_PI) * ls.inv_pdf;
-                  double f = nl / TK_PI
+                  double f = more
                     * (ls.pdf > 0 ? 1.0 / (1.0 + ratio * ratio) : 1);
                   v3 before = l;
-                  l = acc3(l, beta.x * ls.radiance.x * tr.x * f,
-                              beta.y * ls.radiance.y * tr.y * f,
-                              beta.z * ls.radiance.z * tr.z * f,
+                  l = acc3(l, v0.x * tr.x * f,
+                              v0.y * tr.y * f,
+                              v0.z * tr.z * f,
                            bounce >= 1, clampv);
                   if (pk.subset)
                     l = v3_(before.x + (l.x - before.x) * many,
@@ -4393,14 +4500,19 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
               double fx, fy;
               env_pix(s, wi, &fx, &fy);
               double epdf = env_pdf(s, wi, fx, fy);
-              v3 tr = tk_shadow(s, xpo, wi, 1e30);
-              if (max_comp(tr) > 0 && epdf > 0) {
-                v3 le = env_le(s, fx, fy);
-                double f = nl / TK_PI / epdf
+              v3 le = env_le(s, fx, fy);
+              v3 v0 = epdf > 0
+                      ? vmul(vhad(beta, le), nl / TK_PI / epdf)
+                      : v3_(0, 0, 0);
+              double more = tk_worth(v0, bounce, 0, rng);
+              v3 tr = more > 0 ? tk_shadow(s, xpo, wi, 1e30)
+                               : v3_(0, 0, 0);
+              if (max_comp(tr) > 0) {
+                double f = more
                            * power_heuristic(epdf, nl / TK_PI);
-                l = acc3(l, beta.x * le.x * tr.x * f,
-                            beta.y * le.y * tr.y * f,
-                            beta.z * le.z * tr.z * f,
+                l = acc3(l, v0.x * tr.x * f,
+                            v0.y * tr.y * f,
+                            v0.z * tr.z * f,
                          bounce >= 1, clampv);
               }
             }
@@ -4411,14 +4523,16 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
                                &epdf)) {
               double nl = vdot(xn, ewi);
               if (nl > 0 && vdot(ewi, xng) > 0) {
-                v3 tr = tk_shadow(s, xpo, ewi, edist);
+                v3 v0 = vmul(vhad(beta, ele), nl / TK_PI / epdf);
+                double more = tk_worth(v0, bounce, 0, rng);
+                v3 tr = more > 0 ? tk_shadow(s, xpo, ewi, edist)
+                                 : v3_(0, 0, 0);
                 if (max_comp(tr) > 0) {
-                  double f = nl / TK_PI
-                             * power_heuristic(epdf, nl / TK_PI)
-                             / epdf;
-                  l = acc3(l, beta.x * ele.x * tr.x * f,
-                              beta.y * ele.y * tr.y * f,
-                              beta.z * ele.z * tr.z * f,
+                  double f = more
+                             * power_heuristic(epdf, nl / TK_PI);
+                  l = acc3(l, v0.x * tr.x * f,
+                              v0.y * tr.y * f,
+                              v0.z * tr.z * f,
                            bounce >= 1, clampv);
                 }
               }
@@ -4451,6 +4565,24 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
         }
       }
     }
+    /* upstream 1.3.2 stored light */
+    if (blur > 0 && th > res->trace_far * 0.15 && tk_spots) {
+      long idx; unsigned long long mark;
+      tk_spot_at(p, ng, th, &idx, &mark);
+      v3 by = vhad(beta, vadd(m.base, v3_(0.04, 0.04, 0.04)));
+      if (tk_spot_known == 0) {
+        if (bounce == 1 && np == 0) {
+          note_idx = idx; note_mark = mark;
+          note_was = l; note_by = by;
+        }
+      } else {
+        v3 v;
+        if (tk_spot_light(idx, mark, &v)) {
+          l = vadd(l, vhad(by, v));
+          alive = 0; np = 0; continue;
+        }
+      }
+    }
     /* direct lighting NEE + MIS */
     { double *shares = alloca(sizeof(double)
                                * (s->nlight ? s->nlight : 1));
@@ -4464,18 +4596,23 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
         v3 f, h; double spec_pdf, nl_;
         eval_opaque(&bs, n, wo, ls.wi, &f, &h, &spec_pdf, &nl_);
         if (max_comp(f) > 0) {
-          v3 tr = tk_shadow(s, po, ls.wi, ls.dist);
+          v3 v0 = v3_((beta.x * f.x) * ls.radiance.x,
+                      (beta.y * f.y) * ls.radiance.y,
+                      (beta.z * f.z) * ls.radiance.z);
+          double more = tk_worth(vmul(v0, many), bounce, 0, rng);
+          v3 tr = more > 0 ? tk_shadow(s, po, ls.wi, ls.dist)
+                           : v3_(0, 0, 0);
           if (max_comp(tr) > 0) {
-            double w = 1;
+            double w = more;
             if (ls.pdf > 0) {
               double ratio = pdf_opaque(nl_, n, wo, pd, ps, pc,
                                          h, spec_pdf, m.cc_a) * ls.inv_pdf;
-              w = 1.0 / (1.0 + ratio * ratio);
+              w = more / (1.0 + ratio * ratio);
             }
             v3 before = l;
-            l = acc3(l, ((beta.x * f.x) * ls.radiance.x) * tr.x * w,
-                        ((beta.y * f.y) * ls.radiance.y) * tr.y * w,
-                        ((beta.z * f.z) * ls.radiance.z) * tr.z * w,
+            l = acc3(l, v0.x * tr.x * w,
+                        v0.y * tr.y * w,
+                        v0.z * tr.z * w,
                      bounce >= 1, clampv);
             if (pk.subset)
               l = v3_(before.x + (l.x - before.x) * many,
@@ -4495,16 +4632,22 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
           double fx, fy;
           env_pix(s, wi, &fx, &fy);
           double epdf = env_pdf(s, wi, fx, fy);
-          v3 tr = epdf > 0 ? tk_shadow(s, po, wi, 1e30)
+          v3 le = env_le(s, fx, fy);
+          v3 v0 = epdf > 0
+                  ? v3_(((beta.x * f.x) * le.x) / epdf,
+                        ((beta.y * f.y) * le.y) / epdf,
+                        ((beta.z * f.z) * le.z) / epdf)
+                  : v3_(0, 0, 0);
+          double more = tk_worth(v0, bounce, 0, rng);
+          v3 tr = more > 0 ? tk_shadow(s, po, wi, 1e30)
                            : v3_(0, 0, 0);
           if (max_comp(tr) > 0) {
-            v3 le = env_le(s, fx, fy);
-            double w = power_heuristic(epdf,
+            double w = more * power_heuristic(epdf,
                        pdf_opaque(nl_, n, wo, pd, ps, pc, h,
-                                  spec_pdf, m.cc_a)) / epdf;
-            l = acc3(l, ((beta.x * f.x) * le.x) * tr.x * w,
-                        ((beta.y * f.y) * le.y) * tr.y * w,
-                        ((beta.z * f.z) * le.z) * tr.z * w,
+                                  spec_pdf, m.cc_a));
+            l = acc3(l, v0.x * tr.x * w,
+                        v0.y * tr.y * w,
+                        v0.z * tr.z * w,
                      bounce >= 1, clampv);
           }
         }
@@ -4518,14 +4661,19 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
         v3 f, h; double spec_pdf, nl_;
         eval_opaque(&bs, n, wo, ewi, &f, &h, &spec_pdf, &nl_);
         if (max_comp(f) > 0) {
-          v3 tr = tk_shadow(s, po, ewi, edist);
+          v3 v0 = v3_(((beta.x * f.x) * ele.x) / epdf,
+                      ((beta.y * f.y) * ele.y) / epdf,
+                      ((beta.z * f.z) * ele.z) / epdf);
+          double more = tk_worth(v0, bounce, 0, rng);
+          v3 tr = more > 0 ? tk_shadow(s, po, ewi, edist)
+                           : v3_(0, 0, 0);
           if (max_comp(tr) > 0) {
-            double w = power_heuristic(epdf,
+            double w = more * power_heuristic(epdf,
                        pdf_opaque(nl_, n, wo, pd, ps, pc, h,
-                                  spec_pdf, m.cc_a)) / epdf;
-            l = acc3(l, ((beta.x * f.x) * ele.x) * tr.x * w,
-                        ((beta.y * f.y) * ele.y) * tr.y * w,
-                        ((beta.z * f.z) * ele.z) * tr.z * w,
+                                  spec_pdf, m.cc_a));
+            l = acc3(l, v0.x * tr.x * w,
+                        v0.y * tr.y * w,
+                        v0.z * tr.z * w,
                      bounce >= 1, clampv);
           }
         }
@@ -4578,6 +4726,8 @@ static TK_TARGET void tk_trace(const tk_scene *s, v3 o, v3 d,
     double bm = max_comp(beta);
     if (bm > 20) beta = vmul(beta, 20.0 / bm);
   }
+  if (note_idx >= 0 && tk_spots)
+    tk_spot_deposit(note_idx, note_mark, note_was, note_by, l);
   res->l = l;
 }
 
@@ -4592,7 +4742,8 @@ static TK_TARGET void tk_batch_rows(const tk_scene *s,
                                     long w, long h, long spp,
                                     uint64_t seed, int want_fall,
                                     int guide_want, double *out,
-                                    float *far);
+                                    float *far, int pass,
+                                    long some, const long *counts);
 CAMLprim value caml_trace_batch(value handle_v, value job_v,
                                 value out_v, value dims_v,
                                 value ys_v, value far_v) {
@@ -4649,7 +4800,7 @@ CAMLprim value caml_trace_batch(value handle_v, value job_v,
   float *far = far_cache;
   caml_release_runtime_system();
   tk_batch_rows(s, job, ys, nrows, w, h, spp, seed64, want_fall,
-                guide_want, out, far);
+                guide_want, out, far, 0, 0, NULL);
   caml_acquire_runtime_system();
   if (want_fall)
     memcpy(Bytes_val(far_v), far,
@@ -4667,7 +4818,12 @@ static TK_TARGET void tk_batch_rows(const tk_scene *s,
                                     long w, long h, long spp,
                                     uint64_t seed, int want_fall,
                                     int guide_want, double *out,
-                                    float *far) {
+                                    float *far, int pass,
+                                    long some, const long *counts) {
+  /* pass 1/2 = upstream 1.3.2 two-pass: raw 14-float sums out
+   * (ac3 l2 aa3 l2 an3 l2 hits furry), pass 2 continues the
+   * prefilled sums with per-pixel extra counts */
+  tk_exp = job[18];
   v3 eye = v3_(job[0], job[1], job[2]);
   v3 fwd = v3_(job[3], job[4], job[5]);
   v3 right = v3_(job[6], job[7], job[8]);
@@ -4677,7 +4833,7 @@ static TK_TARGET void tk_batch_rows(const tk_scene *s,
   double aperture = job[16], focus = job[17], expv = job[18];
   double ortho_h = job[20];
   int clear = job[21] != 0, part_flag = job[22] != 0;
-  long stride = clear ? 13 : 12;
+  long stride = pass > 0 ? 14 : clear ? 13 : 12;
   for (long ri = 0; ri < nrows; ri++) {
     long y = ys[ri];
     /* upstream render_row: blocks of 8 pixels share a sample
@@ -4696,9 +4852,22 @@ static TK_TARGET void tk_batch_rows(const tk_scene *s,
                  (seed * 0x9E3779B97F4A7C15ULL)
                    ^ (uint64_t)(y * w + from + i),
                  (uint64_t)(y * w + from + i + 1));
-      long n = 0;
-      long goal = (want_fall || spp < 16 || expv <= 0)
-                  ? spp : spp / 4;
+      long n = pass == 2 ? some : 0;
+      if (pass == 2)
+        for (long i = 0; i < bw; i++) {
+          const double *src = out + (ri * w + from + i) * 14;
+          ac[i][0] = src[0]; ac[i][1] = src[1]; ac[i][2] = src[2];
+          l2[i][0] = src[3];
+          aa[i][0] = src[4]; aa[i][1] = src[5]; aa[i][2] = src[6];
+          l2[i][1] = src[7];
+          an[i][0] = src[8]; an[i][1] = src[9]; an[i][2] = src[10];
+          l2[i][2] = src[11];
+          hits[i] = (long)src[12]; furry[i] = (long)src[13];
+        }
+      long goal = pass == 1 ? some
+                  : pass == 2 ? some
+                  : (want_fall || spp < 16 || expv <= 0)
+                    ? spp : spp / 4;
       double least = 0.003;
       for (;;) {
         double k = expv / (double)goal;
@@ -4706,7 +4875,9 @@ static TK_TARGET void tk_batch_rows(const tk_scene *s,
         for (long i = 0; i < bw; i++) {
           long x = from + i;
           tk_rng *rng = &rngs[i];
-          for (long si = n; si < goal; si++) {
+          long pgoal = pass == 2
+                       ? some + counts[y * w + x] : goal;
+          for (long si = n; si < pgoal; si++) {
             rng_start(rng, (int)si);
             double jx = rng_f(rng), jy = rng_f(rng);
             v3 d, o;
@@ -4777,11 +4948,23 @@ static TK_TARGET void tk_batch_rows(const tk_scene *s,
                    + (l2[i][0] * k * expv - m) / (sqrt(m) + 0.05);
         }
         n = goal;
+        if (pass > 0) break;
         if (n >= spp || rough < least * (double)bw) break;
         goal = least > 0.01 ? spp : spp / 2;
         least = 0.015;
       }
       for (long i = 0; i < bw; i++) {
+        if (pass > 0) {
+          double *dst = out + (ri * w + from + i) * 14;
+          dst[0] = ac[i][0]; dst[1] = ac[i][1]; dst[2] = ac[i][2];
+          dst[3] = l2[i][0];
+          dst[4] = aa[i][0]; dst[5] = aa[i][1]; dst[6] = aa[i][2];
+          dst[7] = l2[i][1];
+          dst[8] = an[i][0]; dst[9] = an[i][1]; dst[10] = an[i][2];
+          dst[11] = l2[i][2];
+          dst[12] = (double)hits[i]; dst[13] = (double)furry[i];
+          continue;
+        }
         /* upstream render_row: inv over hits, coverage part,
          * moment colours weighed by part (Ctx::part) */
         double inv = 1.0 / (double)(hits[i] > 1 ? hits[i] : 1);
@@ -4813,6 +4996,96 @@ CAMLprim value caml_trace_batch_bc(value *argv, int argn) {
   (void)argn;
   return caml_trace_batch(argv[0], argv[1], argv[2], argv[3],
                           argv[4], argv[5]);
+}
+
+/* upstream 1.3.2 stored light: shared atomic table across the
+ * row threads of one render (render.ml drives the two passes) */
+CAMLprim value caml_trace_spots_init(value exp_v) {
+  CAMLparam1(exp_v);
+  if (!tk_spots)
+    tk_spots = calloc((size_t)TK_SPOT_N * 3,
+                      sizeof(unsigned long long));
+  else
+    memset(tk_spots, 0,
+           (size_t)TK_SPOT_N * 3 * sizeof(unsigned long long));
+  tk_spot_exp = Double_val(exp_v);
+  tk_spot_known = 0;
+  CAMLreturn(Val_unit);
+}
+CAMLprim value caml_trace_spots_use(value known_v) {
+  CAMLparam1(known_v);
+  tk_spot_known = Int_val(known_v);
+  long hits = 0;
+  if (tk_spots)
+    for (long i = 0; i < TK_SPOT_N; i++) {
+      unsigned long long n = tk_spots[i * 3] >> 40;
+      if (n >= (unsigned long long)tk_spot_known) hits += (long)n;
+    }
+  CAMLreturn(Val_long(hits));
+}
+CAMLprim value caml_trace_set_exp(value exp_v) {
+  CAMLparam1(exp_v);
+  tk_exp = Double_val(exp_v);
+  CAMLreturn(Val_unit);
+}
+CAMLprim value caml_trace_spots_clear(value unit) {
+  CAMLparam1(unit);
+  free(tk_spots);
+  tk_spots = NULL;
+  tk_spot_known = 0;
+  CAMLreturn(Val_unit);
+}
+
+/* two-pass rows: ints [w h spp seed moment pass some], counts
+ * full-image extra samples, data raw 14-float rows in/out */
+CAMLprim value caml_trace_batch_ex(value handle_v, value job_v,
+                                   value out_v, value ints_v,
+                                   value ys_v, value counts_v) {
+  CAMLparam5(handle_v, job_v, out_v, ints_v, ys_v);
+  CAMLxparam1(counts_v);
+  if (!tk_caps()) CAMLreturn(Val_bool(0));
+  const tk_scene *s = tk_scene_of(Long_val(handle_v));
+  if (!s) CAMLreturn(Val_bool(0));
+  long w = Long_val(Field(ints_v, 0));
+  long h = Long_val(Field(ints_v, 1));
+  long spp = Long_val(Field(ints_v, 2));
+  long seed = Long_val(Field(ints_v, 3));
+  long moment = Long_val(Field(ints_v, 4));
+  long pass = Long_val(Field(ints_v, 5));
+  long some = Long_val(Field(ints_v, 6));
+  uint64_t seed64 = (uint64_t)(int64_t)seed
+    + (uint64_t)moment * 0x5851F42D4C957F2DULL;
+  long nrows = Wosize_val(ys_v);
+  if (Wosize_val(job_v) < 23
+      || Wosize_val(out_v) < (mlsize_t)(nrows * w * 14)
+      || Wosize_val(counts_v) < (mlsize_t)(w * h))
+    caml_invalid_argument("trace_batch_ex: arrays too small");
+  double job[23];
+  for (int i = 0; i < 23; i++) job[i] = Double_field(job_v, i);
+  int guide_want = job[15] != 0;
+  long *ys = tk_xalloc(sizeof(long) * (nrows ? nrows : 1));
+  for (long i = 0; i < nrows; i++) ys[i] = Long_val(Field(ys_v, i));
+  long *counts = tk_xalloc(sizeof(long) * (size_t)(w * h));
+  for (long i = 0; i < w * h; i++)
+    counts[i] = Long_val(Field(counts_v, i));
+  double *out = tk_xalloc(sizeof(double)
+                          * (size_t)(nrows * w * 14 + 1));
+  if (pass == 2)
+    memcpy(out, &Double_field(out_v, 0),
+           sizeof(double) * (size_t)(nrows * w * 14));
+  caml_release_runtime_system();
+  tk_batch_rows(s, job, ys, nrows, w, h, spp, seed64, 0,
+                guide_want, out, NULL, (int)pass, some, counts);
+  caml_acquire_runtime_system();
+  memcpy(&Double_field(out_v, 0), out,
+         sizeof(double) * (size_t)(nrows * w * 14));
+  free(ys); free(counts); free(out);
+  CAMLreturn(Val_bool(1));
+}
+CAMLprim value caml_trace_batch_ex_bc(value *argv, int argn) {
+  (void)argn;
+  return caml_trace_batch_ex(argv[0], argv[1], argv[2], argv[3],
+                             argv[4], argv[5]);
 }
 
 /* io floats in: o3 d3 pix_angle guide_flag; out: l3 guide_alb3
@@ -4935,6 +5208,7 @@ CAMLprim value caml_trace_meter(value handle_v, value params_v,
   base.seed = Long_val(Field(dims_v, 3));
   base.vals = &Double_field(vals_v, 0);
   base.tid = 0;
+  tk_exp = 1.0; /* upstream meter Ctx exp */
   caml_release_runtime_system();
   if (nt <= 1) {
     meter_rows(&base);

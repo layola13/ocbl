@@ -1,0 +1,35 @@
+# Reference sketch spec: blue-white teapot photo
+# (workspace/user/files/1000042367_0_wy61.jpg, 2048x1536).
+# Part boxes are normalised image coords (x0 y0 x1 y1),
+# hand-annotated from the reference -- semi-automatic by
+# design: segmentation of a photo is not claimed.  The gate
+# searches camera params to align projected model part
+# bounding boxes onto these boxes, then scores.
+#
+# Corrected 2026-12-27 after user flagged the 2D positioning:
+# - body top is below the lid rim (was cutting through it)
+# - knob is the ball only, matching the model "knob" part
+#   (stem is a separate model part; was extending into lid)
+# - spout right edge stops at the body junction (was inside
+#   the body)
+# - tray is clipped by the right/bottom frame edges and its
+#   far edge exits the right side at y~0.47; a clipped
+#   diagonal tray box must not drive the camera fit, so it
+#   is "clipped": drawn for verification, excluded from
+#   camera search and scoring (was a scored part with its
+#   top edge cutting across the teapot at y=0.625)
+# camera: initial estimate (fov deg, azimuth deg, elevation
+# deg, distance in model units, principal-point cx cy)
+camera fov=35 az=2 el=14 dist=1.55 cx=0.50 cy=0.52
+part body   0.297 0.420 0.704 0.862
+part lid    0.357 0.288 0.642 0.420
+part knob   0.466 0.218 0.533 0.296
+part spout  0.177 0.375 0.306 0.668
+part handle 0.649 0.369 0.814 0.712
+clipped tray 0.055 0.470 1.000 1.000
+# present in reference, absent from model: gate must say so
+missing cup 0.840 0.393 1.000 0.607
+# bamboo tube (tea scoop), right side, exits right frame
+missing bamboo_tube 0.805 0.590 1.000 0.747
+# tea cloth (linen), bottom-right, exits right/bottom frame
+missing tea_cloth 0.613 0.759 1.000 1.000

@@ -1,0 +1,2 @@
+s = rect2d(2,3,at=(100000000,100000000))
+result = extrude2d(s | union2d(s),0,1)

@@ -15,8 +15,10 @@
  *
  * Layout (all float arrays from OCaml):
  *  tris:   19/tri  pos9 normal9 mat
- *  mats:   14/mat  color3 metal rough emissive3 emit transmission
- *                  alpha color2_3
+ *  mats:   30/mat  color3 metal rough emissive3 emit transmission
+ *                  alpha color2_3 shader_kind shader_scale bump
+ *                  rough_var uv_axis0_3 uv_axis1_3 uv_axis2_3 origin3
+ *                  (soft kinds: triplanar in the part frame)
  *  lights: 15/light kind pos3 dir3 color3 power size size2 angle
  *                  radius
  *  params: w h eye3 right3 up3 fwd3 tan_half aspect ortho_h
@@ -56,11 +58,11 @@ static float clampf(float x, float lo, float hi) {
 }
 
 #define TRI_STRIDE 19
-#define MAT_STRIDE 14
+#define MAT_STRIDE 30 /* + uv axes 9 + origin 3 (soft triplanar) */
 #define LIGHT_STRIDE 15
 #define INST_STRIDE 21 /* + bbox lo3 hi3 */
 #define MAX_LIGHTS 8
-#define SHADOW_N 512
+#define SHADOW_N 1024
 
 typedef struct {
   const float *tris; int ntris;
@@ -85,6 +87,7 @@ typedef struct {
   V3 sh_eye[MAX_LIGHTS], sh_right[MAX_LIGHTS], sh_up[MAX_LIGHTS],
      sh_fwd[MAX_LIGHTS];
   float sh_half[MAX_LIGHTS], sh_near[MAX_LIGHTS], sh_far[MAX_LIGHTS];
+  float sh_focal[MAX_LIGHTS]; /* >0: perspective (point/area/spot) */
   /* per-light constants hoisted out of shade_point (was:
      vnorm + cosf per pixel per light) */
   int lkind[MAX_LIGHTS]; V3 lpos[MAX_LIGHTS], ldir[MAX_LIGHTS],
@@ -408,9 +411,15 @@ static void shadow_band(void *arg) {
     float sx[3], sy[3], sz[3];
     for (int k = 0; k < 3; k++) {
       V3 q = vsub(xform_p(xa, v3(t[k*3], t[k*3+1], t[k*3+2])), eye);
-      sx[k] = (vdot(q, right) / half * 0.5f + 0.5f) * SHADOW_N;
-      sy[k] = (0.5f - vdot(q, up) / half * 0.5f) * SHADOW_N;
       sz[k] = vdot(q, dir);
+      if (f->sh_focal[li] > 0) {
+        float iz = 1.0f / fmaxf(sz[k], 0.02f);
+        sx[k] = SHADOW_N*0.5f + vdot(q, right) * iz * f->sh_focal[li];
+        sy[k] = SHADOW_N*0.5f - vdot(q, up) * iz * f->sh_focal[li];
+      } else {
+        sx[k] = (vdot(q, right) / half * 0.5f + 0.5f) * SHADOW_N;
+        sy[k] = (0.5f - vdot(q, up) / half * 0.5f) * SHADOW_N;
+      }
     }
     if (fmaxf(sz[0], fmaxf(sz[1], sz[2])) < 0.02f) continue;
     float area = (sx[1]-sx[0])*(sy[2]-sy[0])
@@ -469,6 +478,13 @@ static void build_shadow(Fast *f, int li, V3 lo, V3 hi, int nthreads) {
   f->sh_eye[li] = eye; f->sh_right[li] = right;
   f->sh_up[li] = up; f->sh_fwd[li] = dir;
   f->sh_half[li] = radius * 1.2f;
+  if (kind == 0) f->sh_focal[li] = 0;
+  else {
+    float dc = fmaxf(vlen(vsub(center, eye)), 0.05f);
+    float ang = atan2f(radius * 1.15f, dc);
+    if (ang > 1.35f) ang = 1.35f;
+    f->sh_focal[li] = SHADOW_N * 0.5f / tanf(ang);
+  }
   f->sh_near[li] = 0.01f;
   f->sh_far[li] = radius * 4.0f + vlen(vsub(center, eye));
   f->shadow[li] = calloc((size_t)SHADOW_N * SHADOW_N, sizeof(float));
@@ -491,31 +507,62 @@ static void build_shadow(Fast *f, int li, V3 lo, V3 hi, int nthreads) {
   for (int i = 0; i < nthreads; i++) pthread_join(th[i], NULL);
 }
 
-static float shadow_factor(Fast *f, int li, V3 p, float soft) {
+static float shadow_factor(Fast *f, int li, V3 p, float soft,
+                           float ndl) {
   if (!f->sh_ok[li]) return 1.0f;
   V3 q = vsub(p, f->sh_eye[li]);
   float half = f->sh_half[li];
-  float u = (vdot(q, f->sh_right[li]) / half * 0.5f + 0.5f) * SHADOW_N;
-  float v = (0.5f - vdot(q, f->sh_up[li]) / half * 0.5f) * SHADOW_N;
   float z = vdot(q, f->sh_fwd[li]);
-  if (u < 0 || v < 0 || u >= SHADOW_N || v >= SHADOW_N) return 1.0f;
-  float bias = 0.01f + half * 0.01f;
-  int rad = soft > 0.5f ? 2 : 1;
-  int sum = 0;
-  int cx = (int)u, cy = (int)v;
-  float zb = z - bias;
-  for (int dy = -rad; dy <= rad; dy++) {
-    int y = cy + dy;
-    const float *row = (y >= 0 && y < SHADOW_N)
-      ? f->shadow[li] + (size_t)y * SHADOW_N : NULL;
-    for (int dx = -rad; dx <= rad; dx++) {
-      int x = cx + dx;
-      if (!row || x < 0 || x >= SHADOW_N) { sum++; continue; }
-      float d = row[x];
-      sum += (d == 0 || zb <= d);
-    }
+  if (z <= 0.02f) return 1.0f;
+  float u, v, texel;
+  if (f->sh_focal[li] > 0) {
+    float iz = 1.0f / z;
+    u = SHADOW_N*0.5f + vdot(q, f->sh_right[li]) * iz * f->sh_focal[li];
+    v = SHADOW_N*0.5f - vdot(q, f->sh_up[li]) * iz * f->sh_focal[li];
+    texel = z / f->sh_focal[li]; /* world metres per texel here */
+  } else {
+    u = (vdot(q, f->sh_right[li]) / half * 0.5f + 0.5f) * SHADOW_N;
+    v = (0.5f - vdot(q, f->sh_up[li]) / half * 0.5f) * SHADOW_N;
+    texel = 2.0f * half / SHADOW_N;
   }
-  return sum / (float)((2*rad+1) * (2*rad+1));
+  if (u < 0 || v < 0 || u >= SHADOW_N || v >= SHADOW_N) return 1.0f;
+  /* slope-scaled bias: grazing surfaces need more, facing less */
+  float bias = texel * (0.6f + 2.2f * (1.0f - clampf(ndl,0,1)));
+  float zb = z - bias;
+  /* PCSS-lite: blocker search -> penumbra grows with the gap
+   * between receiver and occluder and with light size (soft) */
+  static const float POISSON[16][2] = {
+    {-0.94f,-0.40f},{0.94f,0.40f},{-0.09f,-0.98f},{0.09f,0.98f},
+    {-0.62f,0.72f},{0.62f,-0.72f},{-0.72f,-0.62f},{0.72f,0.62f},
+    {-0.40f,0.94f},{0.40f,-0.94f},{-0.98f,0.09f},{0.98f,-0.09f},
+    {-0.30f,-0.30f},{0.30f,0.30f},{-0.30f,0.30f},{0.30f,-0.30f}};
+  float bsum = 0; int bcount = 0;
+  for (int i = 0; i < 16; i++) {
+    int x = (int)(u + POISSON[i][0] * 6.0f);
+    int y = (int)(v + POISSON[i][1] * 6.0f);
+    if (x < 0 || y < 0 || x >= SHADOW_N || y >= SHADOW_N) continue;
+    float d = f->shadow[li][(size_t)y * SHADOW_N + x];
+    if (d > 0 && zb > d) { bsum += d; bcount++; }
+  }
+  if (!bcount) return 1.0f;
+  float gap = z - bsum / bcount; /* metres behind occluder */
+  float light_r = soft > 0.02f ? soft : 0.12f;
+  float pen_m = clampf(gap * light_r * 2.2f, texel * 1.2f, 0.22f);
+  float rad = clampf(pen_m / texel, 1.2f, 9.0f);
+  float lit = 0;
+  for (int i = 0; i < 16; i++) {
+    float fx = u + POISSON[i][0] * rad;
+    float fy = v + POISSON[i][1] * rad;
+    int x = (int)fx, y = (int)fy;
+    if (x < 0 || y < 0 || x >= SHADOW_N || y >= SHADOW_N) {
+      lit += 1.0f; continue;
+    }
+    float d = f->shadow[li][(size_t)y * SHADOW_N + x];
+    /* soft depth compare over ~1 texel: no hard binary edge */
+    lit += (d == 0) ? 1.0f
+           : clampf(0.5f + (d - zb) / (2.0f*texel), 0.0f, 1.0f);
+  }
+  return lit / 16.0f;
 }
 
 static V3 sky_color_k(Fast *f, V3 dir, float k_scale) {
@@ -568,56 +615,820 @@ static unsigned char to_byte(float linear, float exposure) {
 
 typedef struct { Fast *f; int y0, y1; } ShadeBand;
 
-/* Screen-space AO + contact shadow from the subsample depth
- * buffer (iz: larger = closer, both perspective 1/z and ortho
- * 1-0.001*z_along).  Neighbour pixels closer than the centre by
- * 2cm..1.2m occlude: tight taps = contact shadow at furniture
- * bases, wide taps = corner AO.  Returns 1 (open) .. ~0.35. */
+/* Contact AO only (user rule): proximity/contact areas, no
+ * global AO. Tight taps only (3/7 px) and neighbours closer
+ * by 0.5cm..35cm occlude -- furniture bases, foot rings,
+ * cushion seams. Wide corner/ceiling rings removed: room
+ * corners get their shading from lights/shadows, not AO.
+ * Returns 1 (open) .. ~0.55 (full contact). */
 static float ssao_factor(Fast *f, int x, int y) {
   if (f->ao_strength <= 0) return 1.0f;
   float izc = f->izmax[(size_t)y * f->w + x];
   if (izc <= 0) return 1.0f;
   float dc = f->ortho_h > 0 ? (1.0f - izc) / 0.001f : 1.0f / izc;
-  /* Wide multi-ring taps: at 720px a room corner / furniture base
-   * shadow must span tens of pixels to read at all.  Rings at
-   * 3/7/14/24/36 px = contact -> corner -> ceiling-edge AO. */
-  static const int TAPS[40][2] = {
+  static const int TAPS[16][2] = {
     {3,0},{-3,0},{0,3},{0,-3},{3,3},{-3,-3},{3,-3},{-3,3},
-    {7,0},{-7,0},{0,7},{0,-7},{7,7},{-7,-7},{7,-7},{-7,7},
-    {14,0},{-14,0},{0,14},{0,-14},{10,10},{-10,-10},{10,-10},{-10,10},
-    {24,0},{-24,0},{0,24},{0,-24},{17,17},{-17,-17},{17,-17},{-17,17},
-    {36,0},{-36,0},{0,36},{0,-36},{25,25},{-25,-25},{25,-25},{-25,25}};
+    {7,0},{-7,0},{0,7},{0,-7},{5,5},{-5,-5},{5,-5},{-5,5}};
   float occ = 0, wsum = 0;
-  for (int i = 0; i < 40; i++) {
+  for (int i = 0; i < 16; i++) {
     int nx = x + TAPS[i][0], ny = y + TAPS[i][1];
     if (nx < 0 || ny < 0 || nx >= f->w || ny >= f->h) continue;
-    float wgt = i < 8 ? 1.0f : i < 16 ? 0.85f : i < 24 ? 0.65f
-              : i < 32 ? 0.45f : 0.30f;
+    float wgt = i < 8 ? 1.0f : 0.7f;
     wsum += wgt;
     float izn = f->izmax[(size_t)ny * f->w + nx];
     if (izn <= izc) continue;
     float dn = f->ortho_h > 0 ? (1.0f - izn) / 0.001f : 1.0f / izn;
     float dz = dc - dn; /* neighbour closer by dz metres */
-    if (dz < 0.02f || dz > 2.5f) continue;
-    /* tall occluders (wardrobe/wall vs floor) occlude most;
-     * shallow steps still count, saturating by ~0.8 m */
-    float hgt = clampf(dz / 0.8f, 0.25f, 1.0f);
-    occ += wgt * hgt * (1.0f - 0.35f * dz / 2.5f);
+    if (dz < 0.005f || dz > 0.35f) continue;
+    /* contact occlusion saturates by ~15cm of step */
+    float hgt = clampf(dz / 0.15f, 0.2f, 1.0f);
+    occ += wgt * hgt * (1.0f - 0.5f * dz / 0.35f);
   }
   if (wsum <= 0) return 1.0f;
-  /* Saturating normalisation: ~20% weighted occluded taps already
-   * reads as a full contact shadow (linear occ/wsum gave only a
-   * few percent darkening = invisible). */
-  float norm = clampf(occ / (0.20f * wsum), 0, 1);
-  norm = norm * norm * (3.0f - 2.0f * norm); /* smoothstep */
+  float norm = clampf(occ / (0.34f * wsum), 0, 1);
+  norm = norm * norm * (3.0f - 2.0f * norm);
   float ao = 1.0f - f->ao_strength * norm;
-  return clampf(ao, 0.12f, 1.0f);
+  return clampf(ao, 0.55f, 1.0f);
+}
+
+/* ---- procedural materials (all procedural, no images) ----
+ * Kinds match Render.sh_*: 1 checker 2 noise 3 marble 4 wood
+ * 6 brick 7 voronoi 13 fabric 14 brushed 15 tile 16 leather
+ * 17 carpet 18 paint.  proc_s returns the color2 mix s and a
+ * height h; shade_point derives base colour, roughness
+ * variation and bump-normal perturbation from the same field,
+ * mirroring Render.eval_pattern. */
+static float phash(int x, int y, int z) {
+  uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u
+             ^ (uint32_t)z * 83492791u;
+  h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+  return (h & 0xFFFFFFu) / 16777216.0f;
+}
+static float pnoise(V3 q) {
+  int xi = (int)floorf(q.x), yi = (int)floorf(q.y),
+      zi = (int)floorf(q.z);
+  float tx = q.x-xi, ty = q.y-yi, tz = q.z-zi;
+  float fx = tx*tx*(3-2*tx), fy = ty*ty*(3-2*ty),
+        fz = tz*tz*(3-2*tz);
+  float c00 = phash(xi,yi,zi)   + fx*(phash(xi+1,yi,zi)-phash(xi,yi,zi));
+  float c10 = phash(xi,yi+1,zi) + fx*(phash(xi+1,yi+1,zi)-phash(xi,yi+1,zi));
+  float c01 = phash(xi,yi,zi+1) + fx*(phash(xi+1,yi,zi+1)-phash(xi,yi,zi+1));
+  float c11 = phash(xi,yi+1,zi+1)+fx*(phash(xi+1,yi+1,zi+1)-phash(xi,yi+1,zi+1));
+  float c0 = c00 + fy*(c10-c00), c1 = c01 + fy*(c11-c01);
+  return c0 + fz*(c1-c0);
+}
+static float pfbm(V3 q, int oct) {
+  float s = 0, a = 0.5f;
+  for (int i = 0; i < oct; i++) {
+    s += a * pnoise(q);
+    q = vadd(vmul(q, 2.03f), v3(1.7f, 9.2f, 3.1f));
+    a *= 0.5f;
+  }
+  return s * 2.0f; /* ~[0,1] */
+}
+static float pvoronoi(V3 q) {
+  int xi = (int)floorf(q.x), yi = (int)floorf(q.y),
+      zi = (int)floorf(q.z);
+  float best = 1e9f;
+  for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++)
+    for (int k = -1; k <= 1; k++) {
+      int cx = xi+i, cy = yi+j, cz = zi+k;
+      V3 fp = v3(cx + phash(cx,cy,cz), cy + phash(cy,cz,cx+7),
+                 cz + phash(cz,cx,cy+13));
+      float d = vdot(vsub(fp,q), vsub(fp,q));
+      if (d < best) best = d;
+    }
+  float r = sqrtf(best);
+  return r > 1 ? 1 : r;
+}
+static float sstep(float a, float b, float x) {
+  float t = clampf((x-a)/(b-a), 0, 1);
+  return t*t*(3-2*t);
+}
+static float proc_s(int kind, V3 p, float scale) {
+  V3 q = vmul(p, scale);
+  switch (kind) {
+  case 1: { /* checker */
+    int s = (int)(floorf(q.x)+floorf(q.y)+floorf(q.z));
+    return ((s & 1) + 2) % 2 ? 1.0f : 0.0f; }
+  case 2: return pfbm(q, 4); /* noise */
+  case 3: { /* marble veins */
+    float tt = q.x*0.6f + q.z*0.4f + 6.0f*pfbm(vmul(q,0.8f),4);
+    float v = 1.0f - fabsf(sinf(tt));
+    return powf(v,6.0f)*0.85f + 0.15f*pfbm(vmul(q,3.0f),2); }
+  case 4: { /* wood rings + fibre + pores */
+    float r = sqrtf((q.y+3.7f)*(q.y+3.7f)
+                  + (q.z*1.6f+2.3f)*(q.z*1.6f+2.3f))
+            + 0.8f*pfbm(v3(q.x*0.35f,q.y*0.7f,q.z*0.7f),3);
+    float fr = r*8.0f, ring = fr - floorf(fr);
+    float late = ring*ring*ring * sstep(1.0f,0.9f,ring)
+               * (0.4f + 0.6f*phash((int)floorf(fr),5,9));
+    float fibre = 0.6f*pnoise(v3(q.x*0.8f,q.y*24.0f,q.z*24.0f))
+                + 0.4f*pnoise(v3(q.x*2.0f,q.y*80.0f,q.z*80.0f));
+    float pore = sstep(0.7f,0.85f,
+                   pnoise(v3(q.x*7.0f,q.y*130.0f,q.z*130.0f)));
+    return clampf(0.75f*late + 0.55f*(fibre-0.25f) + 0.3f*pore,0,1); }
+  case 6: { /* brick + mortar */
+    float row = floorf(q.z);
+    float off = ((int)row & 1) ? 0.5f : 0.0f;
+    float bx = q.x*0.5f+off, by = q.y*0.5f+off;
+    if (bx-floorf(bx) < 0.06f || q.z-row < 0.12f
+        || (by-floorf(by) < 0.06f && fabsf(q.y) > 1e-9f)) return 1.0f;
+    return 0.15f*pfbm(vmul(q,3.0f),2); }
+  case 7: return pvoronoi(q);
+  case 13: { /* fabric plain weave */
+    float w = 0;
+    float a = 0.5f+0.5f*sinf(6.2831853f*q.x)*sinf(6.2831853f*q.y);
+    float b = 0.5f+0.5f*sinf(6.2831853f*q.x)*sinf(6.2831853f*q.z);
+    float c = 0.5f+0.5f*sinf(6.2831853f*q.y)*sinf(6.2831853f*q.z);
+    w = a > b ? a : b; if (c > w) w = c;
+    return clampf(0.25f + 0.75f*w
+                  + 0.25f*(pfbm(vmul(q,0.35f),2)-0.5f), 0, 1); }
+  case 14: /* brushed metal streaks */
+    return clampf(pfbm(v3(q.x*0.04f,q.y*6.0f,q.z*6.0f),3)*0.85f
+                  + 0.3f*pfbm(vmul(q,0.5f),2), 0, 1);
+  case 15: { /* tile + grout */
+    float gx = fminf(q.x-floorf(q.x), 1.0f-(q.x-floorf(q.x)));
+    float gy = fminf(q.y-floorf(q.y), 1.0f-(q.y-floorf(q.y)));
+    float gz = fminf(q.z-floorf(q.z), 1.0f-(q.z-floorf(q.z)));
+    float g = fminf(gx, fminf(gy,gz));
+    if (g < 0.035f) return 1.0f;
+    float tone = phash((int)floorf(q.x),(int)floorf(q.y),
+                       (int)floorf(q.z));
+    return clampf(0.08f + 0.22f*tone
+                  + 0.18f*pfbm(vmul(q,4.0f),2), 0, 1); }
+  case 16: { /* leather pebbled cells */
+    float v = pvoronoi(q);
+    return clampf(sstep(0.02f,0.30f,v)*0.8f
+                  + 0.35f*pfbm(vmul(q,2.5f),2), 0, 1); }
+  case 17: { /* carpet pile speckle */
+    float sp = phash((int)floorf(q.x*3.0f),(int)floorf(q.y*3.0f),
+                     (int)floorf(q.z*3.0f));
+    return clampf(0.55f*pfbm(q,3) + 0.45f*sp, 0, 1); }
+  case 18: /* wall paint orange-peel */
+    return clampf(0.35f + 0.65f*pfbm(q,3), 0, 1);
+  case 19: case 20: { /* herringbone / straight plank floor */
+    float u, v, tone, joint;
+    if (kind == 20) {
+      float row = floorf(q.y);
+      float off = phash((int)row,7,3)*3.0f;
+      float col = floorf(q.x*0.33f+off);
+      float fy = q.y-row, fx = (q.x*0.33f+off)-col;
+      u=q.x; v=q.y; tone=phash((int)col,(int)row,1);
+      joint=fminf(fminf(fy,1-fy), fminf(fx,1-fx)*3.0f);
+    } else {
+      float cx=floorf(q.x), cy=floorf(q.y);
+      int diag = (((int)(cx+cy))%2+2)%2==0;
+      float a = diag ? q.x+q.y : q.x-q.y;
+      float b = diag ? q.x-q.y : q.x+q.y;
+      float strip=floorf(b*2.0f), fb=b*2.0f-strip;
+      float fa=a*0.5f-floorf(a*0.5f);
+      u=a; v=b; tone=phash((int)strip,(int)cx,(int)cy);
+      joint=fminf(fminf(fb,1-fb), fminf(fa,1-fa)*2.0f);
+    }
+    if (joint < 0.025f) return 0.92f;
+    float grain = 0.5f+0.5f*sinf(v*55.0f
+                    + 7.0f*pfbm(v3(u*0.7f,v*3.0f,q.z),2));
+    return clampf(0.12f+0.38f*tone+0.42f*grain*grain
+                  +0.18f*pfbm(vmul(q,6.0f),2),0,1); }
+  case 21: { /* rattan cane weave + holes */
+    float a=0.5f+0.5f*sinf(6.2831853f*q.x)*sinf(6.2831853f*q.y);
+    float b=0.5f+0.5f*sinf(6.2831853f*q.x)*sinf(6.2831853f*q.z);
+    float c=0.5f+0.5f*sinf(6.2831853f*q.y)*sinf(6.2831853f*q.z);
+    float w=fmaxf(a,fmaxf(b,c));
+    return clampf(0.95f-0.75f*sstep(0.18f,0.42f,w)
+                  +0.2f*pfbm(vmul(q,3.0f),2),0,1); }
+  case 22: { /* travertine bands + pits */
+    float band=0.5f+0.5f*sinf(q.z*9.0f+3.0f*pfbm(vmul(q,0.6f),2));
+    float pit=sstep(0.72f,0.9f,pnoise(v3(q.x*6,q.y*6,q.z*22)));
+    return clampf(0.18f+0.45f*band+0.45f*pit
+                  +0.2f*pfbm(vmul(q,2.0f),2),0,1); }
+  case 23: { /* microcement trowel mottling */
+    float arc=0.5f+0.5f*sinf(sqrtf(q.x*q.x+q.y*q.y)*4.0f
+                              +4.0f*pfbm(q,2));
+    return clampf(0.22f+0.5f*pfbm(vmul(q,0.55f),3)+0.16f*arc
+                  +0.12f*pfbm(vmul(q,5.0f),2),0,1); }
+  case 24: { /* art paint stucco speckle */
+    float sp=phash((int)floorf(q.x*4),(int)floorf(q.y*4),
+                   (int)floorf(q.z*4));
+    return clampf(0.15f+0.6f*pfbm(vmul(q,0.8f),3)
+                  +0.3f*sstep(0.75f,0.95f,sp),0,1); }
+  case 25: { /* polished slab, thin joints + veins */
+    float gx=fminf(q.x-floorf(q.x),1-(q.x-floorf(q.x)));
+    float gy=fminf(q.y-floorf(q.y),1-(q.y-floorf(q.y)));
+    float gz=fminf(q.z-floorf(q.z),1-(q.z-floorf(q.z)));
+    if (fminf(gx,fminf(gy,gz)) < 0.012f) return 0.9f;
+    float vv=1.0f-fabsf(sinf(q.x*0.8f+q.z*0.5f
+                             +5.0f*pfbm(vmul(q,0.7f),3)));
+    return clampf(0.1f+0.55f*powf(vv,8.0f)
+                  +0.25f*pfbm(vmul(q,1.5f),2),0,1); }
+  case 26: { /* linen slub weave */
+    float ph=2.5f*pfbm(vmul(q,0.4f),2);
+    float sx=0.5f+0.5f*sinf(6.2831853f*q.x+ph);
+    float sy=0.5f+0.5f*sinf(6.2831853f*q.y+ph);
+    float sz=0.5f+0.5f*sinf(6.2831853f*q.z+ph);
+    float w=fmaxf(sx*sy,fmaxf(sx*sz,sy*sz));
+    return clampf(0.2f+0.65f*w
+                  +0.3f*(pfbm(vmul(q,0.8f),2)-0.5f),0,1); }
+  case 27: /* sheer curtain stripes */
+    return clampf(0.25f+0.45f*(0.5f+0.5f*sinf(12.5663706f*q.x))
+                  +0.3f*pfbm(vmul(q,2.0f),2),0,1);
+  case 28: { /* blinds slats */
+    float f=q.z-floorf(q.z);
+    return clampf(0.15f+0.75f*sstep(0.0f,0.75f,f)
+                  +0.1f*pfbm(vmul(q,4.0f),2),0,1); }
+  case 29: { /* carpet diamond pattern + pile */
+    float d=fabsf(sinf(3.14159265f*(q.x+q.y)))
+           *fabsf(sinf(3.14159265f*(q.x-q.y)));
+    float sp=phash((int)floorf(q.x*9),(int)floorf(q.y*9),
+                   (int)floorf(q.z*9));
+    return clampf(0.12f+0.68f*sstep(0.55f,0.8f,d)+0.25f*sp,0,1); }
+  case 30: { /* fluted glass ribs */
+    float rib=0.5f+0.5f*sinf(6.2831853f*q.x);
+    return clampf(0.15f+0.75f*rib*rib,0,1); }
+  case 31: /* mirror faint mottling */
+    return clampf(0.42f+0.16f*pfbm(vmul(q,0.5f),2),0,1);
+  case 32: { /* glaze crackle */
+    float v=pvoronoi(vmul(q,1.6f));
+    float crack=1.0f-sstep(0.0f,0.06f,v);
+    return clampf(0.12f+0.7f*crack
+                  +0.35f*pfbm(vmul(q,1.2f),2),0,1); }
+  case 33: { /* leaf veins */
+    float vv=1.0f-fabsf(sinf(q.x*14.0f
+                             +4.0f*pfbm(vmul(q,1.5f),2)));
+    return clampf(0.2f+0.45f*pfbm(vmul(q,1.8f),3)
+                  +0.4f*powf(vv,4.0f),0,1); }
+  case 34: { /* paper fibre speckle */
+    float sp=phash((int)floorf(q.x*5),(int)floorf(q.y*5),
+                   (int)floorf(q.z*5));
+    return clampf(0.3f+0.4f*pfbm(vmul(q,2.0f),2)
+                  +0.3f*sstep(0.7f,0.95f,sp),0,1); }
+  case 35: /* acrylic swirl */
+    return clampf(0.2f+0.55f*(0.5f+0.5f*sinf(q.x*2.0f+q.y*1.4f
+                  +5.0f*pfbm(vmul(q,0.6f),2))),0,1);
+  case 36: { /* screen pixel grid */
+    float gx=fminf(q.x-floorf(q.x),1-(q.x-floorf(q.x)));
+    float gy=fminf(q.y-floorf(q.y),1-(q.y-floorf(q.y)));
+    float gz=fminf(q.z-floorf(q.z),1-(q.z-floorf(q.z)));
+    if (fminf(gx,fminf(gy,gz)) < 0.08f) return 0.95f;
+    return clampf(0.15f+0.3f*pfbm(vmul(q,0.4f),2),0,1); }
+  case 37: /* lacquer orange peel */
+    return clampf(0.3f+0.4f*pfbm(v3(q.x*0.3f,q.y*3,q.z*3),2)
+                  +0.2f*pfbm(vmul(q,6.0f),2),0,1);
+  case 38: { /* wall panel grooves */
+    float f=q.x-floorf(q.x);
+    float groove=sstep(0.0f,0.18f,fminf(f,1.0f-f));
+    return clampf(0.9f-0.65f*groove
+                  +0.15f*pfbm(v3(q.x*4,q.y*0.4f,q.z*4),2),0,1); }
+  case 39: { /* boucle loops */
+    float v=pvoronoi(q);
+    return clampf(0.25f+0.6f*sstep(0.05f,0.45f,v)
+                  +0.3f*pfbm(vmul(q,3.0f),2),0,1); }
+  case 40: { /* tv picture blobs */
+    float horizon=sstep(0.35f,0.55f,q.z-floorf(q.z));
+    float blobs=pfbm(v3(q.x*1.4f,q.y*1.4f,q.z*2.2f),3);
+    float figure=sstep(0.55f,0.75f,
+                       pfbm(v3(q.x*0.8f+3,q.y,q.z*1.2f),2));
+    return clampf(0.15f+0.45f*blobs+0.35f*figure
+                  +0.2f*horizon,0,1); }
+  case 41: { /* fruit blush + speckle */
+    float sp=phash((int)floorf(q.x*6),(int)floorf(q.y*6),
+                   (int)floorf(q.z*6));
+    return clampf(0.2f+0.55f*pfbm(vmul(q,1.6f),3)
+                  +0.3f*sstep(0.78f,0.96f,sp),0,1); }
+  case 42: { /* petal veins */
+    float vv=1.0f-fabsf(sinf(q.x*22.0f
+                             +3.0f*pfbm(vmul(q,2.0f),2)));
+    return clampf(0.25f+0.4f*pfbm(vmul(q,1.2f),2)
+                  +0.35f*powf(vv,3.0f),0,1); }
+  case 43: /* enamel fine peel */
+    return clampf(0.42f+0.18f*pfbm(vmul(q,3.0f),2),0,1);
+  default: return 0.0f;
+  }
+}
+
+/* ---- soft-material triplanar UV (fabric/linen/boucle/leather/
+ * carpet/sheer/rattan): 2D pattern per projection plane, blended
+ * by |n|^4 in the part frame (axes+origin in the material), so
+ * weave/grain follows the part, keeps a true mm scale on every
+ * face and does not stretch or flip on rounded cushions. ---- */
+static int soft_kind(int k){
+  return k==13||k==16||k==17||k==21||k==26||k==27||k==39;
+}
+static float hash2(int x,int y){ return phash(x,y,17); }
+static float noise2(float x,float y){
+  int xi=(int)floorf(x), yi=(int)floorf(y);
+  float tx=x-xi, ty=y-yi;
+  float fx=tx*tx*(3-2*tx), fy=ty*ty*(3-2*ty);
+  float a=hash2(xi,yi), b=hash2(xi+1,yi), c=hash2(xi,yi+1), d=hash2(xi+1,yi+1);
+  return a+fx*(b-a)+fy*(c-a)+fx*fy*(a-b-c+d);
+}
+static float fbm2(float x,float y,int oct){
+  float s=0,a=0.5f;
+  for(int i=0;i<oct;i++){ s+=a*noise2(x,y); x=x*2.03f+1.7f; y=y*2.03f+9.2f; a*=0.5f; }
+  return s*2.0f;
+}
+/* voronoi F1, edge=F2-F1, cell id hash */
+static void vor2(float x,float y,float *f1,float *edge,float *cell){
+  int xi=(int)floorf(x), yi=(int)floorf(y);
+  float b1=1e9f,b2=1e9f,bc=0;
+  for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
+    int cx=xi+i, cy=yi+j;
+    float px=cx+hash2(cx,cy), py=cy+hash2(cy,cx+7);
+    float dx=px-x, dy=py-y, d=dx*dx+dy*dy;
+    if(d<b1){ b2=b1; b1=d; bc=hash2(cx+31,cy+7); }
+    else if(d<b2) b2=d;
+  }
+  *f1=sqrtf(b1); *edge=sqrtf(b2)-sqrtf(b1); *cell=bc;
+}
+static float weave_s(float u,float v,float slub){
+  /* plain weave: warp/weft over-under, thread crown shading */
+  float wob = slub*(fbm2(u*0.35f,v*0.10f,2)-0.5f);
+  float uu=u+wob, vv=v+slub*(fbm2(u*0.10f,v*0.35f,2)-0.5f);
+  int iu=(int)floorf(uu), iv=(int)floorf(vv);
+  float fu=uu-iu, fv=vv-iv;
+  float warp=sinf(3.14159265f*fu), weft=sinf(3.14159265f*fv);
+  float crown=((iu+iv)&1)? warp*warp : weft*weft;
+  float groove=fminf(warp,weft);
+  return clampf(0.30f+0.38f*crown+0.14f*groove
+                +0.16f*(fbm2(u*0.22f,v*0.22f,2)-0.5f),0,1);
+}
+static float proc_s2(int kind,float u,float v){
+  switch(kind){
+  case 13: return weave_s(u,v,0.12f);              /* fabric */
+  case 26: {                                       /* linen slub */
+    float s=weave_s(u,v,0.55f);
+    float band=0.5f+0.5f*sinf(6.2831853f*(v*0.13f)
+                              +4.0f*fbm2(u*0.2f,v*0.2f,2));
+    return clampf(s+0.10f*(band-0.5f),0,1); }
+  case 39: {                                       /* boucle loops */
+    float f1,edge,cell; vor2(u,v,&f1,&edge,&cell);
+    float loop=sstep(0.04f,0.34f,edge);
+    return clampf(0.28f+0.42f*loop+0.20f*(cell-0.5f)
+                  +0.14f*(fbm2(u*2.2f,v*2.2f,2)-0.5f),0,1); }
+  case 16: {                                       /* leather grain */
+    float f1,edge,cell; vor2(u,v,&f1,&edge,&cell);
+    float crease=1.0f-sstep(0.0f,0.14f,edge);
+    float pore=sstep(0.78f,0.95f,noise2(u*3.1f,v*3.1f));
+    return clampf(0.52f-0.34f*crease+0.16f*(cell-0.5f)
+                  +0.10f*(fbm2(u*0.8f,v*0.8f,2)-0.5f)
+                  +0.10f*pore,0,1); }
+  case 17: {                                       /* carpet pile */
+    float sp=hash2((int)floorf(u*2.0f),(int)floorf(v*2.0f));
+    return clampf(0.34f+0.34f*fbm2(u*0.7f,v*0.7f,3)
+                  +0.26f*(sp-0.5f),0,1); }
+  case 27: {                                       /* sheer stripes */
+    float stripe=0.5f+0.5f*sinf(6.2831853f*u);
+    return clampf(0.30f+0.34f*stripe*stripe
+                  +0.16f*(weave_s(u*2.0f,v*2.0f,0.1f)-0.5f),0,1); }
+  case 21: {                                       /* rattan weave */
+    float w=weave_s(u,v,0.05f);
+    float hole=sstep(0.30f,0.48f,w);
+    return clampf(0.88f-0.62f*hole
+                  +0.12f*(fbm2(u*1.5f,v*1.5f,2)-0.5f),0,1); }
+  default: return 0.5f;
+  }
+}
+static float proc_tri(int kind,V3 lp,V3 ln,float scale){
+  float qx=lp.x*scale, qy=lp.y*scale, qz=lp.z*scale;
+  float wx=powf(fabsf(ln.x),4.0f), wy=powf(fabsf(ln.y),4.0f),
+        wz=powf(fabsf(ln.z),4.0f);
+  float ws=wx+wy+wz; if(ws<1e-9f){ wx=wy=wz=1.0f/3; ws=1; }
+  return (wx*proc_s2(kind,qy,qz)+wy*proc_s2(kind,qx,qz)
+          +wz*proc_s2(kind,qx,qy))/ws;
+}
+
+
+/* blue-and-white porcelain: cylindrical wrap pattern.
+ * u in turns [0,1), v 0..1 over part height, flowers = repeats
+ * around (negative = lid mode: floral dome + rim lines).
+ * Returns blue mask 0..1. Bands: foot petal / lotus scroll /
+ * ruyi shoulder / meander neck, as on the reference teapot. */
+static float bw_line(float d, float w) {
+  return clampf(1.0f - fabsf(d) / w, 0.0f, 1.0f);
+}
+static float bw_fill(float d, float r) {
+  return clampf((r - d) / 0.012f + 0.5f, 0.0f, 1.0f);
+}
+/* one pointed petal, composited over s: white halo separates
+ * layers, wash fill, dark outline, white side veins, dark
+ * centre vein. ang in degrees from vertical. */
+static float bw_petal(float s,float x,float y,float bx,float by,
+                      float ang,float L,float W,float wash){
+  float a=ang*0.0174533f, sa=sinf(a), ca=cosf(a);
+  float dx=x-bx, dy=y-by;
+  float along=dx*sa+dy*ca, across=dx*ca-dy*sa;
+  float t=along/L;
+  if(t<-0.04f||t>1.04f) return s;
+  float tc=clampf(t,0.0f,1.0f);
+  float hw=W*powf(sinf(3.14159f*powf(tc,0.78f)),0.72f);
+  float margin=hw-fabsf(across);
+  if(margin<-0.017f) return s;
+  if(margin<0.0f) return 0.03f;
+  float rel=hw>1e-6f?fabsf(across)/hw:0.0f;
+  float val=wash+0.30f*tc-0.16f*rel;
+  if(fabsf(fabsf(across)-hw*0.48f)<0.0045f) val=0.16f;
+  if(fabsf(across)<0.0045f) val=0.96f;
+  if(margin<0.011f) val=0.97f;
+  return clampf(val,0.0f,1.0f);
+}
+/* layered lotus: back/mid/front petal fans + central bud,
+ * base at (0,-0.20) in unit space, sc scales the flower */
+static float bw_lotus(float s,float x,float y,float sc){
+  x/=sc; y=(y+0.20f)/sc-0.20f;
+  static const float BA[7]={-78,-52,-27,0,27,52,78};
+  static const float BL[7]={0.34f,0.40f,0.45f,0.47f,0.45f,0.40f,0.34f};
+  for(int i=0;i<7;i++)
+    s=bw_petal(s,x,y,0,-0.20f,BA[i],BL[i],0.088f,0.80f);
+  static const float MA[6]={-62,-38,-14,14,38,62};
+  for(int i=0;i<6;i++)
+    s=bw_petal(s,x,y,0,-0.18f,MA[i],0.36f,0.082f,0.85f);
+  static const float FA[5]={-42,-20,0,20,42};
+  for(int i=0;i<5;i++)
+    s=bw_petal(s,x,y,0,-0.16f,FA[i],0.28f,0.076f,0.88f);
+  /* lower curling sepals */
+  s=bw_petal(s,x,y,0,-0.18f,-108,0.24f,0.062f,0.85f);
+  s=bw_petal(s,x,y,0,-0.18f,108,0.24f,0.062f,0.85f);
+  s=bw_petal(s,x,y,0,-0.20f,-135,0.19f,0.052f,0.82f);
+  s=bw_petal(s,x,y,0,-0.20f,135,0.19f,0.052f,0.82f);
+  /* central bud */
+  s=bw_petal(s,x,y,0,-0.15f,0,0.24f,0.062f,0.78f);
+  s=bw_petal(s,x,y,0,-0.13f,0,0.16f,0.040f,0.45f);
+  float bd=sqrtf(x*x+(y+0.02f)*(y+0.02f));
+  if(bd<0.020f) s=0.95f;
+  return s;
+}
+static float bw_curl(float s,float x,float y,float cx,float cy,
+                     float flip){
+  float dx=x-cx, dy=y-cy;
+  float r=sqrtf(dx*dx+dy*dy);
+  float th=atan2f(dy,dx*flip);
+  if(th<0) th+=6.28318f;
+  if(th<4.9f){
+    float target=0.018f+0.0135f*th;
+    float m=clampf((0.010f-fabsf(r-target))/0.005f,0.0f,1.0f);
+    s=fmaxf(s,m*0.93f);
+  }
+  if(r<0.014f) s=fmaxf(s,0.93f);
+  return s;
+}
+static float bw_leaf(float s,float x,float y,float bx,float by,
+                     float ang,float L){
+  return bw_petal(s,x,y,bx,by,ang,L,L*0.30f,0.90f);
+}
+static float bw_pattern(float u, float v, float flowers) {
+  int lid = flowers < 0;
+  int cup = flowers > 50;
+  float nf = fabsf(flowers); if(cup) nf-=100.0f;
+  if (nf < 1) nf = 6;
+  float fu = u * nf;
+  float cell = fu - floorf(fu);
+  float s = 0;
+  if (lid) {
+    s = fmaxf(s, bw_line(v - 0.07f, 0.010f));
+    s = fmaxf(s, bw_line(v - 0.13f, 0.007f));
+    float X=(cell-0.5f)*1.35f, Y=(v-0.54f)*1.55f;
+    float stem=0.16f*sinf(fu*6.28318f+0.8f)-0.18f;
+    s=fmaxf(s,clampf((0.014f-fabsf(Y-stem))/0.006f,0,1)*0.92f);
+    s=bw_leaf(s,X,Y,-0.42f,0.02f,-65,0.20f);
+    s=bw_leaf(s,X,Y,0.42f,0.02f,65,0.20f);
+    s=bw_curl(s,X,Y,-0.50f,-0.22f,1.0f);
+    s=bw_curl(s,X,Y,0.50f,-0.22f,-1.0f);
+    if(v>0.16f) s=bw_lotus(s,X,Y-0.20f,0.90f);
+    return clampf(s, 0, 1);
+  }
+  if (cup) {
+    s=fmaxf(s,bw_line(v-0.10f,0.008f));
+    s=fmaxf(s,bw_line(v-0.90f,0.008f));
+    s=fmaxf(s,bw_line(v-0.95f,0.006f));
+    float X=(cell-0.5f)*1.30f, Y=(v-0.50f)*1.65f;
+    float stem=0.24f*sinf(fu*6.28318f+1.0f);
+    s=fmaxf(s,clampf((0.015f-fabsf(Y-stem))/0.006f,0,1)*0.92f);
+    s=fmaxf(s,clampf((0.015f-fabsf(Y+stem))/0.006f,0,1)*0.92f);
+    s=bw_leaf(s,X,Y,-0.40f,0.24f,-70,0.22f);
+    s=bw_leaf(s,X,Y,0.40f,-0.24f,110,0.22f);
+    s=bw_curl(s,X,Y,-0.48f,-0.30f,1.0f);
+    s=bw_curl(s,X,Y,0.48f,0.30f,-1.0f);
+    s=bw_lotus(s,X,Y-0.20f,0.90f);
+    return clampf(s,0,1);
+  }
+  /* foot petal band: blue panels, white arch + inner motif */
+  if (v > 0.055f && v < 0.185f) {
+    float pu = u * nf * 3.0f; float pc = pu - floorf(pu);
+    float arch = sinf(pc * 3.14159f);
+    float top = 0.100f + 0.070f * arch;
+    if (v < top && pc > 0.06f && pc < 0.94f) s = 0.93f;
+    s = fmaxf(s, bw_line(v - top, 0.005f));
+    if (v > 0.070f && v < top - 0.016f && pc > 0.14f && pc < 0.86f) {
+      float itop = 0.090f + 0.052f * arch;
+      if (v > itop) s = fminf(s, bw_line(v - itop, 0.004f));
+      s = fminf(s, 0.93f - 0.85f * bw_line(pc - 0.5f, 0.07f));
+      float my=(v-0.100f)*8.0f, mx=(pc-0.5f)*1.2f;
+      float mr=sqrtf(mx*mx+my*my);
+      s = fminf(s, 0.93f - 0.80f * bw_line(mr - 0.16f, 0.05f));
+    }
+  }
+  s = fmaxf(s, bw_line(v - 0.190f, 0.0045f));
+  s = fmaxf(s, bw_line(v - 0.205f, 0.0035f));
+  /* main lotus scroll */
+  if (v > 0.205f && v < 0.740f) {
+    float X=(cell-0.5f)*1.45f, Y=(v-0.465f)*1.75f;
+    /* thick scrolling stems, continuous across cells */
+    float c1=0.24f*sinf(fu*6.28318f+1.1f);
+    float c2=-0.24f*sinf(fu*6.28318f+1.1f);
+    s=fmaxf(s,clampf((0.021f-fabsf(Y-c1))/0.006f,0,1)*0.94f);
+    s=fmaxf(s,clampf((0.021f-fabsf(Y-c2))/0.006f,0,1)*0.94f);
+    float c3=0.34f*sinf(fu*6.28318f+2.6f);
+    s=fmaxf(s,clampf((0.013f-fabsf(Y-c3))/0.005f,0,1)*0.90f);
+    s=fmaxf(s,clampf((0.013f-fabsf(Y+c3))/0.005f,0,1)*0.90f);
+    /* leaves + tendril curls on the stems */
+    s=bw_leaf(s,X,Y,-0.46f,0.26f,-72,0.20f);
+    s=bw_leaf(s,X,Y,0.46f,-0.26f,108,0.20f);
+    s=bw_leaf(s,X,Y,-0.52f,-0.34f,-115,0.16f);
+    s=bw_leaf(s,X,Y,0.52f,0.34f,65,0.16f);
+    s=bw_curl(s,X,Y,-0.58f,0.38f,1.0f);
+    s=bw_curl(s,X,Y,0.58f,-0.38f,-1.0f);
+    s=bw_curl(s,X,Y,0.60f,0.16f,-1.0f);
+    s=bw_curl(s,X,Y,-0.60f,-0.16f,1.0f);
+    /* small bud at cell boundary, alternating height */
+    float bx = (cell<0.5f)? -0.725f : 0.725f;
+    s=bw_lotus(s,X-bx,Y+0.36f,0.36f);
+    /* main layered lotus */
+    s=bw_lotus(s,X,Y-0.06f,1.18f);
+  }
+  /* ruyi cloud shoulder: blue band, white clouds cut in,
+   * scalloped hanging lower edge */
+  if (v > 0.730f && v < 0.870f) {
+    float pu = u * nf * 3.0f; float pc = pu - floorf(pu);
+    float X=(pc-0.5f)*1.5f, Y=(v-0.802f)*7.2f;
+    float yb=-0.24f-0.22f*sinf(pc*3.14159f);
+    if (Y > yb) s = fmaxf(s, 0.94f);
+    s = fmaxf(s, bw_line(Y-yb, 0.035f));
+    if (Y > yb) {
+      float r=sqrtf((X/1.55f)*(X/1.55f)+(Y-0.14f)*(Y-0.14f));
+      if (r < 0.27f) s = fminf(s, 0.06f + 0.90f*bw_line(r-0.17f,0.040f));
+      float r2=sqrtf((X-0.44f)*(X-0.44f)+Y*Y);
+      if (r2 < 0.17f) s = fminf(s, 0.06f + 0.90f*bw_line(r2-0.10f,0.04f));
+      float r3=sqrtf((X+0.44f)*(X+0.44f)+Y*Y);
+      if (r3 < 0.17f) s = fminf(s, 0.06f + 0.90f*bw_line(r3-0.10f,0.04f));
+    }
+  }
+  s = fmaxf(s, bw_line(v - 0.872f, 0.004f));
+  /* meander neck band, aligned to the vertical neck */
+  if (v > 0.880f && v < 0.968f) {
+    float pu = u * 30.0f; float pc = pu - floorf(pu);
+    float pv = (v - 0.880f) / 0.088f;
+    float d = 1e9f;
+    d = fminf(d, fabsf(pv - 0.85f) + (pc < 0.15f || pc > 0.9f ? 1.0f : 0.0f));
+    d = fminf(d, fabsf(pc - 0.9f) + (pv < 0.3f || pv > 0.85f ? 1.0f : 0.0f));
+    d = fminf(d, fabsf(pv - 0.3f) + (pc < 0.35f || pc > 0.9f ? 1.0f : 0.0f));
+    d = fminf(d, fabsf(pc - 0.35f) + (pv < 0.3f || pv > 0.62f ? 1.0f : 0.0f));
+    d = fminf(d, fabsf(pv - 0.62f) + (pc < 0.35f || pc > 0.68f ? 1.0f : 0.0f));
+    d = fminf(d, fabsf(pc - 0.15f) + (pv > 0.85f ? 1.0f : 0.0f));
+    s = fmaxf(s, bw_line(d, 0.085f) * 0.96f);
+  }
+  s = fmaxf(s, bw_line(v - 0.972f, 0.004f));
+  s = fmaxf(s, bw_line(v - 0.986f, 0.005f));
+  return clampf(s, 0, 1);
+}
+
+/* dragon vase pattern: u turns, v 0..1. Two units around;
+   each unit: two dragons facing a flaming pearl. */
+static float bw_seg(float px,float py,float ax,float ay,float bx,float by){
+  float ex=bx-ax, ey=by-ay;
+  float tt=clampf(((px-ax)*ex+(py-ay)*ey)/fmaxf(ex*ex+ey*ey,1e-9f),0,1);
+  float dx=px-ax-ex*tt, dy=py-ay-ey*tt;
+  return sqrtf(dx*dx+dy*dy);
+}
+static float bw_dragon_one(float x,float y,float flip){
+  /* x,y in unit space, dragon facing +x (flip=-1 mirrors);
+   * scale into spine space, y up */
+  x*=flip*1.55f; y=y*0.98f-0.07f;
+  float s=0;
+  /* body S-curve: thick stroke along sampled spine */
+  static const float SP[8][2]={{-0.40,-0.26},{-0.42,-0.05},{-0.32,0.10},
+    {-0.14,0.14},{0.02,0.06},{0.12,-0.06},{0.20,-0.02},{0.26,0.04}};
+  float d=1e9f;
+  for(int i=0;i<7;i++) d=fminf(d,bw_seg(x,y,SP[i][0],SP[i][1],SP[i+1][0],SP[i+1][1]));
+  float body=bw_fill(d,0.058f);
+  /* scales: hatch arcs inside body */
+  float sc=0.5f+0.5f*sinf((x*22.0f+y*30.0f));
+  float sc2=0.5f+0.5f*sinf((x*30.0f-y*18.0f)+2.0f);
+  s=fmaxf(s,body*(0.90f+0.10f*sc*sc2));
+  /* dorsal spines */
+  float spine=bw_line(d-0.085f,0.02f)*clampf(0.5f+0.5f*sinf(x*55.0f+y*20.0f),0,1);
+  s=fmaxf(s,spine*0.8f);
+  /* head at spine end (0.30,-0.16) facing pearl: skull+snout+jaw */
+  float hx=x-0.32f, hy=y-0.08f;
+  float head=sqrtf(hx*hx*1.4f+hy*hy);
+  if(head<0.085f) s=fmaxf(s,0.92f-0.4f*bw_line(head-0.05f,0.015f));
+  float snout=bw_seg(x,y,0.36f,0.09f,0.47f,0.11f);
+  s=fmaxf(s,bw_fill(snout,0.030f)*0.95f);
+  float jaw=bw_seg(x,y,0.34f,0.01f,0.45f,0.03f);
+  s=fmaxf(s,bw_fill(jaw,0.018f)*0.95f);
+  /* horn + whisker curves */
+  s=fmaxf(s,bw_line(bw_seg(x,y,0.28f,0.14f,0.20f,0.22f),0.008f)*0.9f);
+  s=fmaxf(s,bw_line(bw_seg(x,y,0.20f,0.22f,0.12f,0.24f),0.007f)*0.9f);
+  s=fmaxf(s,bw_line(bw_seg(x,y,0.46f,0.12f,0.53f,0.18f),0.006f)*0.9f);
+  /* eye white dot */
+  float eye=sqrtf((x-0.34f)*(x-0.34f)+(y-0.11f)*(y-0.11f));
+  if(eye<0.014f) s=fminf(s,0.05f);
+  /* legs: bent strokes + claws */
+  s=fmaxf(s,bw_line(bw_seg(x,y,-0.36f,-0.12f,-0.28f,-0.26f)-0.030f,0.01f)*0.9f);
+  s=fmaxf(s,bw_line(bw_seg(x,y,-0.28f,-0.26f,-0.19f,-0.30f)-0.024f,0.01f)*0.9f);
+  s=fmaxf(s,bw_line(bw_seg(x,y,0.06f,-0.04f,0.12f,-0.18f)-0.030f,0.01f)*0.9f);
+  s=fmaxf(s,bw_line(bw_seg(x,y,0.12f,-0.18f,0.21f,-0.21f)-0.024f,0.01f)*0.9f);
+  for(int k=0;k<3;k++){
+    float a=-0.5f+0.5f*k;
+    s=fmaxf(s,bw_line(bw_seg(x,y,-0.19f,-0.30f,-0.19f+0.05f*cosf(a),-0.30f+0.05f*sinf(a)-0.02f),0.007f)*0.9f);
+    s=fmaxf(s,bw_line(bw_seg(x,y,0.21f,-0.21f,0.21f+0.05f*cosf(a),-0.21f+0.05f*sinf(a)-0.02f),0.007f)*0.9f);
+  }
+  /* tail flame */
+  float tx=x+0.44f, ty=y+0.28f;
+  float tr=sqrtf(tx*tx+ty*ty);
+  s=fmaxf(s,bw_line(tr-0.05f,0.014f)*0.85f);
+  return clampf(s,0,1);
+}
+static float bw_dragon(float u,float v){
+  float s=0;
+  /* foot petal band */
+  if(v>0.02f&&v<0.10f){
+    float pu=u*24.0f, pc=pu-floorf(pu);
+    float top=0.035f+0.055f*sinf(pc*3.14159f);
+    s=(v<top)?0.92f:0.0f;
+    s=fmaxf(s,bw_line(v-top,0.005f));
+    if(v>0.045f&&v<top-0.014f) s=fminf(s,0.92f-0.7f*bw_line(pc-0.5f,0.09f));
+  }
+  /* wave band */
+  if(v>=0.10f&&v<0.17f){
+    float pu=u*16.0f, pc=pu-floorf(pu);
+    float wv=0.115f+0.035f*sinf(pc*3.14159f);
+    float wv2=0.135f+0.030f*sinf((pc+0.5f)*3.14159f);
+    s=fmaxf(s,bw_line(v-wv,0.007f)*0.95f);
+    s=fmaxf(s,bw_line(v-wv2,0.006f)*0.9f);
+    if(v<wv-0.01f) s=fmaxf(s,0.55f+0.3f*sinf(u*220.0f+v*160.0f));
+  }
+  s=fmaxf(s,bw_line(v-0.175f,0.004f));
+  /* main: two dragons + pearl, 2 units around */
+  if(v>=0.18f&&v<0.56f){
+    float uu=u*2.0f; float cell=uu-floorf(uu); /* 0..1 unit */
+    float x=(cell-0.5f)*1.15f;        /* -0.575..0.575 */
+    float y=(v-0.37f)*1.55f;          /* -0.29..0.29 */
+    /* pearl centre top */
+    float pr=sqrtf(x*x+(y-0.13f)*(y-0.13f));
+    if(pr<0.055f) s=fmaxf(s,0.95f-0.5f*bw_line(pr-0.032f,0.012f));
+    for(int k=0;k<6;k++){
+      float a=k*1.047f+0.5f;
+      float fx=0.070f*cosf(a), fy=0.13f+0.070f*sinf(a);
+      float fr=sqrtf((x-fx)*(x-fx)+(y-fy)*(y-fy));
+      s=fmaxf(s,bw_line(fr-0.018f,0.008f)*0.9f);
+    }
+    /* dragons left/right facing pearl: offset centres */
+    s=fmaxf(s,bw_dragon_one(x+0.34f,y-0.02f,1.0f));
+    s=fmaxf(s,bw_dragon_one(x-0.34f,y-0.02f,-1.0f));
+    /* clouds */
+    float cx1=x+0.42f, cy1=y-0.20f;
+    s=fmaxf(s,bw_line(sqrtf(cx1*cx1+cy1*cy1)-0.045f,0.011f)*0.85f);
+    float cx2=x-0.42f, cy2=y-0.20f;
+    s=fmaxf(s,bw_line(sqrtf(cx2*cx2+cy2*cy2)-0.045f,0.011f)*0.85f);
+    /* lotus below pearl */
+    float lx=x*1.6f, ly=(y+0.20f)*1.6f;
+    float lr=sqrtf(lx*lx+ly*ly), lth=atan2f(ly,lx);
+    float lp=0.13f*(0.84f+0.16f*cosf(lth*9.0f));
+    if(lr<lp) s=fmaxf(s,0.92f-0.45f*bw_line(lr-lp*0.6f,0.02f));
+  }
+  /* ruyi shoulder */
+  if(v>=0.56f&&v<0.62f){
+    float pu=u*20.0f, pc=pu-floorf(pu);
+    float cx=(pc-0.5f)*1.1f, cy=(v-0.595f)*4.5f;
+    float r=sqrtf(cx*cx+cy*cy);
+    float head=0.30f*(0.78f+0.22f*cosf(atan2f(cy,cx)*5.0f));
+    s=fmaxf(s,0.97f);
+    if(r<head) s=fminf(s,0.97f-0.85f*bw_line(r-head*0.62f,0.06f));
+    float sc2=0.565f+0.02f*sinf(pc*3.14159f);
+    if(v<sc2) s=fminf(s,bw_line(v-sc2,0.005f));
+  }
+  /* floral band */
+  if(v>=0.62f&&v<0.68f){
+    float fu=u*8.0f, cell=fu-floorf(fu);
+    float cx=(cell-0.5f)*1.5f, cy=(v-0.65f)*3.4f;
+    float r=sqrtf(cx*cx+cy*cy), th=atan2f(cy,cx);
+    float petal=0.20f*(0.84f+0.16f*cosf(th*9.0f));
+    if(r<petal) s=fmaxf(s,0.92f-0.45f*bw_line(r-petal*0.6f,0.025f));
+    s=fmaxf(s,bw_line(v-0.65f-0.012f*sinf(fu*6.28318f),0.005f)*0.85f);
+  }
+  s=fmaxf(s,bw_line(v-0.685f,0.004f));
+  /* meander thin */
+  if(v>=0.69f&&v<0.715f){
+    float pu=u*40.0f, pc=pu-floorf(pu);
+    float pv=(v-0.69f)/0.025f;
+    float d=fminf(fabsf(pv-0.8f)+(pc<0.2f||pc>0.85f?1.0f:0.0f),
+            fminf(fabsf(pc-0.85f)+(pv<0.35f||pv>0.8f?1.0f:0.0f),
+                  fabsf(pv-0.35f)+(pc<0.4f||pc>0.85f?1.0f:0.0f)));
+    s=fmaxf(s,bw_line(d,0.09f)*0.95f);
+  }
+  /* banana leaves at neck base */
+  if(v>=0.72f&&v<0.82f){
+    float pu=u*14.0f, pc=pu-floorf(pu);
+    float wdt=0.30f*sinf(3.14159f*clampf((v-0.72f)/0.10f,0,1));
+    if(fabsf(pc-0.5f)<wdt) s=fmaxf(s,0.88f-0.5f*bw_line(pc-0.5f,0.05f)
+                                        -0.12f*(0.5f+0.5f*sinf(v*260.0f)));
+  }
+  /* neck lotus scroll */
+  if(v>=0.82f&&v<0.93f){
+    float fu=u*6.0f, cell=fu-floorf(fu);
+    float cx=(cell-0.5f)*1.5f, cy=(v-0.875f)*2.6f;
+    float r=sqrtf(cx*cx+cy*cy), th=atan2f(cy,cx);
+    float petal=0.24f*(0.84f+0.16f*cosf(th*9.0f));
+    if(r<petal) s=fmaxf(s,0.94f-0.45f*bw_line(r-petal*0.6f,0.025f));
+    s=fmaxf(s,bw_line(v-0.875f-0.028f*sinf(fu*6.28318f+1.0f),0.006f)*0.9f);
+    s=fmaxf(s,bw_line(v-0.875f+0.028f*sinf(fu*6.28318f+1.0f),0.006f)*0.9f);
+  }
+  /* rim ruyi + meander */
+  if(v>=0.93f&&v<0.965f){
+    float pu=u*20.0f, pc=pu-floorf(pu);
+    float cx=(pc-0.5f)*1.1f, cy=(v-0.955f)*6.0f;
+    float r=sqrtf(cx*cx+cy*cy);
+    s=fmaxf(s,0.97f);
+    if(r<0.26f) s=fminf(s,0.97f-0.85f*bw_line(r-0.16f,0.05f));
+  }
+  if(v>=0.965f){
+    float pu=u*36.0f, pc=pu-floorf(pu);
+    float pv=(v-0.965f)/0.035f;
+    float d=fminf(fabsf(pv-0.8f)+(pc<0.2f||pc>0.85f?1.0f:0.0f),
+            fminf(fabsf(pc-0.85f)+(pv<0.35f||pv>0.8f?1.0f:0.0f),
+                  fabsf(pv-0.35f)+(pc<0.4f||pc>0.85f?1.0f:0.0f)));
+    s=fmaxf(s,bw_line(d,0.09f)*0.95f);
+  }
+  return clampf(s,0,1);
 }
 
 static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
                       float ao) {
   V3 base = v3(m[0], m[1], m[2]);
   float metal = m[3], rough = clampf(m[4], 0.03f, 1.0f);
+  int mat_kind = (int)(m[14] + 0.5f);
+  /* procedural material: colour mix + roughness variation +
+   * bump-normal perturbation from one field; detail fades
+   * with distance to avoid moire (footprint ~ dist*scale) */
+  {
+    int kind = (int)(m[14] + 0.5f);
+    if (kind > 0) {
+      float scale = m[15] > 0.01f ? m[15] : 4.0f;
+      float dist = vlen(vsub(p, f->eye));
+      int soft = soft_kind(kind);
+      /* soft: true mm scale, fade only when sub-pixel */
+      float fade = soft ? clampf(1.35f - dist*scale*0.00045f,0.30f,1.0f)
+                        : clampf(1.6f - dist * scale * 0.012f, 0.15f, 1.0f);
+      V3 ax0=v3(m[18],m[19],m[20]), ax1=v3(m[21],m[22],m[23]),
+         ax2=v3(m[24],m[25],m[26]), org=v3(m[27],m[28],m[29]);
+      if (vlen(ax0)<0.5f){ ax0=v3(1,0,0); ax1=v3(0,1,0); ax2=v3(0,0,1); }
+      V3 rel=vsub(p,org);
+      V3 lp=v3(vdot(rel,ax0),vdot(rel,ax1),vdot(rel,ax2));
+      V3 ln=v3(vdot(n,ax0),vdot(n,ax1),vdot(n,ax2));
+      float s;
+      if (kind == 44 || kind == 45) {
+        float hh = m[17] > 0.01f ? m[17] : 0.2f;
+        float u = atan2f(lp.y, lp.x) / 6.2831853f + 0.5f;
+        float v = clampf(lp.z / hh + 0.5f, 0.0f, 1.0f);
+        s = kind == 45 ? bw_dragon(u, v) : bw_pattern(u, v, m[15]);
+      } else s = soft ? proc_tri(kind,lp,ln,scale)
+                     : proc_s(kind, p, scale);
+      if (kind != 44 && kind != 45) s = 0.5f + (s - 0.5f) * fade;
+      V3 c2 = v3(m[11], m[12], m[13]);
+      base = vadd(vmul(base, 1.0f-s), vmul(c2, s));
+      float amp = (kind==44||kind==45) ? 0.0f : (kind==15||kind==25) ? 0.55f : kind==14 ? 0.30f
+                : (kind==13||kind==17||kind==26||kind==39) ? 0.18f
+                : (kind==16||kind==32||kind==21||kind==28) ? 0.28f
+                : (kind==31||kind==36) ? 0.04f
+                : kind==30 ? 0.35f
+                : kind>=19 ? 0.22f
+                : kind==18 ? 0.12f : 0.10f;
+      rough = clampf(rough + (s-0.5f)*amp + m[17]*0.15f*(s-0.5f),
+                       0.03f, 1.0f);
+      float bump = m[16];
+      if (bump > 0.001f && fade > 0.2f && kind != 44 && kind != 45) {
+        V3 t1 = vnorm(vcross(n, fabsf(n.z) < 0.9f
+                             ? v3(0,0,1) : v3(1,0,0)));
+        V3 t2 = vcross(n, t1);
+        float e = 0.35f / scale;
+        float h0 = s;
+        float h1, h2;
+        if (soft) {
+          V3 d1=v3(vdot(t1,ax0),vdot(t1,ax1),vdot(t1,ax2));
+          V3 d2=v3(vdot(t2,ax0),vdot(t2,ax1),vdot(t2,ax2));
+          h1 = proc_tri(kind, vadd(lp,vmul(d1,e)), ln, scale);
+          h2 = proc_tri(kind, vadd(lp,vmul(d2,e)), ln, scale);
+        } else {
+          h1 = proc_s(kind, vadd(p, vmul(t1,e)), scale);
+          h2 = proc_s(kind, vadd(p, vmul(t2,e)), scale);
+        }
+        float k = bump * (soft?0.95f:0.55f) * fade;
+        n = vnorm(vsub(n, vadd(vmul(t1,(h1-h0)*k),
+                               vmul(t2,(h2-h0)*k))));
+      }
+    }
+  }
   V3 emit = vmul(v3(m[5], m[6], m[7]), m[8]);
   /* environment ambient: hemisphere table by normal z */
   /* ambient: picture dampened so sunset colours do not
@@ -633,9 +1444,14 @@ static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
   /* AO fully gates ambient; direct light below is gated by
    * sqrt(ao) so contact areas darken without going black */
   float ao_pow = powf(ao, 0.85f);
-  V3 col = vmulv(base, vmul(amb, 0.55f * f->ambient_scale * ao));
-  /* light-derived room ambient (draw.rt soft lamps all round) */
-  col = vadd(col, vmul(base, 0.02f * f->ambient_scale * ao));
+  /* ambient bounce fill: hemisphere sky + warm floor bounce,
+   * AO only partly gates it (bounced light reaches corners) */
+  float ao_amb = 0.28f + 0.72f * ao;
+  V3 bounce = vmul(vadd(amb, v3(0.30f,0.24f,0.17f)), 0.5f);
+  V3 amb2 = vadd(vmul(amb, 0.72f), vmul(bounce, 0.28f));
+  float amb_k = 0.62f;
+  V3 col = vmulv(base, vmul(amb2, amb_k * f->ambient_scale * ao_amb));
+  col = vadd(col, vmul(base, 0.035f * f->ambient_scale * ao_amb));
   for (int li = 0; li < f->nlights && li < MAX_LIGHTS; li++) {
     int kind = f->lkind[li];
     V3 lpos = f->lpos[li];
@@ -661,24 +1477,38 @@ static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
       }
     }
     float ndl = vdot(n, to_l);
-    if (ndl <= 0 || atten * ndl < 0.0015f) continue;
-    float sh = shadow_factor(f, li, vadd(p, vmul(n, 0.003f)),
-                             size);
-    sh = 0.12f + 0.88f * sh; /* bounce floor, no true GI */
-    sh *= ao_pow; /* contact shadow on direct light too */
-    float k = ndl * atten * sh / 3.14159265f;
+    float ndl_w = clampf(ndl, 0, 1);
+    if (ndl_w <= 0.001f || atten * ndl_w < 0.0015f) continue;
+    float sh = shadow_factor(f, li, vadd(p, vmul(n, 0.006f)),
+                             size, fmaxf(ndl,0.05f));
+    sh = 0.16f + 0.84f * sh; /* bounce floor: shadow not black */
+    sh *= powf(ao, 0.55f); /* contact shadow at the foot */
+    float k = ndl_w * atten * sh / 3.14159265f;
     V3 diff = vmulv(base, vmul(lcol, k * (1.0f - metal * 0.85f)));
     /* GGX-ish specular */
     V3 hv = vnorm(vadd(to_l, view));
     float ndh = clampf(vdot(n, hv), 0, 1);
-    float alpha = rough * rough;
-    float denom = ndh*ndh*(alpha*alpha-1.0f) + 1.0f;
-    float D = alpha*alpha / (3.14159265f * denom * denom);
     float ft = 1.0f - clampf(vdot(hv, view),0,1);
-    float fres = 0.04f + 0.96f * ft*ft*ft*ft*ft;
-    V3 f0 = vadd(vmul(v3(1,1,1), (1-metal)*fres), vmul(base, metal));
-    V3 spec = vmulv(f0, vmul(lcol, D * ndl * atten * sh * 0.25f));
+    float fres = 0.045f + 0.955f * ft*ft*ft*ft*ft;
+    V3 spec;
+    if (ndl > 0) {
+      float alpha = rough * rough;
+      float denom = ndh*ndh*(alpha*alpha-1.0f) + 1.0f;
+      float D = alpha*alpha / (3.14159265f * denom * denom);
+      V3 f0 = vadd(vmul(v3(1,1,1), (1-metal)*fres), vmul(base, metal));
+      spec = vmulv(f0, vmul(lcol, D * ndl * atten * sh * 0.25f));
+    } else spec = v3(0,0,0);
     col = vadd(col, vadd(diff, spec));
+  }
+  /* glossy env reflection (ceramic glaze / lacquer / polished):
+   * fresnel-weighted hemisphere reflection, sharper as rough->0 */
+  if (rough < 0.38f && metal < 0.5f && m[9] < 0.5f) {
+    V3 refl = vsub(vmul(n, 2.0f * vdot(n, view)), view);
+    float ft2 = 1.0f - clampf(vdot(n, view), 0, 1);
+    float fres2 = 0.045f + 0.955f * ft2*ft2*ft2*ft2*ft2;
+    float gloss = (1.0f - rough / 0.38f);
+    V3 env = sky_color_k(f, vnorm(refl), 0.6f);
+    col = vadd(col, vmul(env, fres2 * gloss * gloss * 0.38f * ao_amb));
   }
   if (f->sun_strength > 0) {
     V3 to_l = vnorm(f->sun_dir);
@@ -754,7 +1584,7 @@ static void shade_band(void *arg) {
           V3 p = vadd(f->eye, vmul(dir, t));
           float gm[MAT_STRIDE] = {f->ground_color.x, f->ground_color.y,
             f->ground_color.z, 0, f->ground_rough, 0,0,0, 0, 0, 1,
-            0,0,0};
+            0,0,0, 18, 18, 0.3f, 0}; /* ground: paint noise */
           acc = vadd(acc, vmul(shade_point(f, p, v3(0,0,1), gm,
                                            vmul(dir, -1.0f), ao), wgt));
           continue;
@@ -862,7 +1692,7 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
   int nthreads = (int)prm[42];
   f.ambient_scale = prm[43] > 0 ? prm[43] : 1.0f;
   { const char *e = getenv("BOB_FAST_AO");
-    f.ao_strength = e ? clampf((float)atof(e), 0, 1.5f) : 0.7f; }
+    f.ao_strength = e ? clampf((float)atof(e), 0, 1.5f) : 0.8f; }
   { const char *e = getenv("BOB_FAST_SS");
     f.ss = e ? atoi(e) : 8;
     if (f.ss < 1) f.ss = 1; if (f.ss > 8) f.ss = 8; }

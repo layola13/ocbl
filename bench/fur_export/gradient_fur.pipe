@@ -1,0 +1,1 @@
+a = box(1,0.6,0.4) | mat(shader="gradient", color=(0.6,0.4,0.2), color2=(0.3,0.2,0.1)) | fur(length=0.05, lie=(1,0,0), export=1000)

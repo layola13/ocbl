@@ -1,0 +1,2 @@
+g = load_gaussian("teapot_body.ply")
+low = g | gaussian_lowpoly(cell=0.008, iso=0) | sculpt("smooth", at=(0,-0.27,0.2), r=0.08, strength=0)

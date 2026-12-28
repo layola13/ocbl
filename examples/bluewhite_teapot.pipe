@@ -1,0 +1,39 @@
+# Blue-and-white porcelain teapot (reference 1000042367):
+# globular body, layered lotus scroll, ruyi shoulder,
+# meander neck, domed lid, ball knob, S-curve spout.
+# body: lathe, foot ring -> belly -> shoulder -> vertical neck
+body = revolve([(0.001,0),(0.108,0),(0.118,0.004),(0.121,0.014),(0.124,0.026),(0.150,0.042),(0.188,0.072),(0.218,0.115),(0.232,0.162),(0.230,0.208),(0.216,0.250),(0.192,0.285),(0.162,0.308),(0.146,0.320),(0.143,0.338),(0.143,0.356),(0.147,0.362)], segs=160) | smooth(60) | mat("bluewhite", scale=5, bump=0, color=(0.94,0.95,0.97), roughness=0.08) | move(0,0,0.035)
+# lid: flange + dome, diameter ~0.70 of belly
+lid = revolve([(0.001,0.356),(0.105,0.356),(0.146,0.360),(0.158,0.368),(0.160,0.378),(0.152,0.390),(0.134,0.404),(0.106,0.420),(0.072,0.432),(0.040,0.439),(0.018,0.442),(0.001,0.443)], segs=160) | smooth(60) | mat("bluewhite", scale=-6, bump=0, color=(0.94,0.95,0.97), roughness=0.08) | move(0,0,0.035)
+knob_stem = cyl(0.020, 0.018, at=(0,0,0.448)) | mat("ceramic_glaze", color=(0.94,0.95,0.97), roughness=0.08) | move(0,0,0.035)
+knob = sphere(0.031, at=(0,0,0.480), segs=64) | smooth(60) | mat("bluewhite", scale=-6, bump=0, color=(0.94,0.95,0.97), roughness=0.08) | move(0,0,0.035)
+knob_hole = sphere(0.004, at=(0, -0.0295, 0.483)) | mat(color=(0.08,0.07,0.06), roughness=0.9) | move(0,0,0.035)
+# spout: thick base buried in belly, smooth S-curve rising
+# ~55deg, steady taper, slight lip flare, tip at lid-flange
+# height. Junction fillet blob merges base into belly.
+spout = tube(nurbs([(-0.09,0,0.145),(-0.185,0,0.155),(-0.250,0,0.190),(-0.288,0,0.245),(-0.302,0,0.305),(-0.318,0,0.348),(-0.342,0,0.372)], n=84), r=[0.068,0.064,0.057,0.050,0.043,0.037,0.032,0.028,0.025,0.023,0.023,0.025,0.027], segs=56) | smooth(60) | mat("ceramic_glaze", color=(0.94,0.95,0.97), roughness=0.08) | move(0,0,0.035)
+spout_root = sphere(0.058, segs=48) | scale(1.30,0.90,1.02) | smooth(60) | mat("ceramic_glaze", color=(0.94,0.95,0.97), roughness=0.08) | move(-0.205,0,0.210)
+# opening: dark recessed ellipse aligned to tip tangent
+# (tip tangent ~ (-0.45,0,0.89), disc normal along it)
+spout_mouth = cyl(0.020, 0.004, at=(-0.346,0,0.377), rot=(0,-35,0)) | mat(color=(0.10,0.13,0.16), roughness=0.85) | move(0,0,0.035)
+# handle: ear curve, top root at shoulder, lower root tapers
+# into belly; tube radius tapers at both roots
+handle = tube(nurbs([(0.135,0,0.300),(0.225,0,0.352),(0.300,0,0.330),(0.328,0,0.245),(0.300,0,0.155),(0.235,0,0.105),(0.190,0,0.115)], n=72), r=[0.016,0.021,0.024,0.025,0.024,0.022,0.020,0.018,0.015,0.012], segs=48) | smooth(60) | mat("ceramic_glaze", color=(0.94,0.95,0.97), roughness=0.08) | move(0,0,0.035)
+handle_root_top = sphere(0.022, segs=40) | scale(1.25,0.85,0.95) | smooth(60) | mat("ceramic_glaze", color=(0.94,0.95,0.97), roughness=0.08) | move(0.165,0,0.358)
+handle_root_low = sphere(0.024, segs=40) | scale(1.2,0.8,1.05) | smooth(60) | mat("ceramic_glaze", color=(0.94,0.95,0.97), roughness=0.08) | move(0.215,0,0.153)
+
+# wooden tray + table
+tray = box(1.02,0.66,0.035, at=(-0.04,0.02,0), z0=0) | bevel(all,0.03,segs=6) | mat("walnut", scale=2.2, bump=0.35, color=(0.30,0.17,0.09))
+table = box(2.6,1.8,0.05, at=(0,0.25,0), z0=-0.05) | mat("walnut", scale=1.6, bump=0.4, color=(0.34,0.20,0.11))
+wall = box(3.4,0.08,2.2, at=(0,0.95,0), z0=0) | mat(color=(0.60,0.55,0.48), roughness=0.9, shader="paint", scale=10, bump=0.2, color2=(0.46,0.42,0.37))
+# window lattice left background
+win_top = box(0.95,0.05,0.06, at=(-0.88,0.86,0), z0=1.62) | mat("walnut", scale=2)
+win_bot = box(0.95,0.05,0.06, at=(-0.88,0.86,0), z0=0.36) | mat("walnut", scale=2)
+win_side = box(0.06,0.05,1.32, at=[(-1.33,0.86,0),(-0.43,0.86,0)], z0=0.36) | mat("walnut", scale=2)
+win_glow = box(0.83,0.03,1.20, at=(-0.88,0.89,0), z0=0.42) | mat(color=(0.92, 0.90, 0.84), roughness=0.9)
+win_bars_v = box(0.025,0.04,1.20, at=[(-1.11,0.85,0),(-0.88,0.85,0),(-0.65,0.85,0)], z0=0.42) | mat("walnut", scale=2)
+win_bars_h = box(0.83,0.04,0.025, at=(-0.88,0.85,0), z0=0.72) | mat("walnut", scale=2)
+win_bars_h2 = box(0.83,0.04,0.025, at=(-0.88,0.85,0), z0=1.02) | mat("walnut", scale=2)
+win_bars_h3 = box(0.83,0.04,0.025, at=(-0.88,0.85,0), z0=1.32) | mat("walnut", scale=2)
+camera((0.05,-1.05,0.62), (-0.03,0.02,0.24), fov=42)
+render(size=(1100,850), spp=8, ground=false)

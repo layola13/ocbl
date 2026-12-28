@@ -1,0 +1,4 @@
+a = box(1,1,1) | move(100000000,200000000,300000000)
+print(volume(a))
+print(bbox(a))
+result = a

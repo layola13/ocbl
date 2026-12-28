@@ -429,6 +429,7 @@ CAMLprim value caml_eval_report_faces(value verts, value fidx, value foff,
   int eshift = edge_shift(nv ? nv - 1 : 0);
   size_t at = 0;
   double vol = 0.0;
+  double ox = nv ? VERT(verts, 0, 0) : 0.0, oy = nv ? VERT(verts, 0, 1) : 0.0, oz = nv ? VERT(verts, 0, 2) : 0.0;
   long tris = 0;
   for (mlsize_t f = 0; f < nf; f++) {
     intnat s = Long_val(Field(foff, f));
@@ -454,9 +455,9 @@ CAMLprim value caml_eval_report_faces(value verts, value fidx, value foff,
         tris++;
         double pbx = VERT(verts, prev, 0), pby = VERT(verts, prev, 1), pbz = VERT(verts, prev, 2);
         double pcx = VERT(verts, c, 0), pcy = VERT(verts, c, 1), pcz = VERT(verts, c, 2);
-        vol += (pax * (pby * pcz - pbz * pcy)
-              + pay * (pbz * pcx - pbx * pcz)
-              + paz * (pbx * pcy - pby * pcx));
+        vol += ((pax-ox) * ((pby-pay)*(pcz-paz) - (pbz-paz)*(pcy-pay))
+              + (pay-oy) * ((pbz-paz)*(pcx-pax) - (pbx-pax)*(pcz-paz))
+              + (paz-oz) * ((pbx-pax)*(pcy-pay) - (pby-pay)*(pcx-pax)));
       }
     }
   }
@@ -495,6 +496,7 @@ CAMLprim value caml_eval_report_tris(value verts, value tidx,
   for (mlsize_t i = 0; i < nv; i++) parent[i] = (int)i;
   size_t at = 0;
   double vol = 0.0, ar = 0.0;
+  double ox = nv ? VERT(verts, 0, 0) : 0.0, oy = nv ? VERT(verts, 0, 1) : 0.0, oz = nv ? VERT(verts, 0, 2) : 0.0;
   for (size_t t = 0; t < nt; t++) {
     int a = (int)Long_val(Field(tidx, 3 * t));
     int b = (int)Long_val(Field(tidx, 3 * t + 1));
@@ -505,9 +507,9 @@ CAMLprim value caml_eval_report_tris(value verts, value tidx,
     double pax = VERT(verts, a, 0), pay = VERT(verts, a, 1), paz = VERT(verts, a, 2);
     double pbx = VERT(verts, b, 0), pby = VERT(verts, b, 1), pbz = VERT(verts, b, 2);
     double pcx = VERT(verts, c, 0), pcy = VERT(verts, c, 1), pcz = VERT(verts, c, 2);
-    vol += (pax * (pby * pcz - pbz * pcy)
-          + pay * (pbz * pcx - pbx * pcz)
-          + paz * (pbx * pcy - pby * pcx));
+    vol += ((pax-ox) * ((pby-pay)*(pcz-paz) - (pbz-paz)*(pcy-pay))
+          + (pay-oy) * ((pbz-paz)*(pcx-pax) - (pbx-pax)*(pcz-paz))
+          + (paz-oz) * ((pbx-pax)*(pcy-pay) - (pby-pay)*(pcx-pax)));
     double ux = pbx - pax, uy = pby - pay, uz = pbz - paz;
     double vx = pcx - pax, vy = pcy - pay, vz = pcz - paz;
     double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
@@ -953,6 +955,7 @@ CAMLprim value caml_eval_faces_stats(value verts, value fidx,
   for (mlsize_t i = 0; i < nv; i++) parent[i] = (int)i;
   size_t at = 0;
   double vol = 0.0, tvol = 0.0, area = 0.0;
+  double ox = nv ? VERT(verts, 0, 0) : 0.0, oy = nv ? VERT(verts, 0, 1) : 0.0, oz = nv ? VERT(verts, 0, 2) : 0.0;
   long tris = 0, cent_at = 0;
   for (mlsize_t f = 0; f < nf; f++) {
     intnat s = Long_val(Field(foff, f));
@@ -981,9 +984,9 @@ CAMLprim value caml_eval_faces_stats(value verts, value fidx,
                pbz = VERT(verts, prev, 2);
         double pcx = VERT(verts, c, 0), pcy = VERT(verts, c, 1),
                pcz = VERT(verts, c, 2);
-        vol += (pax * (pby * pcz - pbz * pcy)
-              + pay * (pbz * pcx - pbx * pcz)
-              + paz * (pbx * pcy - pby * pcx));
+        vol += ((pax-ox) * ((pby-pay)*(pcz-paz) - (pbz-paz)*(pcy-pay))
+              + (pay-oy) * ((pbz-paz)*(pcx-pax) - (pbx-pax)*(pcz-paz))
+              + (paz-oz) * ((pbx-pax)*(pcy-pay) - (pby-pay)*(pcx-pax)));
       }
     }
     if (tri_ok && k >= 3 && cent_ok[f]) {
@@ -1008,9 +1011,9 @@ CAMLprim value caml_eval_faces_stats(value verts, value fidx,
                pbz = VERT(verts, ib, 2);
         double pcx = VERT(verts, ic, 0), pcy = VERT(verts, ic, 1),
                pcz = VERT(verts, ic, 2);
-        tvol += (cx * (pby * pcz - pbz * pcy)
-               + cy * (pbz * pcx - pbx * pcz)
-               + cz * (pbx * pcy - pby * pcx));
+        tvol += ((cx-ox) * ((pby-cy)*(pcz-cz) - (pbz-cz)*(pcy-cy))
+               + (cy-oy) * ((pbz-cz)*(pcx-cx) - (pbx-cx)*(pcz-cz))
+               + (cz-oz) * ((pbx-cx)*(pcy-cy) - (pby-cy)*(pcx-cx)));
         double ux = pbx - cx, uy = pby - cy, uz = pbz - cz;
         double vx = pcx - cx, vy = pcy - cy, vz = pcz - cz;
         double ax = uy * vz - uz * vy, ay = uz * vx - ux * vz,
@@ -1052,9 +1055,9 @@ CAMLprim value caml_eval_faces_stats(value verts, value fidx,
                pbz = VERT(verts, ib, 2);
         double pcx = VERT(verts, ic, 0), pcy = VERT(verts, ic, 1),
                pcz = VERT(verts, ic, 2);
-        tvol += (pax * (pby * pcz - pbz * pcy)
-               + pay * (pbz * pcx - pbx * pcz)
-               + paz * (pbx * pcy - pby * pcx));
+        tvol += ((pax-ox) * ((pby-pay)*(pcz-paz) - (pbz-paz)*(pcy-pay))
+               + (pay-oy) * ((pbz-paz)*(pcx-pax) - (pbx-pax)*(pcz-paz))
+               + (paz-oz) * ((pbx-pax)*(pcy-pay) - (pby-pay)*(pcx-pax)));
         double ux = pbx - pax, uy = pby - pay, uz = pbz - paz;
         double vx = pcx - pax, vy = pcy - pay, vz = pcz - paz;
         double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz,

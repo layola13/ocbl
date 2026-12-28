@@ -1,0 +1,1 @@
+x = load("teapot_body.ply")

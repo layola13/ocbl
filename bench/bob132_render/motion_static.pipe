@@ -1,0 +1,5 @@
+cube = box(0.8, 0.8, 0.8, at=(0, 0, 0.4)) | mat(color=(0.8, 0.3, 0.25), roughness=0.6)
+floor = box(8, 8, 0.1, z0=-0.1) | mat(color=(0.72, 0.7, 0.68), roughness=0.8)
+light("area", at=(2.5, -2.5, 3.5), look=(0, 0, 0.4), size=2.0, power=200)
+camera((2.0, -3.6, 1.9), (0, 0, 0.4), fov=42)
+render(size=(256, 192), spp=32, seed=3, frames=2, fps=10, shutter=0.8)

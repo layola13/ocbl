@@ -1379,6 +1379,28 @@ let pattern_at p scale n brick =
 let sh_checker = 1 and sh_noise = 2 and sh_marble = 3 and sh_wood = 4
 let sh_gradient = 5 and sh_brick = 6 and sh_voronoi = 7 and sh_wave = 8
 let sh_stripes = 9 and sh_alpine = 10 and sh_windows = 11 and sh_ripple = 12
+(* procedural interior materials (all procedural, no images):
+   fabric weave / brushed metal / tile+grout / leather cells /
+   carpet pile / wall paint.  pattern() returns the color2 mix
+   s in [0,1]; eval_pattern derives roughness variation and
+   bump-normal perturbation from the same field. *)
+let sh_fabric = 13 and sh_brushed = 14 and sh_tile = 15
+let sh_leather = 16 and sh_carpet = 17 and sh_paint = 18
+(* interior material library v2, all procedural:
+   19 herringbone 20 plank 21 rattan 22 travertine
+   23 microcement 24 artpaint 25 slab 26 linen 27 sheer
+   28 blinds 29 carpet_pattern 30 fluted 31 mirror
+   32 glaze 33 leaf 34 paper 35 acrylic 36 screen
+   37 lacquer 38 wallpanel 39 boucle *)
+let sh_herringbone = 19 and sh_plank = 20 and sh_rattan = 21
+let sh_travertine = 22 and sh_microcement = 23 and sh_artpaint = 24
+let sh_slab = 25 and sh_linen = 26 and sh_sheer = 27
+let sh_blinds = 28 and sh_carpet_pattern = 29 and sh_fluted = 30
+let sh_mirror = 31 and sh_glaze = 32 and sh_leaf = 33
+let sh_paper = 34 and sh_acrylic = 35 and sh_screen = 36
+let sh_lacquer = 37 and sh_wallpanel = 38 and sh_boucle = 39
+let sh_tvimage = 40 and sh_fruit = 41 and sh_petal = 42
+let sh_enamel = 43 and sh_bluewhite = 44 and sh_dragon = 45
 
 let pattern kind p scale far =
   let q = add (mul p scale) (splat 1.234e-4) in
@@ -1411,6 +1433,215 @@ let pattern kind p scale far =
   else if kind = sh_stripes then
     let s = int_of_float (floor q.z) in
     if ((s mod 2) + 2) mod 2 = 0 then 0. else 1.
+  else if kind = sh_fabric then
+    (* plain weave: warp/weft threads on all three axis pairs,
+       plus fibre noise; s peaks on thread crowns *)
+    let tw a b = 0.5 +. 0.5 *. sin (6.2831853 *. a)
+                       *. sin (6.2831853 *. b) in
+    let w = max (tw q.x q.y) (max (tw q.x q.z) (tw q.y q.z)) in
+    clamp (0.25 +. 0.75 *. w
+           +. 0.25 *. (fbm (mul q 0.35) 3 -. 0.5)) 0. 1.
+  else if kind = sh_brushed then
+    (* anisotropic streaks: noise stretched along x *)
+    clamp (fbm (v3 (q.x *. 0.04) (q.y *. 6.) (q.z *. 6.)) 4
+           *. 0.85 +. 0.3 *. fbm (mul q 0.5) 2) 0. 1.
+  else if kind = sh_tile then
+    (* tile grid + grout: s=1 on grout lines (any axis pair),
+       per-tile tone hash + glaze noise inside *)
+    let fr a = a -. floor a in
+    let g a = min (fr a) (1. -. fr a) in
+    let grout = min (g q.x) (min (g q.y) (g q.z)) in
+    if grout < 0.035 then 1.
+    else
+      let tone = hash3 (int_of_float (floor q.x))
+                       (int_of_float (floor q.y))
+                       (int_of_float (floor q.z)) in
+      clamp (0.08 +. 0.22 *. tone
+             +. 0.18 *. fbm (mul q 4.) 3) 0. 1.
+  else if kind = sh_leather then
+    (* pebbled cells: voronoi distance = creases between grains *)
+    let v = voronoi q in
+    clamp (smooth_step 0.02 0.30 v *. 0.8
+           +. 0.35 *. fbm (mul q 2.5) 3) 0. 1.
+  else if kind = sh_carpet then
+    (* pile: high-frequency speckle + clumps *)
+    let sp = hash3 (int_of_float (floor (q.x *. 3.)))
+                   (int_of_float (floor (q.y *. 3.)))
+                   (int_of_float (floor (q.z *. 3.))) in
+    clamp (0.55 *. fbm q 4 +. 0.45 *. sp) 0. 1.
+  else if kind = sh_paint then
+    (* wall paint: orange-peel micro noise, low amplitude *)
+    clamp (0.35 +. 0.65 *. fbm q 4) 0. 1.
+  else if kind = sh_herringbone || kind = sh_plank then
+    (* wood floor: plank layout in xy (floors) with joints,
+       per-plank tone, grain streaks along plank direction.
+       herringbone: diagonal planks alternating direction in
+       square cells; plank: straight staggered boards. *)
+    let (u, v, tone, joint) =
+      if kind = sh_plank then
+        let row = floor q.y in
+        let off = hash3 (int_of_float row) 7 3 *. 3. in
+        let col = floor (q.x *. 0.33 +. off) in
+        let fy = q.y -. row in
+        let fx = (q.x *. 0.33 +. off) -. col in
+        (q.x, q.y, hash3 (int_of_float col) (int_of_float row) 1,
+         min (min fy (1. -. fy)) (min fx (1. -. fx) *. 3.))
+      else
+        let cx = floor q.x and cy = floor q.y in
+        let diag = ((int_of_float (cx +. cy)) mod 2 + 2) mod 2 = 0 in
+        let a = if diag then q.x +. q.y else q.x -. q.y in
+        let b = if diag then q.x -. q.y else q.x +. q.y in
+        let strip = floor (b *. 2.) in
+        let fb = b *. 2. -. strip in
+        let fa = a *. 0.5 -. floor (a *. 0.5) in
+        (a, b, hash3 (int_of_float strip) (int_of_float cx)
+                     (int_of_float cy),
+         min (min fb (1. -. fb)) (min fa (1. -. fa) *. 2.))
+    in
+    if joint < 0.025 then 0.92
+    else
+      let grain = 0.5 +. 0.5 *. sin (v *. 55.
+                    +. 7. *. fbm (v3 (u *. 0.7) (v *. 3.) q.z) 3) in
+      clamp (0.12 +. 0.38 *. tone +. 0.42 *. grain *. grain
+             +. 0.18 *. fbm (mul q 6.) 2) 0. 1.
+  else if kind = sh_rattan then
+    (* cane webbing: over-under weave with dark holes *)
+    let w a b = 0.5 +. 0.5 *. sin (6.2831853 *. a)
+                      *. sin (6.2831853 *. b) in
+    let weave = max (w q.x q.y) (max (w q.x q.z) (w q.y q.z)) in
+    let hole = smooth_step 0.18 0.42 weave in
+    clamp (0.95 -. 0.75 *. hole
+           +. 0.2 *. fbm (mul q 3.) 2) 0. 1.
+  else if kind = sh_travertine then
+    (* horizontal sedimentary bands + elongated pits *)
+    let band = 0.5 +. 0.5 *. sin (q.z *. 9.
+                 +. 3. *. fbm (mul q 0.6) 3) in
+    let pit = smooth_step 0.72 0.9
+                (fst (value_noise (had q (v3 6. 6. 22.)))) in
+    clamp (0.18 +. 0.45 *. band +. 0.45 *. pit
+           +. 0.2 *. fbm (mul q 2.) 3) 0. 1.
+  else if kind = sh_microcement then
+    (* large soft trowel mottling, faint arcs *)
+    let arc = 0.5 +. 0.5 *. sin (sqrt (q.x *. q.x +. q.y *. q.y)
+                                  *. 4. +. 4. *. fbm q 3) in
+    clamp (0.22 +. 0.5 *. fbm (mul q 0.55) 4
+           +. 0.16 *. arc +. 0.12 *. fbm (mul q 5.) 2) 0. 1.
+  else if kind = sh_artpaint then
+    (* art paint / stucco: cloudy mottling + mineral speckle *)
+    let sp = hash3 (int_of_float (floor (q.x *. 4.)))
+                   (int_of_float (floor (q.y *. 4.)))
+                   (int_of_float (floor (q.z *. 4.))) in
+    clamp (0.15 +. 0.6 *. fbm (mul q 0.8) 4
+           +. 0.3 *. smooth_step 0.75 0.95 sp) 0. 1.
+  else if kind = sh_slab then
+    (* large-format polished slab: thin joints, soft veins *)
+    let fr a = a -. floor a in
+    let g a = min (fr a) (1. -. fr a) in
+    let joint = min (g q.x) (min (g q.y) (g q.z)) in
+    if joint < 0.012 then 0.9
+    else
+      let vein = (1. -. abs_float (sin (q.x *. 0.8 +. q.z *. 0.5
+                    +. 5. *. fbm (mul q 0.7) 4))) ** 8. in
+      clamp (0.1 +. 0.55 *. vein +. 0.25 *. fbm (mul q 1.5) 3) 0. 1.
+  else if kind = sh_linen then
+    (* coarse linen: slub yarns, irregular thread thickness *)
+    let slub a = 0.5 +. 0.5 *. sin (6.2831853 *. a
+                   +. 2.5 *. fbm (mul q 0.4) 2) in
+    let w = max (slub q.x *. slub q.y)
+              (max (slub q.x *. slub q.z) (slub q.y *. slub q.z)) in
+    clamp (0.2 +. 0.65 *. w +. 0.3 *. (fbm (mul q 0.8) 3 -. 0.5)) 0. 1.
+  else if kind = sh_sheer then
+    (* sheer curtain: fine vertical stripes + weave *)
+    let stripe = 0.5 +. 0.5 *. sin (6.2831853 *. q.x *. 2.) in
+    clamp (0.25 +. 0.45 *. stripe
+           +. 0.3 *. fbm (mul q 2.) 2) 0. 1.
+  else if kind = sh_blinds then
+    (* venetian slats: horizontal bands, shadowed lower edge *)
+    let f = q.z -. floor q.z in
+    clamp (0.15 +. 0.75 *. smooth_step 0.0 0.75 f
+           +. 0.1 *. fbm (mul q 4.) 2) 0. 1.
+  else if kind = sh_carpet_pattern then
+    (* geometric carpet: diamond lattice + pile speckle *)
+    let d = abs_float (sin (3.14159265 *. (q.x +. q.y)))
+            *. abs_float (sin (3.14159265 *. (q.x -. q.y))) in
+    let motif = smooth_step 0.55 0.8 d in
+    let sp = hash3 (int_of_float (floor (q.x *. 9.)))
+                   (int_of_float (floor (q.y *. 9.)))
+                   (int_of_float (floor (q.z *. 9.))) in
+    clamp (0.12 +. 0.68 *. motif +. 0.25 *. sp) 0. 1.
+  else if kind = sh_fluted then
+    (* fluted / reeded glass: vertical ribs *)
+    let rib = 0.5 +. 0.5 *. sin (6.2831853 *. q.x) in
+    clamp (0.15 +. 0.75 *. rib *. rib) 0. 1.
+  else if kind = sh_mirror then
+    clamp (0.42 +. 0.16 *. fbm (mul q 0.5) 2) 0. 1.
+  else if kind = sh_glaze then
+    (* ceramic glaze: crackle lines + pooling *)
+    let v = voronoi (mul q 1.6) in
+    let crack = 1. -. smooth_step 0.0 0.06 v in
+    clamp (0.12 +. 0.7 *. crack +. 0.35 *. fbm (mul q 1.2) 3) 0. 1.
+  else if kind = sh_leaf then
+    (* leaf: mottling + vein streaks *)
+    let vein = (1. -. abs_float (sin (q.x *. 14.
+                  +. 4. *. fbm (mul q 1.5) 3))) ** 4. in
+    clamp (0.2 +. 0.45 *. fbm (mul q 1.8) 4 +. 0.4 *. vein) 0. 1.
+  else if kind = sh_paper then
+    (* paper / dried flower: fibre speckle *)
+    let sp = hash3 (int_of_float (floor (q.x *. 5.)))
+                   (int_of_float (floor (q.y *. 5.)))
+                   (int_of_float (floor (q.z *. 5.))) in
+    clamp (0.3 +. 0.4 *. fbm (mul q 2.) 3
+           +. 0.3 *. smooth_step 0.7 0.95 sp) 0. 1.
+  else if kind = sh_acrylic then
+    let swirl = 0.5 +. 0.5 *. sin (q.x *. 2. +. q.y *. 1.4
+                  +. 5. *. fbm (mul q 0.6) 3) in
+    clamp (0.2 +. 0.55 *. swirl) 0. 1.
+  else if kind = sh_screen then
+    (* display: pixel grid *)
+    let fr a = a -. floor a in
+    let g a = min (fr a) (1. -. fr a) in
+    let grid = min (g q.x) (min (g q.y) (g q.z)) in
+    if grid < 0.08 then 0.95
+    else clamp (0.15 +. 0.3 *. fbm (mul q 0.4) 2) 0. 1.
+  else if kind = sh_lacquer then
+    (* lacquer: very fine orange peel + soft streaks *)
+    clamp (0.3 +. 0.4 *. fbm (had q (v3 0.3 3. 3.)) 3
+           +. 0.2 *. fbm (mul q 6.) 2) 0. 1.
+  else if kind = sh_wallpanel then
+    (* fluted wall panel: vertical grooves *)
+    let f = q.x -. floor q.x in
+    let groove = smooth_step 0.0 0.18 (min f (1. -. f)) in
+    clamp (0.9 -. 0.65 *. groove
+           +. 0.15 *. fbm (had q (v3 4. 0.4 4.)) 2) 0. 1.
+  else if kind = sh_boucle then
+    (* boucle cushion: looped yarn cells *)
+    let v = voronoi q in
+    clamp (0.25 +. 0.6 *. smooth_step 0.05 0.45 v
+           +. 0.3 *. fbm (mul q 3.) 2) 0. 1.
+  else if kind = sh_tvimage then
+    (* procedural screen picture: warm interior blobs, horizon
+       band, figure-like vertical mass; s mixes dark/amber *)
+    let horizon = smooth_step 0.35 0.55 (q.z -. floor q.z) in
+    let blobs = fbm (v3 (q.x *. 1.4) (q.y *. 1.4) (q.z *. 2.2)) 4 in
+    let figure = smooth_step 0.55 0.75
+                   (fbm (v3 (q.x *. 0.8 +. 3.) q.y (q.z *. 1.2)) 3) in
+    clamp (0.15 +. 0.45 *. blobs +. 0.35 *. figure
+           +. 0.2 *. horizon) 0. 1.
+  else if kind = sh_fruit then
+    (* fruit skin: blush mottling + lenticel speckle *)
+    let sp = hash3 (int_of_float (floor (q.x *. 6.)))
+                   (int_of_float (floor (q.y *. 6.)))
+                   (int_of_float (floor (q.z *. 6.))) in
+    clamp (0.2 +. 0.55 *. fbm (mul q 1.6) 4
+           +. 0.3 *. smooth_step 0.78 0.96 sp) 0. 1.
+  else if kind = sh_petal then
+    (* petal: soft gradient + fine veins *)
+    let vein = (1. -. abs_float (sin (q.x *. 22.
+                  +. 3. *. fbm (mul q 2.) 2))) ** 3. in
+    clamp (0.25 +. 0.4 *. fbm (mul q 1.2) 3 +. 0.35 *. vein) 0. 1.
+  else if kind = sh_enamel then
+    (* appliance enamel: fine peel, very low amplitude *)
+    clamp (0.42 +. 0.18 *. fbm (mul q 3.) 3) 0. 1.
   else 0.
 
 (* Optional per-material extras: side table so [material] record and
@@ -1422,13 +1653,14 @@ let images : img array ref = ref [||]
 let set_images a = images := a
 
 (* Coat of hair (upstream mesh.rt Fur). num = length, density, thick,
-   lift, clump, curl, jitter. color/tip x<0: the part's own. *)
+   lift, clump, curl, jitter, export (about how many strands go
+   into files, 1.3.2). color/tip x<0: the part's own. *)
 type fur = {
   num : float array; lie : v3; fcolor : v3; ftip : v3;
   mid : v3; first : int;
 }
 let default_fur = {
-  num = [| 0.; 1.; 0.; 0.5; 0.5; 0.; 0.4 |];
+  num = [| 0.; 1.; 0.; 0.5; 0.5; 0.; 0.4; 0. |];
   lie = v3 0. 0. (-1.); fcolor = splat (-1.); ftip = splat (-1.);
   mid = zero; first = 0;
 }
@@ -1468,6 +1700,7 @@ type material_extra = {
   edge : v3; (* metal edge tint (upstream Material.edge);
                 zero = Schlick / preset-signature shim *)
   aniso : float; brush : int;
+  uv_axes : v3 * v3 * v3; (* part frame for soft triplanar UV *)
   (* upstream Material.aniso/brush: aniso>0 -> Mat.asp =
      sqrt(1-0.9*clamp aniso); brush 1 spun / 2 sunburst
      sets Mat.bt from the hit point around center *)
@@ -1484,6 +1717,7 @@ let default_extra = {
   emissive = zero; emission_strength = 1.;
   ti = [|0;0;0;0;0;0|]; tscale = 1.; uv = [|zero; zero; zero|];
   fur = None; edge = zero; aniso = 0.; brush = 0;
+  uv_axes = (v3 1. 0. 0., v3 0. 1. 0., v3 0. 0. 1.);
 }
 
 let material_extras : material_extra array ref = ref [||]
@@ -1694,6 +1928,44 @@ let windows m ex p n d fp wall =
 (* upstream uv.rt sheet()/around()/pixel() + render bil/texel/tri/photo *)
 let img_smaller (at, w, h) =
   (at + w * h, max (w / 2) 1, max (h / 2) 1)
+(* Build the mip chain img_sheet walks: levels stored
+   contiguously after the base image, box-averaged in
+   linear space, odd edges partitioned so no row/column
+   is dropped.  Without this, sheet sampling read past
+   the base image and clamped to its last pixels
+   (grey/black texture).  Adopted from expert branch
+   dot-clay-sculpt-fixes (reference only). *)
+let with_mips im =
+  let rec total ((at, w, h) as level) =
+    if w = 1 && h = 1 then at + 1 else total (img_smaller level) in
+  if im.iw < 1 || im.ih < 1
+     || Array.length im.ipx <> im.iw * im.ih
+     || im.iw * im.ih = 1 then im
+  else begin
+    let px = Array.make (total (0, im.iw, im.ih)) zero in
+    Array.blit im.ipx 0 px 0 (Array.length im.ipx);
+    let rec build ((at, w, h) as level) =
+      if w > 1 || h > 1 then begin
+        let ((dest, nw, nh) as next) = img_smaller level in
+        for y = 0 to nh - 1 do
+          let y0 = y * h / nh and y1 = (y + 1) * h / nh in
+          for x = 0 to nw - 1 do
+            let x0 = x * w / nw and x1 = (x + 1) * w / nw in
+            let acc = ref zero in
+            for j = y0 to y1 - 1 do
+              for i = x0 to x1 - 1 do
+                acc := add !acc px.(at + j * w + i)
+              done
+            done;
+            px.(dest + y * nw + x) <-
+              mul !acc (1. /. float_of_int ((x1 - x0) * (y1 - y0)))
+          done
+        done;
+        build next
+      end in
+    build (0, im.iw, im.ih);
+    { im with ipx = px }
+  end
 let img_pixel im (at, w, h) x y =
   let i = at + (int_of_float y mod h) * w + (int_of_float x mod w) in
   im.ipx.(min i (Array.length im.ipx - 1))
@@ -1711,12 +1983,15 @@ let img_sheet im uv off =
   let u = uv.(0).x +. dot off uv.(1) /. w in
   let v = uv.(0).y +. dot off uv.(2) /. h in
   let n = ref (uv.(0).z *. max w h) in
-  let at = ref (0, im.iw, im.ih) in
-  while !n >= 2. && (let (a,_,_) = !at in a < Array.length im.ipx) do
-    at := img_smaller !at; n := !n *. 0.5
-  done;
-  lerpv (img_around im !at u v) (img_around im (img_smaller !at) u v)
-        (max (!n -. 1.) 0.)
+  let rec sample ((_, w, h) as level) =
+    let ((offset, nw, nh) as next) = img_smaller level in
+    if !n <= 1. || (w = 1 && h = 1)
+       || offset + nw * nh > Array.length im.ipx
+    then img_around im level u v
+    else if !n >= 2. then (n := !n *. 0.5; sample next)
+    else lerpv (img_around im level u v)
+               (img_around im next u v) (!n -. 1.) in
+  sample (0, im.iw, im.ih)
 let bil px w h x y =
   let fx = clamp (x -. 0.5) 0. (float_of_int w -. 1.001) in
   let fy = clamp (y -. 0.5) 0. (float_of_int h -. 1.001) in
@@ -1825,6 +2100,97 @@ let wear w q fp base rough n =
    norm (sub n (mul gt (w *. 0.02
                          *. clamp (1. -. fp *. 500.) 0. 1.))))
 
+(* ---- soft-material triplanar UV: mirror of fast_kernel
+   proc_s2/proc_tri. 2D weave/grain per projection plane,
+   |n|^4 blend in the part frame (ex.uv_axes): true mm scale,
+   direction follows the part, no stretch/flip on cushions. ---- *)
+let soft_kind k =
+  k = sh_fabric || k = sh_leather || k = sh_carpet
+  || k = sh_rattan || k = sh_linen || k = sh_sheer
+  || k = sh_boucle
+let hash2 x y = hash3 x y 17
+let noise2 x y =
+  let xi = floor x and yi = floor y in
+  let tx = x -. xi and ty = y -. yi in
+  let fx = tx *. tx *. (3. -. 2. *. tx)
+  and fy = ty *. ty *. (3. -. 2. *. ty) in
+  let ix = int_of_float xi and iy = int_of_float yi in
+  let a = hash2 ix iy and b = hash2 (ix+1) iy
+  and c = hash2 ix (iy+1) and d = hash2 (ix+1) (iy+1) in
+  a +. fx *. (b -. a) +. fy *. (c -. a)
+  +. fx *. fy *. (a -. b -. c +. d)
+let fbm2 x y oct =
+  let s = ref 0. and a = ref 0.5 and qx = ref x and qy = ref y in
+  for _ = 1 to oct do
+    s := !s +. !a *. noise2 !qx !qy;
+    qx := !qx *. 2.03 +. 1.7; qy := !qy *. 2.03 +. 9.2;
+    a := !a *. 0.5
+  done; !s *. 2.
+let vor2 x y =
+  let xi = int_of_float (floor x) and yi = int_of_float (floor y) in
+  let b1 = ref 1e9 and b2 = ref 1e9 and bc = ref 0. in
+  for i = -1 to 1 do for j = -1 to 1 do
+    let cx = xi + i and cy = yi + j in
+    let px = float cx +. hash2 cx cy
+    and py = float cy +. hash2 cy (cx + 7) in
+    let dx = px -. x and dy = py -. y in
+    let d = dx *. dx +. dy *. dy in
+    if d < !b1 then (b2 := !b1; b1 := d; bc := hash2 (cx+31) (cy+7))
+    else if d < !b2 then b2 := d
+  done done;
+  (sqrt !b1, sqrt !b2 -. sqrt !b1, !bc)
+let weave_s u v slub =
+  let uu = u +. slub *. (fbm2 (u *. 0.35) (v *. 0.10) 2 -. 0.5)
+  and vv = v +. slub *. (fbm2 (u *. 0.10) (v *. 0.35) 2 -. 0.5) in
+  let iu = int_of_float (floor uu) and iv = int_of_float (floor vv) in
+  let fu = uu -. floor uu and fv = vv -. floor vv in
+  let warp = sin (pi *. fu) and weft = sin (pi *. fv) in
+  let crown = if (iu + iv) mod 2 <> 0 then warp *. warp
+              else weft *. weft in
+  clamp (0.30 +. 0.38 *. crown +. 0.14 *. min warp weft
+         +. 0.16 *. (fbm2 (u *. 0.22) (v *. 0.22) 2 -. 0.5)) 0. 1.
+let pattern2 kind u v =
+  if kind = sh_fabric then weave_s u v 0.12
+  else if kind = sh_linen then
+    let band = 0.5 +. 0.5 *. sin (2. *. pi *. (v *. 0.13)
+                                  +. 4. *. fbm2 (u*.0.2) (v*.0.2) 2) in
+    clamp (weave_s u v 0.55 +. 0.10 *. (band -. 0.5)) 0. 1.
+  else if kind = sh_boucle then
+    let (_, edge, cell) = vor2 u v in
+    clamp (0.28 +. 0.42 *. smooth_step 0.04 0.34 edge
+           +. 0.20 *. (cell -. 0.5)
+           +. 0.14 *. (fbm2 (u*.2.2) (v*.2.2) 2 -. 0.5)) 0. 1.
+  else if kind = sh_leather then
+    let (_, edge, cell) = vor2 u v in
+    let crease = 1. -. smooth_step 0. 0.14 edge in
+    let pore = smooth_step 0.78 0.95 (noise2 (u*.3.1) (v*.3.1)) in
+    clamp (0.52 -. 0.34 *. crease +. 0.16 *. (cell -. 0.5)
+           +. 0.10 *. (fbm2 (u*.0.8) (v*.0.8) 2 -. 0.5)
+           +. 0.10 *. pore) 0. 1.
+  else if kind = sh_carpet then
+    let sp = hash2 (int_of_float (floor (u*.2.)))
+                   (int_of_float (floor (v*.2.))) in
+    clamp (0.34 +. 0.34 *. fbm2 (u*.0.7) (v*.0.7) 3
+           +. 0.26 *. (sp -. 0.5)) 0. 1.
+  else if kind = sh_sheer then
+    let stripe = 0.5 +. 0.5 *. sin (2. *. pi *. u) in
+    clamp (0.30 +. 0.34 *. stripe *. stripe
+           +. 0.16 *. (weave_s (u*.2.) (v*.2.) 0.1 -. 0.5)) 0. 1.
+  else if kind = sh_rattan then
+    let w = weave_s u v 0.05 in
+    clamp (0.88 -. 0.62 *. smooth_step 0.30 0.48 w
+           +. 0.12 *. (fbm2 (u*.1.5) (v*.1.5) 2 -. 0.5)) 0. 1.
+  else 0.5
+let pattern_tri kind lp ln scale =
+  let qx = lp.x *. scale and qy = lp.y *. scale
+  and qz = lp.z *. scale in
+  let pw a = let a = abs_float a in a *. a *. a *. a in
+  let wx = pw ln.x and wy = pw ln.y and wz = pw ln.z in
+  let ws = wx +. wy +. wz in
+  if ws < 1e-9 then pattern2 kind qx qy
+  else (wx *. pattern2 kind qy qz +. wy *. pattern2 kind qx qz
+        +. wz *. pattern2 kind qx qy) /. ws
+
 (* upstream eval_material, whole: pattern/planks/brick/grime/windows/
    alpine/lit/bump, then finish/wear/rough_var/photo. fp = pixel
    footprint in metres. Residual: windows gloss f0 term has no field
@@ -1842,6 +2208,182 @@ let asp_bt_of ex pw =
            else if ex.brush = 2 then cross (v3 0. 0. 1.) r
            else zero in
   (asp, bt)
+
+(* blue-and-white porcelain wrap pattern, mirror of fast_kernel
+   bw_pattern: u turns, v 0..1 part height, flowers repeats
+   (negative = lid). Returns blue mask. *)
+let bw_pattern u v flowers =
+  let (v, flowers) = (v, flowers) in
+  let lid = flowers < 0. in
+  let cup = flowers > 50. in
+  let nf = let f = abs_float flowers in
+    let f = if cup then f -. 100. else f in max 1. f in
+  let fu = u *. nf in
+  let cell = fu -. floor fu in
+  let line d w = clamp (1. -. abs_float d /. w) 0. 1. in
+  let petal s x y bx by ang l w wash =
+    let a = ang *. 0.0174533 in
+    let sa = sin a and ca = cos a in
+    let dx = x -. bx and dy = y -. by in
+    let along = dx *. sa +. dy *. ca in
+    let across = dx *. ca -. dy *. sa in
+    let t = along /. l in
+    if t < -0.04 || t > 1.04 then s
+    else begin
+      let tc = clamp t 0. 1. in
+      let hw = w *. (sin (Float.pi *. (tc ** 0.78)) ** 0.72) in
+      let margin = hw -. abs_float across in
+      if margin < -0.017 then s
+      else if margin < 0. then 0.03
+      else begin
+        let rel = if hw > 1e-6 then abs_float across /. hw else 0. in
+        let val_ = ref (wash +. 0.30 *. tc -. 0.16 *. rel) in
+        if abs_float (abs_float across -. hw *. 0.48) < 0.0045
+        then val_ := 0.16;
+        if abs_float across < 0.0045 then val_ := 0.96;
+        if margin < 0.011 then val_ := 0.97;
+        clamp !val_ 0. 1.
+      end
+    end in
+  let lotus s x y sc =
+    let x = x /. sc and y = (y +. 0.20) /. sc -. 0.20 in
+    let s = List.fold_left (fun s (a, l) ->
+      petal s x y 0. (-0.20) a l 0.088 0.80) s
+      [(-78.,0.34);(-52.,0.40);(-27.,0.45);(0.,0.47);
+       (27.,0.45);(52.,0.40);(78.,0.34)] in
+    let s = List.fold_left (fun s a ->
+      petal s x y 0. (-0.18) a 0.36 0.082 0.85) s
+      [-62.;-38.;-14.;14.;38.;62.] in
+    let s = List.fold_left (fun s a ->
+      petal s x y 0. (-0.16) a 0.28 0.076 0.88) s
+      [-42.;-20.;0.;20.;42.] in
+    let s = petal s x y 0. (-0.18) (-108.) 0.24 0.062 0.85 in
+    let s = petal s x y 0. (-0.18) 108. 0.24 0.062 0.85 in
+    let s = petal s x y 0. (-0.20) (-135.) 0.19 0.052 0.82 in
+    let s = petal s x y 0. (-0.20) 135. 0.19 0.052 0.82 in
+    let s = petal s x y 0. (-0.15) 0. 0.24 0.062 0.78 in
+    let s = petal s x y 0. (-0.13) 0. 0.16 0.040 0.45 in
+    if sqrt (x*.x +. (y+.0.02)*.(y+.0.02)) < 0.020 then 0.95
+    else s in
+  let curl s x y cx cy flip =
+    let dx = x -. cx and dy = y -. cy in
+    let r = sqrt (dx*.dx +. dy*.dy) in
+    let th = let t = atan2 dy (dx *. flip) in
+      if t < 0. then t +. 6.28318 else t in
+    let s = if th < 4.9 then
+      max s (clamp ((0.010 -. abs_float (r -. (0.018 +. 0.0135*.th)))
+                    /. 0.005) 0. 1. *. 0.93) else s in
+    if r < 0.014 then max s 0.93 else s in
+  let leaf s x y bx by ang l =
+    petal s x y bx by ang l (l *. 0.30) 0.90 in
+  let stem s y curve =
+    max s (clamp ((0.021 -. abs_float (y -. curve)) /. 0.006)
+             0. 1. *. 0.94) in
+  if lid then begin
+    let s = max (line (v -. 0.07) 0.010) (line (v -. 0.13) 0.007) in
+    let x = (cell -. 0.5) *. 1.35 and y = (v -. 0.54) *. 1.55 in
+    let s = stem s y (0.16 *. sin (fu*.6.28318+.0.8) -. 0.18) in
+    let s = leaf s x y (-0.42) 0.02 (-65.) 0.20 in
+    let s = leaf s x y 0.42 0.02 65. 0.20 in
+    let s = curl s x y (-0.50) (-0.22) 1. in
+    let s = curl s x y 0.50 (-0.22) (-1.) in
+    let s = if v > 0.16 then lotus s x (y -. 0.12) 0.85 else s in
+    clamp s 0. 1.
+  end else if cup then begin
+    let s = max (line (v-.0.10) 0.008)
+      (max (line (v-.0.90) 0.008) (line (v-.0.95) 0.006)) in
+    let x = (cell-.0.5)*.1.30 and y = (v-.0.50)*.1.65 in
+    let c = 0.24 *. sin (fu*.6.28318+.1.0) in
+    let s = stem s y c in
+    let s = stem s y (-.c) in
+    let s = leaf s x y (-0.40) 0.24 (-70.) 0.22 in
+    let s = leaf s x y 0.40 (-0.24) 110. 0.22 in
+    let s = curl s x y (-0.48) (-0.30) 1. in
+    let s = curl s x y 0.48 0.30 (-1.) in
+    clamp (lotus s x (y-.0.20) 0.90) 0. 1.
+  end else begin
+    let s = ref 0. in
+    let up x = if x > !s then s := x in
+    if v > 0.055 && v < 0.185 then begin
+      let pu = u *. nf *. 3. in
+      let pc = pu -. floor pu in
+      let arch = sin (pc *. Float.pi) in
+      let top = 0.100 +. 0.070 *. arch in
+      if v < top && pc > 0.06 && pc < 0.94 then s := 0.93;
+      up (line (v -. top) 0.005);
+      if v > 0.070 && v < top -. 0.016 && pc > 0.14 && pc < 0.86
+      then begin
+        let itop = 0.090 +. 0.052 *. arch in
+        if v > itop then s := min !s (line (v -. itop) 0.004);
+        s := min !s (0.93 -. 0.85 *. line (pc -. 0.5) 0.07);
+        let my = (v-.0.100)*.8. and mx = (pc-.0.5)*.1.2 in
+        s := min !s (0.93 -. 0.80 *.
+          line (sqrt (mx*.mx+.my*.my) -. 0.16) 0.05)
+      end
+    end;
+    up (line (v -. 0.190) 0.0045);
+    up (line (v -. 0.205) 0.0035);
+    if v > 0.205 && v < 0.740 then begin
+      let x = (cell-.0.5)*.1.45 and y = (v-.0.465)*.1.75 in
+      let c1 = 0.24 *. sin (fu*.6.28318+.1.1) in
+      s := stem !s y c1;
+      s := stem !s y (-.c1);
+      let c2 = 0.34 *. sin (fu*.6.28318+.2.6) in
+      s := max !s (clamp ((0.013 -. abs_float (y-.c2))/.0.005)
+                      0. 1. *. 0.90);
+      s := max !s (clamp ((0.013 -. abs_float (y+.c2))/.0.005)
+                      0. 1. *. 0.90);
+      s := leaf !s x y (-0.46) 0.26 (-72.) 0.20;
+      s := leaf !s x y 0.46 (-0.26) 108. 0.20;
+      s := leaf !s x y (-0.52) (-0.34) (-115.) 0.16;
+      s := leaf !s x y 0.52 0.34 65. 0.16;
+      s := curl !s x y (-0.58) 0.38 1.;
+      s := curl !s x y 0.58 (-0.38) (-1.);
+      s := curl !s x y 0.60 0.16 (-1.);
+      s := curl !s x y (-0.60) (-0.16) 1.;
+      let bx = if cell < 0.5 then -0.725 else 0.725 in
+      s := lotus !s (x-.bx) (y+.0.36) 0.36;
+      s := lotus !s x (y-.0.06) 1.18
+    end;
+    if v > 0.730 && v < 0.870 then begin
+      let pu = u *. nf *. 3. in
+      let pc = pu -. floor pu in
+      let x = (pc-.0.5)*.1.5 and y = (v-.0.802)*.7.2 in
+      let yb = -0.24 -. 0.22 *. sin (pc *. Float.pi) in
+      if y > yb then up 0.94;
+      up (line (y-.yb) 0.035);
+      if y > yb then begin
+        let r = sqrt ((x/.1.55)*.(x/.1.55) +. (y-.0.14)*.(y-.0.14)) in
+        if r < 0.27 then
+          s := min !s (0.06 +. 0.90 *. line (r-.0.17) 0.040);
+        let r2 = sqrt ((x-.0.44)*.(x-.0.44) +. y*.y) in
+        if r2 < 0.17 then
+          s := min !s (0.06 +. 0.90 *. line (r2-.0.10) 0.04);
+        let r3 = sqrt ((x+.0.44)*.(x+.0.44) +. y*.y) in
+        if r3 < 0.17 then
+          s := min !s (0.06 +. 0.90 *. line (r3-.0.10) 0.04)
+      end
+    end;
+    up (line (v -. 0.872) 0.004);
+    if v > 0.880 && v < 0.968 then begin
+      let pu = u *. 30. in
+      let pc = pu -. floor pu in
+      let pv = (v -. 0.880) /. 0.088 in
+      let seg d cond = abs_float d +. (if cond then 1. else 0.) in
+      let d = List.fold_left min 1e9
+        [ seg (pv -. 0.85) (pc < 0.15 || pc > 0.9);
+          seg (pc -. 0.9) (pv < 0.3 || pv > 0.85);
+          seg (pv -. 0.3) (pc < 0.35 || pc > 0.9);
+          seg (pc -. 0.35) (pv < 0.3 || pv > 0.62);
+          seg (pv -. 0.62) (pc < 0.35 || pc > 0.68);
+          seg (pc -. 0.15) (pv > 0.85) ] in
+      up (line d 0.085 *. 0.96)
+    end;
+    up (line (v -. 0.972) 0.004);
+    up (line (v -. 0.986) 0.005);
+    clamp !s 0. 1.
+  end
+
 let eval_pattern_fp m ex pw n d fp =
   (* fast path: nothing in the extra can change the material;
      result identical to the full path below. The clamped material
@@ -1904,9 +2446,20 @@ let eval_pattern_fp m ex pw n d fp =
         let (v, g) = fbm_d (mul q 3.) 3 in
         iv := 0.15 *. v;
         ((if mortar q then 1. else !iv), mul g 0.45)
+      else if k = sh_bluewhite || k = sh_dragon then
+        let u = atan2 !p.y !p.x /. (2. *. Float.pi) +. 0.5 in
+        let v = clamp ((!p.z +. ex.half_height)
+                       /. max (2. *. ex.half_height) 1e-9) 0. 1. in
+        (bw_pattern u v ex.shader_scale, zero)
+      else if soft_kind k then
+        let (a0, a1, a2) = ex.uv_axes in
+        let lp = v3 (dot !p a0) (dot !p a1) (dot !p a2)
+        and ln = v3 (dot n a0) (dot n a1) (dot n a2) in
+        (pattern_tri k lp ln ex.shader_scale, zero)
       else (pattern k !p ex.shader_scale
               (fp *. ex.shader_scale > 0.08), zero) in
-    base := mul (lerpv m.base ex.color2 s) (!pt *. (1. -. 0.8 *. !gap));
+    let base0 = lerpv m.base ex.color2 s in
+    base := mul base0 (!pt *. (1. -. 0.8 *. !gap));
     rough := !rough +. (0.9 -. !rough) *. !gap;
     if k = sh_alpine then begin
       let line = if ex.snow <> 0. then ex.snow
@@ -1946,7 +2499,26 @@ let eval_pattern_fp m ex pw n d fp =
     if !lean <> zero then nn := norm (add n !lean);
     if k = sh_marble || k = sh_wood then
       rough := clamp (!rough +. (s -. 0.5) *. 0.1) 0.02 1.;
-    if ex.bump > 0. && k <> sh_windows
+    (* procedural roughness variation, same field as colour:
+       grout/thread valleys rougher, glaze/metal streaks vary *)
+    if k >= sh_fabric then begin
+      let amp = if k = sh_tile || k = sh_slab then 0.55
+                else if k = sh_brushed then 0.30
+                else if k = sh_fabric || k = sh_carpet
+                        || k = sh_linen || k = sh_boucle then 0.18
+                else if k = sh_leather || k = sh_glaze
+                        || k = sh_rattan || k = sh_blinds then 0.28
+                else if k = sh_mirror || k = sh_screen then 0.04
+                else if k = sh_fluted then 0.35
+                else if k = sh_bluewhite || k = sh_dragon then 0.
+                else if k >= sh_herringbone then 0.22
+                else 0.12 in
+      rough := clamp (!rough +. (s -. 0.5) *. amp) 0.02 1.;
+    end;
+    let bump_eff =
+      if ex.bump > 0. then ex.bump
+      else if k >= sh_fabric then 0.45 else 0. in
+    if bump_eff > 0. && k <> sh_windows && k <> sh_bluewhite && k <> sh_dragon
        && (k <> sh_wood || fp *. ex.shader_scale < 0.2) then begin
       let e = 0.5 /. max ex.shader_scale 1e-3 *. 0.05 in
       let g =
@@ -1959,6 +2531,16 @@ let eval_pattern_fp m ex pw n d fp =
             ((if mortar qq then 1. else !iv +. dot gn axv *. dd)
              -. s) /. e in
           v3 (at (v3 1. 0. 0.)) (at (v3 0. 1. 0.)) (at (v3 0. 0. 1.))
+        else if soft_kind k then
+          let (a0, a1, a2) = ex.uv_axes in
+          let lp = v3 (dot !p a0) (dot !p a1) (dot !p a2)
+          and ln = v3 (dot n a0) (dot n a1) (dot n a2) in
+          let at d = (pattern_tri k (add lp d) ln ex.shader_scale
+                      -. s) /. e in
+          (* gradient in part frame, rotated back to world *)
+          add (add (mul a0 (at (v3 e 0. 0.)))
+                   (mul a1 (at (v3 0. e 0.))))
+              (mul a2 (at (v3 0. 0. e)))
         else
           v3 ((pattern k (add !p (v3 e 0. 0.)) ex.shader_scale false
                -. s) /. e)
@@ -1968,7 +2550,9 @@ let eval_pattern_fp m ex pw n d fp =
                -. s) /. e) in
       let g = add (add (mul ax0 g.x) (mul ax1 g.y)) (mul ax2 g.z) in
       let gt = sub g (mul n (dot g n)) in
-      nn := norm (sub !nn (mul gt ((1. -. !far) *. ex.bump *. 0.02
+      nn := norm (sub !nn (mul gt ((1. -. !far) *. bump_eff
+                                   *. (if soft_kind k then 0.0016
+                                       else 0.02)
                                    /. max ex.shader_scale 1e-3
                                    *. ex.shader_scale)))
     end
@@ -2338,6 +2922,86 @@ let air_ref = ref {
    drift seed; rows blend pre-denoise, mean on the last moment *)
 let moment_state = ref (0, true, 1)
 let set_moment j last n = moment_state := (j, last, n)
+(* upstream 1.3.2 two passes + stored light (render.rt Ctx::spots):
+   the first pass (some samples) fills spots with what light leaves
+   diffuse places seen at bounce 1; second-pass paths that have
+   scattered widely end at a known spot. Words are int64: low 40
+   bits light sum (x4096, exposure-scaled), high bits count / two
+   place marks. OCaml rows are forked, so each row chunk keeps its
+   own spots (interleaved rows: whole picture, sparser); the C
+   batch path shares one atomic table across threads. *)
+let spot_words : int64 array ref = ref [||]
+let spot_known = ref 0 (* 0 = recording pass, 4 = using pass *)
+let spot_exp = ref 0. (* upstream Ctx::exp *)
+let film_flag = ref false
+let set_film b = film_flag := b
+let spot_sums_mask = 0xFFFFFFFFFFL
+let spot_at p ng far =
+  let words = !spot_words in
+  let e = Int64.to_int
+            (Int64.logand
+               (Int64.shift_right_logical
+                  (Int64.bits_of_float (max (far *. 0.05) 1e-9)) 52)
+               2047L) in
+  let k = Int64.float_of_bits
+            (Int64.shift_left
+               (Int64.of_int (2046 - min e 2045)) 52) in
+  let h = ref (Int64.of_int e) in
+  let at = [| p.x *. k +. 0.371; ng.x *. 1.4 +. 0.5;
+              p.y *. k +. 0.371; ng.y *. 1.4 +. 0.5;
+              p.z *. k +. 0.371; ng.z *. 1.4 +. 0.5 |] in
+  Array.iter (fun v ->
+    h := Int64.mul
+           (Int64.logxor !h
+              (Int64.of_float (floor v)))
+           0x9E3779B97F4A7C15L;
+    h := Int64.logxor !h (Int64.shift_right_logical !h 29)) at;
+  let n = Array.length words / 3 in
+  let idx = Int64.to_int
+              (Int64.unsigned_rem !h (Int64.of_int n)) * 3 in
+  (idx, !h)
+let spot_light (idx, mark) =
+  let words = !spot_words in
+  let a = words.(idx) and b = words.(idx + 1)
+  and c = words.(idx + 2) in
+  let n = Int64.shift_right_logical a 40 in
+  if n < Int64.of_int !spot_known
+     || Int64.logand b (Int64.lognot spot_sums_mask)
+        <> Int64.mul (Int64.logand mark
+                        (Int64.lognot spot_sums_mask)) n
+     || Int64.logand c (Int64.lognot spot_sums_mask)
+        <> Int64.mul (Int64.logand
+                        (Int64.shift_left mark 24)
+                        (Int64.lognot spot_sums_mask)) n
+  then None
+  else
+    let f v = Int64.to_float (Int64.logand v spot_sums_mask) in
+    Some (mul (v3 (f a) (f b) (f c))
+            (1. /. (Int64.to_float n *. 4096. *. !spot_exp)))
+let spot_deposit (idx, mark) was by l =
+  let words = !spot_words in
+  let v = sub l was in
+  let dep i vv bb mk =
+    let q = if bb = 0. then 0.
+            else clamp (vv /. bb *. !spot_exp) 0. 4000. in
+    let q = if Float.is_finite q then q else 0. in
+    words.(idx + i) <- Int64.add words.(idx + i)
+                         (Int64.add mk
+                            (Int64.of_float (q *. 4096. +. 0.5))) in
+  dep 0 v.x by.x (Int64.shift_left 1L 40);
+  dep 1 v.y by.y (Int64.logand mark
+                    (Int64.lognot spot_sums_mask));
+  dep 2 v.z by.z (Int64.logand (Int64.shift_left mark 24)
+                    (Int64.lognot spot_sums_mask))
+(* upstream worth(): direct light too dim to see is sampled
+   rarely and scaled up, instead of a shadow ray every time *)
+let worth v bounce fur rng =
+  let much = max_comp v *. !spot_exp
+             *. (if fur then 10. else 20.) in
+  if (bounce = 0 && not fur) || much >= 1. || !spot_exp <= 0.
+  then 1.
+  else if rng_f rng < much then 1. /. much
+  else 0.
 let moment_sum : float array option ref = ref None
 let set_air (a : air) =
   air_ref := { !air_ref with wind = a.wind; gust = a.gust;
@@ -2788,6 +3452,330 @@ let grow_hair bvh mats cam_pos ortho rest =
     let segs = make_strands bvh mats cam_pos ortho rest in
     set_hair segs;
     segs
+
+(* upstream Bvh::build tri order (render.rt split/boxed/Bin):
+   f32 boxes rounded outward, binned SAH 12 bins, partition by
+   swapping. grow() walks tris in this order, so strand order
+   (and coat looks) follow it; our render BVH order is its own. *)
+let bvh_order tris =
+  let f32 x = Int32.float_of_bits (Int32.bits_of_float x) in
+  let below x =
+    let y = f32 x in
+    let b = Int32.bits_of_float y in
+    if y > 0. then Int32.float_of_bits (Int32.sub b 1l)
+    else if y < 0. then Int32.float_of_bits (Int32.add b 1l)
+    else Int32.float_of_bits 0x80000001l in
+  let none_bin () = Array.make 8 1e30 in
+  let both a b = Array.init 8 (fun i -> min a.(i) b.(i)) in
+  let middle b = Array.init 8 (fun i ->
+    f32 (b.(i) -. b.((i + 4) mod 8))) in
+  let boxed p n =
+    [| below p.x; below p.y; below p.z; n;
+       below (-.p.x); below (-.p.y); below (-.p.z); n |] in
+  let area b =
+    let x = -.b.(0) -. b.(4) and y = -.b.(1) -. b.(5)
+    and z = -.b.(2) -. b.(6) in
+    if x < 0. then 0. else x *. y +. y *. z +. z *. x in
+  let n = Array.length tris in
+  let boxes = Array.make n (none_bin ()) in
+  let all = ref (none_bin ()) and mids = ref (none_bin ()) in
+  for i = 0 to n - 1 do
+    let t = tris.(i) in
+    let num = Int32.float_of_bits
+      (Int32.logxor (Int32.of_int i) 0x40000000l) in
+    let b = both (both (boxed t.p0 num)
+                    (boxed (add t.p0 t.e1) num))
+              (boxed (add t.p0 t.e2) num) in
+    boxes.(i) <- b;
+    all := both !all b;
+    mids := both !mids (middle b)
+  done;
+  let stack = ref [(0, n, 0, (!all, !mids))] in
+  while !stack <> [] do
+    let (s, e, deep, (all_b, mids_b)) = List.hd !stack in
+    stack := List.tl !stack;
+    let count = e - s in
+    if count > 4 then begin
+      let size = Array.init 8 (fun i ->
+        f32 (-.mids_b.((i + 4) mod 8) -. mids_b.(i))) in
+      let scale = Array.map (fun x ->
+        if x > f32 1e-12 then f32 (12. /. x) else 0.) size in
+      let place b =
+        let m = middle b in
+        Array.init 8 (fun i ->
+          f32 (f32 (f32 (m.(i) -. mids_b.(i)) *. scale.(i))
+               +. 2048.)) in
+      let bin_of at axis =
+        min (Int32.to_int
+               (Int32.logand
+                  (Int32.shift_right_logical
+                     (Int32.bits_of_float at.(axis)) 12) 15l)) 11 in
+      let bins = Array.init 36 (fun _ -> (none_bin (), 0, none_bin ())) in
+      let step = count / 16384 + 1 in
+      let seen = ref 0 in
+      let i = ref s in
+      while !i < e do
+        let bx = boxes.(!i) in
+        let at = place bx in
+        i := !i + step; incr seen;
+        for axis = 0 to 2 do
+          let k = bin_of at axis + axis * 12 in
+          let (b0, cnt, b2) = bins.(k) in
+          bins.(k) <- (both b0 bx, cnt + 1, b2)
+        done
+      done;
+      let best_cost = ref 1e300 in
+      let best_axis = ref 0 and best_split = ref 0 in
+      let all_pref = ref (none_bin ()) in
+      for axis = 0 to 2 do
+        let first = axis * 12 in
+        let suffix = ref (none_bin ()) in
+        for b = 11 downto 0 do
+          let (b0, cnt, _) = bins.(first + b) in
+          suffix := both !suffix b0;
+          bins.(first + b) <- (b0, cnt, !suffix)
+        done;
+        all_pref := none_bin ();
+        let some = ref 0 in
+        for split = 1 to 11 do
+          let (one, more, _) = bins.(first + split - 1) in
+          some := !some + more;
+          if more > 0 && !some < !seen then begin
+            all_pref := both !all_pref one;
+            let (_, _, rest) = bins.(first + split) in
+            let cost = area !all_pref *. float_of_int !some
+              +. area rest *. float_of_int (!seen - !some) in
+            if cost < !best_cost then begin
+              best_cost := cost;
+              best_axis := axis; best_split := split
+            end
+          end
+        done
+      done;
+      let same = !best_cost >= 1e299 in
+      if not ((same
+               || !best_cost
+                  >= area all_b *. float_of_int count *. 1.2)
+              && count <= 16) then begin
+        let half = if same || deep >= 40 then count / 2 else 0 in
+        let mid = ref s and bnd = ref e in
+        let sides = [| (none_bin (), none_bin ());
+                       (none_bin (), none_bin ()) |] in
+        while !mid < !bnd do
+          let bx = boxes.(!mid) in
+          let k = if half > 0 then (if !mid - s >= half then 1 else 0)
+            else if bin_of (place bx) !best_axis >= !best_split
+                 then 1 else 0 in
+          let (sb, sm) = sides.(k) in
+          sides.(k) <- (both sb bx, both sm (middle bx));
+          if k = 0 then incr mid
+          else begin
+            decr bnd;
+            let tmp = boxes.(!mid) in
+            boxes.(!mid) <- boxes.(!bnd);
+            boxes.(!bnd) <- tmp
+          end
+        done;
+        stack := (!mid, e, deep + 1, sides.(1))
+                 :: (s, !mid, deep + 1, sides.(0)) :: !stack
+      end
+    end
+  done;
+  Array.map (fun b ->
+    Int32.to_int (Int32.logxor (Int32.bits_of_float b.(3))
+                    0x40000000l)) boxes
+
+(* ---- strands for a file (upstream 1.3.2 grow with much>0,
+   coat.rt looks/tubes, render.rt coat_tone) ---- *)
+(* Where a strand for a file goes through: a section of three
+   corners, [slow] under [sp] and [sside] to each side of it.
+   The piece up to there is as dark as [sdark], and [snear] the
+   corner of the part's triangles nearest to the root.
+   [sstrand] counts from 1, [sroot] is its first section. *)
+type section = {
+  sp : v3; slow : v3; sside : v3; sdark : v3;
+  snear : int; sstrand : int; sroot : bool;
+}
+(* The colour of a coat of the strands of a file that are as
+   [dark] as grow says: brighter, as less light goes tube to
+   tube. upstream: thin(low((1-y)*(1.3+y)/(1+y), 1)) *)
+let coat_tone dark =
+  let f y = min ((1. -. y) *. (1.3 +. y) /. (1. +. y)) 1. in
+  v3 (f dark.x) (f dark.y) (f dark.z)
+(* Which of [looks] is most like [c], and how far (coat.rt
+   nearest: distance is V3::to, the length). *)
+let coat_nearest looks c =
+  let best = ref (0, 1e300) in
+  Array.iteri (fun k x ->
+    let d = len (sub c x) in
+    if d < snd !best then best := (k, d)) looks;
+  !best
+(* How dark the strands are, or what is about the same: at
+   most eight (coat.rt looks). *)
+let coat_looks (hair : section array) =
+  let looks = ref [] in
+  let far = ref 0.045 and i = ref 0 in
+  while !i < Array.length hair do
+    let c = hair.(!i).sdark in
+    incr i;
+    if not hair.(!i - 1).sroot
+       && snd (coat_nearest (Array.of_list (List.rev !looks)) c)
+          > !far then begin
+      looks := c :: !looks;
+      if List.length !looks > 8 then begin
+        looks := [];
+        far := !far *. 1.4;
+        i := 0
+      end
+    end
+  done;
+  Array.of_list (List.rev !looks)
+(* upstream grow() with much > 0: about [much] strands to a
+   unit of area go to the result, for a file (cli.rt coats).
+   Same candidate walk as make_strands_range; the file
+   differences are upstream's: some = min(much/density, 1),
+   segs = int(2 + curl*2), r *= some^0.2, sections from the
+   root (j = 0) with dark at the piece's middle, the flat
+   section turned up to the light, radius 0 at the tip.
+   [tris] is the one part at rest (tri order = tri_mesh
+   order, so the seed and [snear] match upstream's
+   at.edge - first); fur must be combed with first = 0.
+   Skin colour goes through material_at as in the render
+   grow, so shader/texture coats keep their colours. *)
+let grow_sections much tris rest_tris order mats =
+  let out = ref [] in
+  let a = !air_ref in
+  let air_on = a.wind <> zero in
+  let count = ref 0 in
+  (* upstream grow walks bvh.tris in BVH order; the seed and
+     near still name the tri within the part *)
+  for oi = 0 to Array.length order - 1 do
+    let i = order.(oi) in
+    let t = tris.(i) in
+    let ex = extra_of t.mat in
+    match ex.fur with
+    | None -> ()
+    | Some f ->
+      let length = f.num.(0) and density = f.num.(1)
+      and thick = f.num.(2) and lift = f.num.(3)
+      and clump = f.num.(4) and curl = f.num.(5)
+      and jitter = f.num.(6) in
+      let now = [| t.p0; add t.p0 t.e1; add t.p0 t.e2 |] in
+      let rest_tri = rest_tris.(i) in
+      let r1 = sub rest_tri.(1) rest_tri.(0) in
+      let r2 = sub rest_tri.(2) rest_tri.(0) in
+      let from = frame3 r1 r2 and to_ = frame3 t.e1 t.e2 in
+      let s = ref (hash32 (Int32.of_int (i - f.first))) in
+      let n = int_of_float (len (cross r1 r2) *. 0.5 *. density
+                            +. dice s) in
+      let start = toss s in
+      for k = 0 to n - 1 do
+        let q = mad3 start (v3 0.7548776662 0.5698402910 0.)
+                  (float_of_int k) in
+        let q = v3 (fract q.x) (fract q.y) 0. in
+        let (u, v) = if q.x +. q.y > 1. then (1. -. q.x, 1. -. q.y)
+                     else (q.x, q.y) in
+        let s = ref (Int32.logxor !s (hash32 (Int32.of_int (k + 1)))) in
+        let last = dice s in
+        let root = on_tri now u v in
+        let nrm = norm (on_tri [| t.n0; t.n1; t.n2 |] u v) in
+        let some = min (much /. density) 1. in
+        if last <= some then begin
+          let skin =
+            if f.fcolor.x < 0. then
+              (let (mm, _, _, _) = material_at mats.(t.mat) ex
+                     t i root nrm (neg nrm) 0. u v in mm).base
+            else f.fcolor in
+          let tip = if f.ftip.x < 0. then skin else f.ftip in
+          let r = 0.5 *. thick /. some
+                  *. (if some < 1.
+                      then min (5.5 *. (1. -. last /. some)) 1.1
+                      else 1.) in
+          (* not as wide as would hide as much *)
+          let r = r *. (some ** 0.2) in
+          let p = sub (on_tri rest_tri u v) f.mid in
+          let n_rest = turned3 nrm to_ from in
+          let lean = ref (mul (mad3 (waves (mul p (0.4 /. length)))
+                                  (toss s) 0.8) jitter) in
+          let vary = ref (mul (toss s) (jitter *. 0.7)) in
+          let pull = ref zero in
+          let size = ref (length *. 0.22) in
+          while !size < length do
+            let q = add (mul p (1. /. !size)) (splat 0.31) in
+            let q = mad3 q (waves (mul q 0.6)) 0.8 in
+            let q = v3 (floor q.x) (floor q.y) (floor q.z) in
+            let z = waves (mul q 7.37) in
+            pull := mad3 !pull
+                      (sub (sub (mul (mad3 (add q (splat 0.19)) z 0.4)
+                                   !size) p) !pull)
+                      (clump *. (1. -. 0.6 *. !size /. length));
+            lean := mad3 !lean z (clump *. 0.4);
+            vary := mad3 !vary z (clump *. 0.2);
+            size := !size *. 3.2
+          done;
+          let pull = flat3 !pull n_rest and vary = !vary in
+          let d = unit3 (mad3 (flat3 (mad3 (mul f.lie (1. -. lift))
+                                         !lean 0.4) n_rest)
+                            n_rest (0.05 +. lift)) in
+          let base = dark skin (1. +. vary.y) in
+          let tipd = sub (dark tip (1. +. vary.y)) base in
+          let (b1, b2) = onb d in
+          let bend =
+            if air_on then
+              let s = snd (blow a (mul root a.aunit) a.atime) in
+              let kk = 0.2 *. len s in
+              let kk = kk *. (1. +. 0.25
+                        *. sin (a.atime *. (18. +. 14. *. vary.x)
+                                +. vary.z *. 30.)) in
+              let x = turned3 (norm s) to_ from in
+              mul (mad3 x n_rest (0.15 -. min (dot x n_rest) 0.))
+                (1.4 *. kk /. (1. +. kk))
+            else d in
+          let long = length *. (1. +. vary.x) in
+          let nsegs = int_of_float (2. +. curl *. 2.) in
+          let p0 = ref root in
+          let way = ref (turned3 d from to_) in
+          let x = ref 0. in
+          (* not along the strand, even if that stands on end *)
+          let up = ref (add nrm (v3 0.01 0.02 0.03)) in
+          let near = (i - f.first) * 3
+                     + (if u +. v < 0.5 then 0
+                        else if u > v then 1 else 2) in
+          incr count;
+          for j = 0 to nsegs do
+            let y = float_of_int j /. float_of_int nsegs in
+            let ang = vary.z *. 20.
+                      +. y *. 2. *. pi *. (1. +. 2. *. curl) in
+            let coil = add (mul b1 (cos ang)) (mul b2 (sin ang)) in
+            let pp = mad3 (mad3 (mul d (long *. y))
+                             (mad3 pull coil (long *. curl *. 0.12))
+                             (y *. (1.9 -. y)))
+                       f.lie (long *. 0.25 *. y *. y) in
+            let pp = if air_on
+                     then mul (unit3 (mad3 pp bend (long *. y *. y)))
+                            (long *. y)
+                     else pp in
+            let e = sub (add root (turned3 pp from to_)) !p0 in
+            let end_ = if j > 0
+              then unit3 (mad3 (mul (unit3 e) 1.5) !way (-0.5))
+              else !way in
+            let at_x xx = r *. (1. -. 0.8 *. xx *. xx) in
+            (* flat, turned so it looks up to the light as
+               the skin does *)
+            up := unit3 (flat3 !up end_);
+            let rr = if j < nsegs then at_x y else 0. in
+            out := { sp = add !p0 e;
+                     slow = mul !up (-0.5 *. rr);
+                     sside = mul (cross end_ !up) rr;
+                     sdark = mad3 base tipd ((!x +. y) *. 0.5);
+                     snear = near; sstrand = !count;
+                     sroot = j = 0 } :: !out;
+            p0 := add !p0 e; way := end_; x := y
+          done
+        end
+      done
+  done;
+  Array.of_list (List.rev !out)
 
 (* ---- HDRI environment importance sampling (upstream Env) ---- *)
 type env_image = {
@@ -3695,6 +4683,16 @@ external trace_release : int -> unit = "caml_trace_release"
 external trace_batch : int -> float array -> float array ->
   int array -> int array -> Bytes.t -> bool
   = "caml_trace_batch_bc" "caml_trace_batch"
+(* two-pass batch: ints [w h spp seed moment pass some], counts =
+   extra samples per pixel (full image, pass 2), data = raw14 rows
+   (prefilled with first-pass sums in pass 2) *)
+external trace_batch_ex : int -> float array -> float array ->
+  int array -> int array -> int array -> bool
+  = "caml_trace_batch_ex_bc" "caml_trace_batch_ex"
+external trace_spots_init : float -> unit = "caml_trace_spots_init"
+external trace_spots_use : int -> int = "caml_trace_spots_use"
+external trace_spots_clear : unit -> unit = "caml_trace_spots_clear"
+external trace_set_exp : float -> unit = "caml_trace_set_exp"
 external trace_one : int -> float array -> int array -> bool
   = "caml_trace_one"
 external trace_meter : int -> float array -> int array ->
@@ -4194,6 +5192,8 @@ let trace_ocaml sc o0 d0 rng =
      state and split test/weights); eligibility refusal
      removed. *)
   let pend = Array.make 4 (zero, zero, zero, zero, 0., 0) in
+  (* upstream stored light: spot this path tells of *)
+  let note = ref None in
   let np = ref 0 and splits = ref 0 in
   let passes = ref 0 in
   while !alive || !np > 0 do
@@ -4386,13 +5386,9 @@ let trace_ocaml sc o0 d0 rng =
                        rough = if !air_ref.rain then 0.85 else 0.45;
                        ior = 1.55 }
                    else { default_material with
-                          alpha = (match hair with
-                                   | Some (seg, _, _)
-                                     when seg.hmat >= 0
-                                          && seg.hmat
-                                             < Array.length sc.mats ->
-                                     sc.mats.(seg.hmat).alpha
-                                   | _ -> 1.);
+                          (* upstream 1.3.2: strands have no
+                             alpha cutout (s.on >= STRAND) *)
+                          alpha = 1.;
                           base = (match hair with
                                   | Some (seg, _, u) ->
                                     let c = lerpv seg.hcolor
@@ -4550,15 +5546,21 @@ let trace_ocaml sc o0 d0 rng =
                  | Some ls ->
                    let f = feval ls.wi in
                    if max_comp f > 0. then begin
+                     let v0 = mul (had (had !beta f) ls.radiance)
+                                (if few then many else 1.) in
+                     let more = worth (mul v0
+                                         (if few then 1. else many))
+                                  !bounce true rng in
+                     if more > 0. then begin
                      let tr = shadow sc po ls.wi ls.dist in
                      if max_comp tr > 0. then begin
-                       let v = mul (had (had (had !beta f) ls.radiance) tr)
-                                 (if few then many else 1.) in
+                       let v = mul (had v0 tr) more in
                        l := if subset
                             then add !l (mul (acc zero v
                                                 (!bounce >= 1) clampv)
                                               many)
                             else acc !l v (!bounce >= 1) clampv
+                     end
                      end
                    end)
                  (light_picks sc.lights raw 3 !bounce p n wo rng);
@@ -4569,12 +5571,18 @@ let trace_ocaml sc o0 d0 rng =
                   if max_comp f > 0. then begin
                     let at = env_pix e wi in
                     let epdf = env_pdf e wi at in
+                    let v0 = if epdf > 0.
+                             then mul (had (had !beta f)
+                                         (env_le e at))
+                                    (1. /. epdf)
+                             else zero in
+                    let more = worth v0 !bounce true rng in
+                    if more > 0. then begin
                     let tr = shadow sc po wi 1e30 in
-                    if max_comp tr > 0. && epdf > 0. then
-                      l := acc !l (mul (had (had (had !beta f)
-                                                 (env_le e at)) tr)
-                                     (1. /. epdf))
+                    if max_comp tr > 0. then
+                      l := acc !l (mul (had v0 tr) more)
                              (!bounce >= 1) clampv
+                    end
                   end
                 | None -> ());
                (* one emissive-triangle sample (upstream lam>1:
@@ -4585,12 +5593,15 @@ let trace_ocaml sc o0 d0 rng =
                  | Some (wi, dist, le, lpdf) ->
                    let f = feval wi in
                    if max_comp f > 0. then begin
+                     let v0 = mul (had (had !beta f) le)
+                                (1. /. lpdf) in
+                     let more = worth v0 !bounce true rng in
+                     if more > 0. then begin
                      let tr = shadow sc po wi dist in
                      if max_comp tr > 0. then
-                       l := acc !l
-                              (mul (had (had (had !beta f) le) tr)
-                                 (1. /. lpdf))
+                       l := acc !l (mul (had v0 tr) more)
                               (!bounce >= 1) clampv
+                     end
                    end
                end;
                let _r = rng_f rng in (* generic sample r draw *)
@@ -4633,15 +5644,21 @@ let trace_ocaml sc o0 d0 rng =
                    let (f, _) = strand !m.base !m.rough ng hh
                                   asp wo ls.wi None in
                    if max_comp f > 0. then begin
+                     let v0 = mul (had (had !beta f) ls.radiance)
+                                (if few then many else 1.) in
+                     let more = worth (mul v0
+                                         (if few then 1. else many))
+                                  !bounce true rng in
+                     if more > 0. then begin
                      let tr = shadow sc po ls.wi ls.dist in
                      if max_comp tr > 0. then begin
-                       let v = mul (had (had (had !beta f) ls.radiance) tr)
-                                 (if few then many else 1.) in
+                       let v = mul (had v0 tr) more in
                        l := if subset
                             then add !l (mul (acc zero v
                                                 (!bounce >= 1) clampv)
                                               many)
                             else acc !l v (!bounce >= 1) clampv
+                     end
                      end
                    end)
                  (light_picks sc.lights raw 2 !bounce p ng wo rng);
@@ -4653,12 +5670,18 @@ let trace_ocaml sc o0 d0 rng =
                   if max_comp f > 0. then begin
                     let at = env_pix e wi in
                     let epdf = env_pdf e wi at in
+                    let v0 = if epdf > 0.
+                             then mul (had (had !beta f)
+                                         (env_le e at))
+                                    (1. /. epdf)
+                             else zero in
+                    let more = worth v0 !bounce true rng in
+                    if more > 0. then begin
                     let tr = shadow sc po wi 1e30 in
-                    if max_comp tr > 0. && epdf > 0. then
-                      l := acc !l (mul (had (had (had !beta f)
-                                                 (env_le e at)) tr)
-                                     (1. /. epdf))
+                    if max_comp tr > 0. then
+                      l := acc !l (mul (had v0 tr) more)
                              (!bounce >= 1) clampv
+                    end
                   end
                 | None -> ());
                (* one emissive-triangle sample (upstream lam>1:
@@ -4670,12 +5693,15 @@ let trace_ocaml sc o0 d0 rng =
                    let (f, _) = strand !m.base !m.rough ng hh
                                   asp wo wi None in
                    if max_comp f > 0. then begin
+                     let v0 = mul (had (had !beta f) le)
+                                (1. /. lpdf) in
+                     let more = worth v0 !bounce true rng in
+                     if more > 0. then begin
                      let tr = shadow sc po wi dist in
                      if max_comp tr > 0. then
-                       l := acc !l
-                              (mul (had (had (had !beta f) le) tr)
-                                 (1. /. lpdf))
+                       l := acc !l (mul (had v0 tr) more)
                               (!bounce >= 1) clampv
+                     end
                    end
                end;
                let _r = rng_f rng in (* generic sample r draw *)
@@ -4828,10 +5854,15 @@ let trace_ocaml sc o0 d0 rng =
                       | Some ls ->
                         let nl = dot xn ls.wi in
                         if nl > 0. && dot ls.wi xng > 0. then begin
+                          let v0 = mul (had !beta ls.radiance)
+                                     (nl /. pi) in
+                          let more = worth (mul v0 many)
+                                       !bounce false rng in
+                          if more > 0. then begin
                           let tr = shadow sc po ls.wi ls.dist in
                           if max_comp tr > 0. then begin
-                            let v = mul (had (had !beta ls.radiance) tr)
-                                      (nl /. pi
+                            let v = mul (had v0 tr)
+                                      (more
                                        *. (if ls.pdf > 0.
                                            then power_heuristic ls.pdf
                                                   (nl /. pi)
@@ -4842,6 +5873,7 @@ let trace_ocaml sc o0 d0 rng =
                                                    many)
                                  else acc !l v (!bounce >= 1) clampv
                           end
+                          end
                         end)
                       (light_picks sc.lights !m 1 !bounce xp xn xn rng);
                     (match !env_ref with
@@ -4851,13 +5883,20 @@ let trace_ocaml sc o0 d0 rng =
                        if nl > 0. && dot wi xng > 0. then begin
                          let at = env_pix e wi in
                          let epdf = env_pdf e wi at in
+                         let v0 = if epdf > 0.
+                                  then mul (had !beta (env_le e at))
+                                         (nl /. pi /. epdf)
+                                  else zero in
+                         let more = worth v0 !bounce false rng in
+                         if more > 0. then begin
                          let tr = shadow sc po wi 1e30 in
-                         if max_comp tr > 0. && epdf > 0. then
-                           l := acc !l (mul (had (had !beta (env_le e at)) tr)
-                                          (nl /. pi /. epdf
+                         if max_comp tr > 0. then
+                           l := acc !l (mul (had v0 tr)
+                                          (more
                                            *. power_heuristic epdf
                                                 (nl /. pi)))
                                   (!bounce >= 1) clampv
+                         end
                        end
                      | None -> ());
                     (* one emissive-triangle sample (upstream
@@ -4868,15 +5907,19 @@ let trace_ocaml sc o0 d0 rng =
                       | Some (wi, dist, le, lpdf) ->
                         let nl = dot xn wi in
                         if nl > 0. && dot wi xng > 0. then begin
+                          let v0 = mul (had !beta le)
+                                     (nl /. pi /. lpdf) in
+                          let more = worth v0 !bounce false rng in
+                          if more > 0. then begin
                           let tr = shadow sc po wi dist in
                           if max_comp tr > 0. then
                             l := acc !l
-                                   (mul (had (had !beta le) tr)
-                                      (nl /. pi
+                                   (mul (had v0 tr)
+                                      (more
                                        *. power_heuristic lpdf
-                                            (nl /. pi)
-                                       /. lpdf))
+                                            (nl /. pi)))
                                    (!bounce >= 1) clampv
+                          end
                         end
                     end;
                     (* upstream generic BSDF sample at lam=1 vertex:
@@ -4905,6 +5948,25 @@ let trace_ocaml sc o0 d0 rng =
                 end
               end;
               if not !sss_done then begin
+              (* upstream 1.3.2 stored light: widely scattered
+                 light ends where the first pass knows it *)
+              let spot_done = ref false in
+              if !blur > 0. && th > !trace_far *. 0.15
+                 && Array.length !spot_words > 0 then begin
+                let at = spot_at p ng th in
+                let by = had !beta
+                           (add !m.base (splat 0.04)) in
+                if !spot_known = 0 then begin
+                  if !bounce = 1 && !np = 0 then
+                    note := Some (at, !l, by)
+                end else
+                  match spot_light at with
+                  | Some v ->
+                    l := add !l (had by v);
+                    spot_done := true; alive := false; np := 0
+                  | None -> ()
+              end;
+              if not !spot_done then begin
               (* direct lighting NEE + MIS (scalar lanes/scratch) *)
               lobe_probs_s !m (dot n wo);
               let pd = lobe_scratch.(0) and ps = lobe_scratch.(1)
@@ -4921,23 +5983,28 @@ let trace_ocaml sc o0 d0 rng =
                     let fx = eval_scratch.(0) and fy = eval_scratch.(1)
                     and fz = eval_scratch.(2) in
                     if max fx (max fy fz) > 0. then begin
+                      let v0 = v3 ((!beta.x *. fx) *. ls_scratch.(4))
+                                  ((!beta.y *. fy) *. ls_scratch.(5))
+                                  ((!beta.z *. fz) *. ls_scratch.(6)) in
+                      let more = worth (mul v0 many)
+                                   !bounce false rng in
+                      if more > 0. then begin
                       let tr = shadow sc po wi ls_scratch.(3) in
                       if max_comp tr > 0. then begin
-                        let w = if ls_scratch.(7) > 0.
-                                then power_heuristic ls_scratch.(7)
-                                       (pdf_opaque_s !m n wo wi pd ps pc)
-                                else 1. in
-                        let vx = (((!beta.x *. fx) *. ls_scratch.(4))
-                                  *. tr.x *. w)
-                        and vy = (((!beta.y *. fy) *. ls_scratch.(5))
-                                  *. tr.y *. w)
-                        and vz = (((!beta.z *. fz) *. ls_scratch.(6))
-                                  *. tr.z *. w) in
+                        let w = more
+                                *. (if ls_scratch.(7) > 0.
+                                    then power_heuristic ls_scratch.(7)
+                                           (pdf_opaque_s !m n wo wi pd ps pc)
+                                    else 1.) in
+                        let vx = (v0.x *. tr.x *. w)
+                        and vy = (v0.y *. tr.y *. w)
+                        and vz = (v0.z *. tr.z *. w) in
                         l := if subset
                              then add !l (mul (acc3 zero vx vy vz
                                                  (!bounce >= 1) clampv)
                                                many)
                              else acc3 !l vx vy vz (!bounce >= 1) clampv
+                      end
                       end
                     end
                   end
@@ -4954,18 +6021,28 @@ let trace_ocaml sc o0 d0 rng =
                    if max fx (max fy fz) > 0. then begin
                      let at = env_pix e wi in
                      let epdf = env_pdf e wi at in
-                     let tr = if epdf > 0. then shadow sc po wi 1e30
+                     let le = env_le e at in
+                     let v0 = if epdf > 0.
+                              then v3 (((!beta.x *. fx) *. le.x)
+                                       /. epdf)
+                                      (((!beta.y *. fy) *. le.y)
+                                       /. epdf)
+                                      (((!beta.z *. fz) *. le.z)
+                                       /. epdf)
                               else zero in
+                     let more = worth v0 !bounce false rng in
+                     if more > 0. then begin
+                     let tr = shadow sc po wi 1e30 in
                      if max_comp tr > 0. then begin
-                       let le = env_le e at in
-                       let w = power_heuristic epdf
-                                 (pdf_opaque_s !m n wo wi pd ps pc)
-                               /. epdf in
+                       let w = more
+                               *. power_heuristic epdf
+                                    (pdf_opaque_s !m n wo wi pd ps pc) in
                        l := acc3 !l
-                              (((!beta.x *. fx) *. le.x) *. tr.x *. w)
-                              (((!beta.y *. fy) *. le.y) *. tr.y *. w)
-                              (((!beta.z *. fz) *. le.z) *. tr.z *. w)
+                              (v0.x *. tr.x *. w)
+                              (v0.y *. tr.y *. w)
+                              (v0.z *. tr.z *. w)
                               (!bounce >= 1) clampv
+                     end
                      end
                    end
                  end
@@ -4981,16 +6058,25 @@ let trace_ocaml sc o0 d0 rng =
                     let fx = eval_scratch.(0) and fy = eval_scratch.(1)
                     and fz = eval_scratch.(2) in
                     if max fx (max fy fz) > 0. then begin
+                      let v0 = v3 (((!beta.x *. fx) *. le.x)
+                                   /. lpdf)
+                                  (((!beta.y *. fy) *. le.y)
+                                   /. lpdf)
+                                  (((!beta.z *. fz) *. le.z)
+                                   /. lpdf) in
+                      let more = worth v0 !bounce false rng in
+                      if more > 0. then begin
                       let tr = shadow sc po wi dist in
                       if max_comp tr > 0. then begin
-                        let w = power_heuristic lpdf
-                                  (pdf_opaque_s !m n wo wi pd ps pc)
-                                /. lpdf in
+                        let w = more
+                                *. power_heuristic lpdf
+                                     (pdf_opaque_s !m n wo wi pd ps pc) in
                         l := acc3 !l
-                               (((!beta.x *. fx) *. le.x) *. tr.x *. w)
-                               (((!beta.y *. fy) *. le.y) *. tr.y *. w)
-                               (((!beta.z *. fz) *. le.z) *. tr.z *. w)
+                               (v0.x *. tr.x *. w)
+                               (v0.y *. tr.y *. w)
+                               (v0.z *. tr.z *. w)
                                (!bounce >= 1) clampv
+                      end
                       end
                     end
                   end
@@ -5044,12 +6130,16 @@ let trace_ocaml sc o0 d0 rng =
                 end
               end
               end
+              end
             end
             )
           end
         end
     end
   done;
+  (match !note with
+   | Some (at, was, by) -> spot_deposit at was by !l
+   | None -> ());
   !l
 
 
@@ -5894,10 +6984,19 @@ let strew fall far spp w h =
 
 type row_data = {
   rd_ys : int array;
-  (* 12 floats/pixel: col xyz, var, alb xyz, nrm xyz, avar, nvar *)
+  (* 12 floats/pixel: col xyz, var, alb xyz, nrm xyz, avar, nvar;
+     two-pass raw rows are 14: ac3 l2 aa3 l2 an3 l2 hits furry *)
   rd_data : float array;
   rd_far : Bytes.t; (* float32 per pixel-sample, empty if no fall *)
+  rd_spots : int64 array; (* first-pass stored light, else empty *)
 }
+(* two-pass state for compute_rows_ocaml (set before fork/threads;
+   C batch reads its own job fields instead) *)
+let tp_some = ref 0 (* >0: two-pass, first-pass sample count *)
+let tp_pass = ref 0 (* 1 recording, 2 using *)
+let tp_counts : int array ref = ref [||] (* extra per pixel, full image *)
+let tp_raw : float array ref = ref [||] (* first-pass sums, full image *)
+let tp_spots_in : int64 array ref = ref [||]
 
 (* upstream bloom()/lens() on planar colour (3n planes), applied
    after denoise, before tonemap; set_film_effects lens bloom
@@ -6000,6 +7099,8 @@ let film_effects_planar sc c w h exposure tan_half seed =
    level is identical either way. pix_angle is the caller's
    (full-frame), as before. *)
 let meter_level sc cam aspect seed =
+  spot_exp := 1.; (* upstream meter ctx.exp before assignment *)
+  spot_words := [||];
   let sc = apply_world_sun sc in
   let mh = 30 in
   let mw = max 8 (min 80 (int_of_float (30. *. aspect))) in
@@ -6214,9 +7315,27 @@ let render sc cam w h spp exposure tonemap seed =
   let part_flag = cam.transparent
                   && not (nmom_rows <= 1
                           && (let (mj,_,_) = !moment_state in mj = 0)) in
+  spot_exp := expv;
+  trace_set_exp expv;
+  (* upstream 1.3.2 two_passes gate: denoise exposure, spp > 4,
+     not part-weighed transparent moments, no falling air *)
+  let two_pass = expv > 0. && spp > 4 && not part_flag
+                 && not want_fall
+                 && Sys.getenv_opt "BOB_TWOPASS" <> Some "0" in
+  let spp_eff = if two_pass && !film_flag
+                then spp - (max spp 10 - 10) / 5 else spp in
+  let some = if !film_flag then 4
+             else max 4 ((spp_eff + 10) / 7) in
   let compute_rows_ocaml ys =
     let nrows = Array.length ys in
-    let data = Array.create_float (nrows * w * stride) in
+    let tp = !tp_some > 0 in
+    if tp && !tp_pass = 1 then begin
+      spot_words := Array.make (3 * 131072) 0L; spot_known := 0
+    end else if tp then begin
+      spot_words := !tp_spots_in; spot_known := 4
+    end else spot_words := [||];
+    let data = Array.create_float
+                 (nrows * w * (if tp then 14 else stride)) in
     let far = if want_fall then Bytes.create (nrows * w * spp * 4)
               else Bytes.empty in
     Array.iteri (fun ri y ->
@@ -6234,8 +7353,22 @@ let render sc cam w h spp exposure tonemap seed =
         let ac = Array.make (bw * 3) 0. and aa = Array.make (bw * 3) 0.
         and an = Array.make (bw * 3) 0. and l2 = Array.make (bw * 3) 0.
         and furry = Array.make bw 0 and hits = Array.make bw 0 in
-        let n = ref 0 in
-        let goal = ref (if want_fall || spp < 16 || expv <= 0.
+        if tp && !tp_pass = 2 then
+          for i = 0 to bw - 1 do
+            let src = (y * w + !from + i) * 14 and b = i * 3 in
+            ac.(b) <- !tp_raw.(src); ac.(b + 1) <- !tp_raw.(src + 1);
+            ac.(b + 2) <- !tp_raw.(src + 2); l2.(b) <- !tp_raw.(src + 3);
+            aa.(b) <- !tp_raw.(src + 4); aa.(b + 1) <- !tp_raw.(src + 5);
+            aa.(b + 2) <- !tp_raw.(src + 6); l2.(b + 1) <- !tp_raw.(src + 7);
+            an.(b) <- !tp_raw.(src + 8); an.(b + 1) <- !tp_raw.(src + 9);
+            an.(b + 2) <- !tp_raw.(src + 10);
+            l2.(b + 2) <- !tp_raw.(src + 11);
+            hits.(i) <- int_of_float !tp_raw.(src + 12);
+            furry.(i) <- int_of_float !tp_raw.(src + 13)
+          done;
+        let n = ref (if tp && !tp_pass = 2 then !tp_some else 0) in
+        let goal = ref (if tp then !tp_some
+                        else if want_fall || spp < 16 || expv <= 0.
                         then spp else spp / 4) in
         let least = ref 0.003 in
         let stop = ref false in
@@ -6244,7 +7377,10 @@ let render sc cam w h spp exposure tonemap seed =
           let rough = ref 0. in
           for i = 0 to bw - 1 do
             let x = !from + i and rng = rngs.(i) in
-            for s = !n to !goal - 1 do
+            let goal_i = if tp && !tp_pass = 2
+                         then !tp_some + !tp_counts.(y * w + x)
+                         else !goal in
+            for s = !n to goal_i - 1 do
               rng_start rng s;
               let jx = rng_f rng in let jy = rng_f rng in
               let (o, d) =
@@ -6329,7 +7465,8 @@ let render sc cam w h spp exposure tonemap seed =
                         /. (sqrt m +. 0.05)
           done;
           n := !goal;
-          if !n >= spp || !rough < !least *. float_of_int bw
+          if tp || !n >= spp
+             || !rough < !least *. float_of_int bw
           then stop := true
           else begin
             goal := (if !least > 0.01 then spp else spp / 2);
@@ -6338,6 +7475,18 @@ let render sc cam w h spp exposure tonemap seed =
         done;
         for i = 0 to bw - 1 do
           let x = !from + i and b = i * 3 in
+          if tp then begin
+            let pi_ = (ri * w + x) * 14 in
+            data.(pi_) <- ac.(b); data.(pi_ + 1) <- ac.(b + 1);
+            data.(pi_ + 2) <- ac.(b + 2); data.(pi_ + 3) <- l2.(b);
+            data.(pi_ + 4) <- aa.(b); data.(pi_ + 5) <- aa.(b + 1);
+            data.(pi_ + 6) <- aa.(b + 2); data.(pi_ + 7) <- l2.(b + 1);
+            data.(pi_ + 8) <- an.(b); data.(pi_ + 9) <- an.(b + 1);
+            data.(pi_ + 10) <- an.(b + 2);
+            data.(pi_ + 11) <- l2.(b + 2);
+            data.(pi_ + 12) <- float_of_int hits.(i);
+            data.(pi_ + 13) <- float_of_int furry.(i)
+          end else begin
           let pi_ = (ri * w + x) * stride in
           let inv = 1. /. float_of_int (max hits.(i) 1) in
           let part = float_of_int hits.(i) /. float_of_int !n in
@@ -6365,10 +7514,13 @@ let render sc cam w h spp exposure tonemap seed =
           data.(pi_ + 11) <- max (l2.(b + 2) *. inv -. len2 nrm) 0.
                              *. inv *. cf *. cf;
           if cam.transparent then data.(pi_ + 12) <- part
+          end
         done;
         from := to_
       done) ys;
-    { rd_ys = ys; rd_data = data; rd_far = far } in
+    { rd_ys = ys; rd_data = data; rd_far = far;
+      rd_spots = (if tp && !tp_pass = 1 then !spot_words
+                  else [||]) } in
   (* C batch rows for eligible scenes (fall rows also: goal=spp
      and per-sample far depths written, as compute_rows_ocaml):
      identical seeds/jitter/accumulation/guide to compute_rows_ocaml *)
@@ -6378,7 +7530,14 @@ let render sc cam w h spp exposure tonemap seed =
   let compute_rows ys =
     match trace_batch_handle with
     | Some th ->
-      let data = Array.create_float (Array.length ys * w * stride) in
+      let tp = !tp_some > 0 in
+      let data = Array.create_float
+                   (Array.length ys * w
+                    * (if tp then 14 else stride)) in
+      if tp && !tp_pass = 2 then
+        Array.iteri (fun ri y ->
+          Array.blit !tp_raw (y * w * 14) data (ri * w * 14)
+            (w * 14)) ys;
       let far = if want_fall
                 then Bytes.create (Array.length ys * w * spp * 4)
                 else Bytes.empty in
@@ -6393,17 +7552,24 @@ let render sc cam w h spp exposure tonemap seed =
                    cam.ortho_h;
                    (if cam.transparent then 1. else 0.);
                    (if part_flag then 1. else 0.) |] in
-      if trace_batch th.tk job data
-           [| w; h; spp; seed; (let (mj,_,_) = !moment_state in mj) |]
-           ys far
-      then { rd_ys = ys; rd_data = data; rd_far = far }
+      let mj = (let (mj,_,_) = !moment_state in mj) in
+      let ok = if tp then
+                 trace_batch_ex th.tk job data
+                   [| w; h; spp_eff; seed; mj; !tp_pass; !tp_some |]
+                   ys !tp_counts
+               else
+                 trace_batch th.tk job data
+                   [| w; h; spp; seed; mj |] ys far in
+      if ok
+      then { rd_ys = ys; rd_data = data; rd_far = far;
+             rd_spots = [||] }
       else compute_rows_ocaml ys
     | None -> compute_rows_ocaml ys in
   (* batch rows run on OCaml threads: trace_batch releases the
      runtime lock and writes C-owned buffers, so no fork/marshal
      of the 12-floats-per-pixel row data; chunking and per-pixel
      seeds are the same, output identical to the fork path *)
-  let parts =
+  let run_parts () =
     match trace_batch_handle with
     | Some _ when nworkers > 1 ->
       let chunks = chunks_of nworkers h Interleaved in
@@ -6419,6 +7585,171 @@ let render sc cam w h spp exposure tonemap seed =
         | Some r -> r
         | None -> compute_rows_ocaml ys) chunks
     | _ -> fork_rows nworkers h Interleaved compute_rows in
+  (* upstream two_passes + lack (1.3.2): first pass of [some]
+     samples records stored light and tells where the rest go *)
+  let parts =
+    if not two_pass then begin tp_some := 0; run_parts () end
+    else begin
+      tp_some := some; tp_pass := 1;
+      tp_counts := Array.make (w * h) 0;
+      tp_raw := [||]; tp_spots_in := [||];
+      (match trace_batch_handle with
+       | Some _ -> trace_spots_init expv | None -> ());
+      let parts1 = run_parts () in
+      let raw = Array.create_float (w * h * 14) in
+      List.iter (fun rd ->
+        Array.iteri (fun ri y ->
+          Array.blit rd.rd_data (ri * w * 14) raw (y * w * 14)
+            (w * 14)) rd.rd_ys) parts1;
+      tp_raw := raw;
+      (* merge OCaml chunks' spots (words add, as upstream's
+         atomic sums); C spots are already shared *)
+      let merged = Array.make (3 * 131072) 0L in
+      let any_ocaml_spots = ref false in
+      List.iter (fun rd ->
+        if Array.length rd.rd_spots = 3 * 131072 then begin
+          any_ocaml_spots := true;
+          for i = 0 to 3 * 131072 - 1 do
+            merged.(i) <- Int64.add merged.(i) rd.rd_spots.(i)
+          done
+        end) parts1;
+      let hits = match trace_batch_handle with
+        | Some _ when not !any_ocaml_spots ->
+          trace_spots_use 4
+        | _ ->
+          let acc = ref 0 in
+          for i = 0 to 131071 do
+            let n = Int64.to_int
+                      (Int64.shift_right_logical
+                         merged.(i * 3) 40) in
+            if n >= 4 then acc := !acc + n
+          done;
+          !acc in
+      (* lack: how much each pixel lacks, from the first pass *)
+      let more = Array.create_float (w * h) in
+      let sumx = ref 0. and sumy = ref 0. in
+      let px i =
+        let b = i * 14 in
+        let hits_i = raw.(b + 12) in
+        let inv = 1. /. max hits_i 1. in
+        let col = v3 (raw.(b) *. inv) (raw.(b + 1) *. inv)
+                     (raw.(b + 2) *. inv) in
+        let var = max (raw.(b + 3) *. inv -. len2 col) 0.
+                  *. inv
+                  *. (1. -. 0.7 *. inv *. raw.(b + 13)) in
+        (col, var,
+         v3 (raw.(b + 4) *. inv) (raw.(b + 5) *. inv)
+            (raw.(b + 6) *. inv),
+         v3 (raw.(b + 8) *. inv) (raw.(b + 9) *. inv)
+            (raw.(b + 10) *. inv),
+         hits_i /. float_of_int some, raw.(b + 13)) in
+      for y = 0 to h - 1 do
+        for x = 0 to w - 1 do
+          let (_, _, alb_b, nrm_b, _, furry) = px (y * w + x) in
+          let sx = ref 0. and sy = ref 0. and sz = ref 0.
+          and seen = ref 0. in
+          for k = 0 to 8 do
+            let i = max 1 (min w (x + k mod 3)) - 1
+            and j = max 1 (min h (y + k / 3)) - 1 in
+            let (col_a, var_a, alb_a, nrm_a, cov_a, _) =
+              px (j * w + i) in
+            if cam.transparent then seen := !seen +. cov_a;
+            if k <> 4 then begin
+              let far = 1. +. 30.
+                        *. (len2 (sub alb_a alb_b)
+                            +. len2 (sub nrm_a nrm_b) *. 2.
+                               /. (1. +. len2 nrm_b)) in
+              let f = 1. /. (far *. far) +. 0.15 in
+              sx := !sx +. len col_a *. f;
+              sy := !sy +. var_a *. f;
+              sz := !sz +. f
+            end
+          done;
+          let v = !sy *. expv *. expv *. float_of_int some
+                  /. (!sx *. expv +. !sz *. 0.05) in
+          let c = !seen /. 9. in
+          let edge = if cam.transparent then c *. (1. -. c)
+                     else 0. in
+          let v = v +. edge in
+          let k = sqrt (min v 0.4) /. (!sz +. 1.) +. edge in
+          let k = if furry > 9. then k *. 0.6 else k in
+          more.(y * w + x) <- k;
+          sumx := !sumx
+                  +. min (sqrt v
+                          *. (float_of_int spp_eff *. 2. +. 14.))
+                         (float_of_int (spp_eff - some) *. 1.15);
+          sumy := !sumy +. k
+        done
+      done;
+      let all =
+        if hits < w * h * some / 10 then begin
+          (match trace_batch_handle with
+           | Some _ -> trace_spots_clear () | None -> ());
+          tp_spots_in := [||];
+          min !sumx
+              (float_of_int (w * h * (spp_eff - some)) *. 0.78)
+        end else begin
+          tp_spots_in := merged;
+          !sumx *. 0.92
+        end in
+      let by = all /. (!sumy +. 1e-30) in
+      let counts = Array.make (w * h) 0 in
+      for y = 0 to h - 1 do
+        let rest = ref 0.5 in
+        for x = 0 to w - 1 do
+          rest := !rest +. by *. more.(y * w + x);
+          while !rest >= 1. do
+            rest := !rest -. 1.;
+            counts.(y * w + x) <- counts.(y * w + x) + 1
+          done
+        done
+      done;
+      tp_counts := counts; tp_pass := 2;
+      let parts2 = run_parts () in
+      tp_some := 0; tp_pass := 0; tp_counts := [||];
+      tp_raw := [||]; tp_spots_in := [||];
+      spot_words := [||];
+      (* finalize raw sums to the usual planes *)
+      List.map (fun rd ->
+        let data = Array.create_float
+                     (Array.length rd.rd_ys * w * stride) in
+        Array.iteri (fun ri y ->
+          for x = 0 to w - 1 do
+            let b = (ri * w + x) * 14
+            and pi_ = (ri * w + x) * stride in
+            let d = rd.rd_data in
+            let hits_i = d.(b + 12) in
+            let inv = 1. /. max hits_i 1. in
+            let ntot = float_of_int (some + counts.(y * w + x)) in
+            let part = hits_i /. ntot in
+            let cf = if part_flag then part else 1. in
+            let col = v3 (d.(b) *. inv) (d.(b + 1) *. inv)
+                         (d.(b + 2) *. inv) in
+            let alb = v3 (d.(b + 4) *. inv) (d.(b + 5) *. inv)
+                         (d.(b + 6) *. inv) in
+            let nrm = v3 (d.(b + 8) *. inv) (d.(b + 9) *. inv)
+                         (d.(b + 10) *. inv) in
+            data.(pi_) <- col.x *. cf;
+            data.(pi_ + 1) <- col.y *. cf;
+            data.(pi_ + 2) <- col.z *. cf;
+            data.(pi_ + 3) <- max (d.(b + 3) *. inv -. len2 col) 0.
+                              *. inv
+                              *. (1. -. 0.7 *. inv *. d.(b + 13))
+                              *. cf *. cf;
+            data.(pi_ + 4) <- alb.x *. cf;
+            data.(pi_ + 5) <- alb.y *. cf;
+            data.(pi_ + 6) <- alb.z *. cf;
+            data.(pi_ + 7) <- nrm.x *. cf;
+            data.(pi_ + 8) <- nrm.y *. cf;
+            data.(pi_ + 9) <- nrm.z *. cf;
+            data.(pi_ + 10) <- max (d.(b + 7) *. inv -. len2 alb) 0.
+                               *. inv *. cf *. cf;
+            data.(pi_ + 11) <- max (d.(b + 11) *. inv -. len2 nrm) 0.
+                               *. inv *. cf *. cf;
+            if cam.transparent then data.(pi_ + 12) <- part
+          done) rd.rd_ys;
+        { rd with rd_data = data; rd_spots = [||] }) parts2
+    end in
   let npix = w * h in
   (* upstream blend(): moments accumulate rows pre-denoise;
      last moment scales by 1/moments (variance by its square).

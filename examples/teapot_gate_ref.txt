@@ -1,0 +1,23 @@
+# Gated-pipeline reference spec: blue-white teapot photo
+# (workspace/user/files/1000042367_0_wy61.jpg, 2048x1536).
+# Extends teapot_sketch_ref.txt (same hand-annotated boxes)
+# with outline polygon, size anchor and material hints.
+# Semi-automatic by design: photo segmentation is NOT claimed.
+camera fov=36 az=4 el=17 dist=1.55 cx=0.50 cy=0.52
+part body   0.295 0.405 0.705 0.862
+part lid    0.357 0.295 0.642 0.425
+part knob   0.467 0.222 0.533 0.325
+part spout  0.178 0.377 0.315 0.670
+part handle 0.648 0.368 0.814 0.715
+part tray   0.055 0.625 0.995 0.998
+missing cup 0.841 0.395 1.000 0.605
+# outline polygon (normalised, hand-traced approx: knob top,
+# lid, handle outer, tray right, tray bottom, spout tip...)
+poly 0.500,0.222 0.533,0.270 0.642,0.340 0.705,0.450 0.814,0.500 0.780,0.715 0.995,0.800 0.995,0.998 0.055,0.998 0.055,0.800 0.200,0.670 0.178,0.420 0.250,0.377 0.357,0.340 0.467,0.270
+# real size anchor: body width about 0.23 m (typical teapot)
+anchor part=body size=0.23 unit=m
+material body kind=bluewhite-glaze uv=cylindrical layers=base+lotus-band+ruyi-band+meander-band
+material lid kind=bluewhite-glaze uv=cylindrical layers=base+band
+material spout kind=glaze uv=tube-arc-length layers=base
+material handle kind=glaze uv=tube-arc-length layers=base
+material tray kind=walnut uv=planar-top layers=base

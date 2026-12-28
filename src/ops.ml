@@ -452,9 +452,19 @@ let chain_edge es ws code q segs fill =
 
 let onto p e n = sub p (mul e (dot p n /. dot e n))
 
-(* upstream chain_cutter: mitred swept cutter along a chain *)
+(* upstream chain_cutter (1.3.2): mitred swept cutter along
+   a chain; run: how far past its ends, below 0 narrowing.
+   Fill runs take at most 3/4 of its edge, thinner on a
+   short one (k), else they cross / leave slivers *)
 let chain_cutter es ws ch closed segs fill run =
   let nc = List.length ch in
+  let (from,too,_,_) = List.nth es (List.hd ch / 2) in
+  let k =
+    if fill then
+      min 1. (len (sub from too) *. -0.75
+              /. min (fst run +. snd run) (-1e-300))
+    else 1. in
+  let run = (fst run *. k, snd run *. k) in
   let (_,_,n1,n2) = List.nth es (List.hd ch / 2) in
   match chain_edge es ws (List.nth ch (nc-1)) (n1,n2) segs fill with
   | None -> None
@@ -466,19 +476,45 @@ let chain_cutter es ws ch closed segs fill run =
       if !ok then
         match chain_edge es ws code (if j = 0 then (n1,n2) else !q) segs fill with
         | None -> ok := false
-        | Some (v,b,e,w,pk,nq) ->
+        | Some (v,b,e,_w,pk,nq) ->
           let mv = norm (add e !f) in
           let r = List.map2 (fun p o ->
+            let p = mul p k and o = mul o k in
             if j = 0 && not closed then
-              add (sub v (mul e (if fst run then w else 0.))) p
+              add (sub v (mul e (fst run))) p
             else
               add v (mul (add (onto p e mv) (onto o !f mv)) 0.5)) pk !pf in
           rings := r :: !rings;
           if j + 1 = nc && not closed then
             rings := List.map (fun p ->
-              add (add b (mul e (if snd run then w else 0.))) p) pk :: !rings;
+              add (add b (mul e (snd run))) (mul p k)) pk :: !rings;
           q := nq; f := e; pf := pk) ch;
-    if !ok then Some (skin (List.rev !rings) closed) else None
+    if not !ok then None
+    else begin
+      let rings = ref (List.rev !rings) in
+      List.iteri (fun i s ->
+        if s < 0. then begin
+          let at = end_of es
+            (if i = 0 then List.hd ch lxor 1
+             else List.nth ch (nc - 1)) in
+          let src = if i = 0 then List.hd !rings
+                    else List.nth !rings (List.length !rings - 1) in
+          let tip = List.map (fun p ->
+            add at (mul (sub p at) 0.01)) src in
+          rings := !rings @ [tip];
+          if i = 0 then begin
+            (* upstream: swap(0,2) then swap(1,2) *)
+            let a = Array.of_list !rings in
+            let n = Array.length a in
+            if n >= 3 then begin
+              let t = a.(0) in a.(0) <- a.(2); a.(2) <- t;
+              let t = a.(1) in a.(1) <- a.(2); a.(2) <- t;
+              rings := Array.to_list a
+            end
+          end
+        end) [fst run; snd run];
+      Some (skin !rings closed)
+    end
 
 (* ---- flat sides / half-edges (upstream inset.rt) ---- *)
 type rim = { mutable r0 : int; mutable r1 : int;
@@ -1337,18 +1373,38 @@ let bevel (m : Mesh.mesh) sel w segs =
             done;
             let ch = List.rev !ch in
             let fill = List.nth fills s in
+            (* upstream bevel run: fill narrows where its
+               faces grow narrow, else run on past free end *)
             let runs end_ =
               let (_,_,n1,n2) = List.nth es (end_ / 2) in
               let p = end_of es end_ in
               let d = norm (sub p (end_of es (end_ lxor 1))) in
-              let (w1,w2) = List.nth ws (end_ / 2) in
-              let wk = min w1 w2 in
-              !closed || fill
-              || not (List.exists (fun (a,b,_,_) ->
-                        len (sub a p) <= tol || len (sub b p) <= tol) hollow
-                      && Csg.ray_inside_tris tris
-                           (sub (add p (mul d (wk *. 0.5)))
-                              (mul (add n1 n2) (wk *. 0.01)))) in
+              let (u,v) = List.nth ws (end_ / 2) in
+              let w = min u v in
+              let c = sub p (mul (add n1 n2) (w *. 0.01)) in
+              if fill then begin
+                let (pa,pb,_,_) = List.nth es s in
+                match cutter_profile pa pb n1 n2 u v segs true with
+                | None -> 0.
+                | Some (_, prof) ->
+                  let prof = Array.of_list prof in
+                  let sv = ref 0. and out = ref 0. in
+                  while !sv < 10. do
+                    let cc = sub c (mul d (w *. (!sv +. 0.25))) in
+                    if Csg.ray_inside_tris tris (add cc prof.(0))
+                       && Csg.ray_inside_tris tris
+                            (add cc prof.(segs)) then begin
+                      out := -. w *. !sv; sv := 10.
+                    end else sv := !sv *. 2. +. 1.
+                  done;
+                  !out
+              end else if !closed
+                || not (List.exists (fun (a,b,_,_) ->
+                          len (sub a p) <= tol
+                          || len (sub b p) <= tol) hollow
+                        && Csg.ray_inside_tris tris
+                             (add c (mul d (w *. 0.5))))
+              then max u v else 0. in
             let run = (runs (List.hd ch lxor 1),
                        runs (List.nth ch (List.length ch - 1))) in
             match chain_cutter es ws ch !closed segs fill run with
@@ -1974,6 +2030,9 @@ let erode_convex (m : Mesh.mesh) planes t open_top =
                  faces = List.rev !faces }
 
 let shell (m0 : Mesh.mesh) t open_top =
+  (* upstream 1.3.2: no face planes, erode would return box *)
+  if m0.Mesh.faces = [] then Some m0
+  else
   let m = Mesh.split_warped m0 in
   match convex_planes m with
   | Some planes ->

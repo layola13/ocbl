@@ -1,0 +1,1 @@
+a = sphere(0.5, segs=24, rings=16) | mat(color=(0.2,0.3,0.9)) | fur(length=0.1, export=2000)

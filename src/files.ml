@@ -232,13 +232,16 @@ let shade_weld (m : Mesh.mesh) =
 (* solid check, as export.solid *)
 let solid_why kind name (m : Mesh.mesh) =
   let r = Mesh.report m in
-  let vs, ts = Mesh.tri_mesh m in
-  let o = if Array.length vs > 0 then vs.(0) else zero in
-  let vs = Array.map (fun p -> sub p o) vs in
-  let v = Mesh.tri_volume vs ts in
+  let v = r.Mesh.volume in
   let leaks = (not r.Mesh.watertight) && r.Mesh.tris > 0 in
   if leaks || not (Float.is_finite v) || v <= 0. then
-    Printf.sprintf "%s: part '%s' is not a closed solid" kind name
+    if leaks then
+      Printf.sprintf
+        "%s: part '%s' is not watertight (%d open and %d non-manifold edges)"
+        kind name r.Mesh.boundary r.Mesh.nonmanifold
+    else
+      Printf.sprintf "%s: part '%s' is empty, flat or inside out"
+        kind name
   else ""
 
 (* upstream export.zip: deflated if small, else stored starting at

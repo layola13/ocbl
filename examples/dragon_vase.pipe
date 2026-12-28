@@ -1,0 +1,30 @@
+# Large blue-white dragon vase (tianqiuping-ish globular body,
+# long neck, flared mouth; double dragon + pearl, wave, banana
+# leaf, lotus scroll, ruyi + meander bands)
+vase = revolve([(0.001,0),(0.20,0),(0.215,0.012),(0.22,0.03),(0.285,0.07),(0.355,0.15),(0.395,0.26),(0.405,0.38),(0.38,0.50),(0.33,0.60),(0.265,0.68),(0.205,0.75),(0.168,0.82),(0.152,0.92),(0.158,1.02),(0.185,1.10),(0.22,1.15),(0.238,1.175),(0.24,1.19)], segs=160) | smooth(60) | mat("dragon", bump=0.05) | move(0,0,0.78)
+mouth_inner = cyl(0.215, 0.01, at=(0,0,1.96)) | mat(color=(0.86,0.90,0.90), roughness=0.3)
+# wooden table
+table_top = box(1.9,0.85,0.055, at=(0,0.05,0), z0=0.72) | bevel(all,0.015,segs=4) | mat("walnut", scale=1.8, bump=0.4)
+table_apron = box(1.7,0.7,0.14, at=(0,0.05,0), z0=0.56) | mat("walnut", scale=1.8, bump=0.4)
+table_leg = box(0.09,0.09,0.72, at=[(-0.82,-0.28,0),(0.82,-0.28,0),(-0.82,0.38,0),(0.82,0.38,0)], z0=0) | mat("walnut", scale=1.8)
+wall = box(3.4,0.08,2.6, at=(0,0.75,0), z0=0) | mat(color=(0.85,0.82,0.78), roughness=0.9, shader="paint", scale=10, bump=0.2, color2=(0.70,0.67,0.62))
+wainscot = box(3.4,0.06,0.75, at=(0,0.72,0), z0=0) | mat("walnut", scale=1.6, bump=0.35)
+# lattice window left
+win_glow = box(0.95,0.03,2.1, at=(-1.05,0.70,0), z0=0.25) | mat("emissive_shade", color=(0.92,0.90,0.84), emissive=(0.82,0.80,0.70), emission=0.85)
+win_v = box(0.022,0.04,2.1, at=[(-1.42,0.68,0),(-1.24,0.68,0),(-1.06,0.68,0),(-0.88,0.68,0),(-0.70,0.68,0)], z0=0.25) | mat("walnut", scale=2)
+win_h1 = box(0.95,0.04,0.022, at=(-1.05,0.68,0), z0=0.62) | mat("walnut", scale=2)
+win_h2 = box(0.95,0.04,0.022, at=(-1.05,0.68,0), z0=0.99) | mat("walnut", scale=2)
+win_h3 = box(0.95,0.04,0.022, at=(-1.05,0.68,0), z0=1.36) | mat("walnut", scale=2)
+win_h4 = box(0.95,0.04,0.022, at=(-1.05,0.68,0), z0=1.73) | mat("walnut", scale=2)
+win_h5 = box(0.95,0.04,0.022, at=(-1.05,0.68,0), z0=2.10) | mat("walnut", scale=2)
+# hanging scroll right
+scroll = box(0.55,0.03,1.5, at=(0.95,0.70,0), z0=0.85) | mat("paper", color=(0.90,0.86,0.76), color2=(0.78,0.73,0.62), scale=3)
+scroll_art = box(0.42,0.035,0.95, at=(0.95,0.69,0), z0=1.05) | mat("art_paint", scale=2.5, color=(0.72,0.70,0.64), color2=(0.35,0.36,0.34))
+scroll_rod = cyl(0.018, 0.62, at=(0.95,0.68,0.84), rot=(0,0,90)) | mat("walnut", scale=2)
+# small bamboo plant right (instanced leaves)
+bamboo_pot = revolve([(0.001,0),(0.05,0),(0.065,0.05),(0.055,0.11),(0.04,0.14)], segs=64, at=(0.78,-0.18,0.775)) | smooth(50) | mat("ceramic_glaze", color=(0.62,0.70,0.64))
+bamboo = plant(at=(0.78,-0.18,0.88), height=0.55, leaves=260, leaf=0.11, spread=0.30, seed=21, name="bamboo")
+light("area", at=(-1.1,-0.9,1.9), power=18, color=(1,0.97,0.92), size=0.9)
+light("point", at=(1.0,-1.0,1.3), power=4, color=(0.92,0.95,1))
+camera((0.08,-2.45,1.55), (0,0.05,1.25), fov=40)
+render(size=(950,1150), spp=16, ground=false, exposure=1.0)

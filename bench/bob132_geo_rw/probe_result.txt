@@ -1,0 +1,58 @@
+== vol_far
+SAME
+== flat_far
+SAME
+== shell_empty
+SAME
+== bevel_fill_short
+-- ours:
+OK  parts=1
+- result: F=178 WT=ok vol=4.736 bbox=[0,0,0]..[3,3,1]
+-- oracle:
+OK  parts=1
+- result: F=176 WT=ok vol=4.736 bbox=[0,0,0]..[3,3,1]
+== load_glb_uv
+SAME
+== load_glb_norm
+SAME
+== load_mf3_root
+SAME
+== load_mf3_spaces
+SAME
+== load_mf3_norels
+SAME
+== load_warped_uv
+SAME
+== neg_load_missing
+SAME
+load_glb_uv.obj IDENTICAL 67
+load_glb_uv.glb IDENTICAL 1152
+load_glb_uv.stl IDENTICAL 184
+load_glb_uv.3mf rc ours=1 oracle=1
+load_warped_uv.obj IDENTICAL 61
+load_warped_uv.glb IDENTICAL 1232
+load_warped_uv.stl IDENTICAL 184
+load_warped_uv.3mf rc ours=1 oracle=1
+bevel_fill_short.obj DIFF ours=10808 oracle=10714
+bevel_fill_short.glb DIFF ours=13540 oracle=9624
+bevel_fill_short.stl DIFF ours=25284 oracle=24084
+bevel_fill_short.3mf DIFF ours=7362 oracle=7017
+vol_far.obj IDENTICAL 375
+vol_far.glb IDENTICAL 1140
+vol_far.stl IDENTICAL 684
+vol_far.3mf IDENTICAL 1201
+== inspect glb_uv.glb
+SAME: - quad: V=4 F=2 WT=NO NM=0 B=4 g=0 vol=0 bbox=[0.00,-0.00,0.00]..[1.00,-0.00,1.00]
+== inspect glb_norm.glb
+SAME: - nq: V=4 F=2 WT=NO NM=0 B=4 g=0 vol=0 bbox=[-1.00,-0.00,0.00]..[1.00,-0.00,1.00]
+== inspect glb_uv_norm.glb
+SAME: - quad: V=4 F=2 WT=NO NM=0 B=4 g=0 vol=0 bbox=[0.00,-0.00,0.00]..[1.00,-0.00,1.00]
+== inspect mf3_root.3mf
+SAME: - root: V=8 F=12 WT=ok NM=0 B=0 g=0 vol=1000 bbox=[0.00,0.00,0.00]..[10.00,10.00,10.00]
+== inspect mf3_spaces.3mf
+SAME: - sp: V=8 F=12 WT=ok NM=0 B=0 g=0 vol=1000 bbox=[0.00,0.00,0.00]..[10.00,10.00,10.00]
+== inspect mf3_norels.3mf
+SAME: - aa: V=8 F=12 WT=ok NM=0 B=0 g=0 vol=1000 bbox=[0.00,0.00,0.00]..[10.00,10.00,10.00]
+- bb: V=8 F=12 WT=ok NM=0 B=0 g=0 vol=8000 bbox=[0.00,0.00,0.00]..[20.00,20.00,20.00]
+== inspect warped_quad.obj
+SAME: - warped_quad.obj: V=4 F=1 WT=NO NM=0 B=4 g=0 vol=0 bbox=[0.00,0.00,0.00]..[1.00,1.00,0.90]

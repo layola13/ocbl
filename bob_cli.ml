@@ -372,6 +372,10 @@ let run_job (o : Cli.opts) (job : Cli.job) =
     render_args := "size=(400,400)" :: "spp=8" :: !render_args;
   if o.Cli.fast then
     render_args := "fast=true" :: !render_args;
+  if o.Cli.wire <> "" then
+    render_args := Printf.sprintf "wire=\"%s\",hidden=%s,wire_step=%d"
+      o.Cli.wire (if o.Cli.wire_hidden then "true" else "false")
+      o.Cli.wire_step :: !render_args;
   if o.Cli.res > 0 then
     render_args := Printf.sprintf "res=%d" o.Cli.res :: !render_args;
   if o.Cli.spp > 0 then
@@ -485,6 +489,13 @@ let run_job (o : Cli.opts) (job : Cli.job) =
         (String.concat " " shown_names)]
     end
   end;
+  (* upstream cli.rt coats(): fur(export=N>0) chosen parts
+     gain strand tube parts after them, once, for every
+     output; the log lines join the scene log *)
+  let export_chosen = export_named in
+  let (export_named, coat_logs) =
+    if job.Cli.outs = [] then (export_named, [])
+    else Blender_common.coats export_named in
   (* --out goes through the same writers as blender_common:
      Export (stl/obj/glb, material colour and UVs kept) and
      Files.write (3mf/step/ply/off/amf/dae/x3d/wrl/usda/usdz/
@@ -611,7 +622,8 @@ let run_job (o : Cli.opts) (job : Cli.job) =
     List.iter (fun l -> Hashtbl.replace log_set l ()) scene_log0;
     let scene_log0 = scene_log0
       @ List.filter (fun l -> not (Hashtbl.mem log_set l))
-          sc0.Blender_common.log in
+          sc0.Blender_common.log
+      @ coat_logs in
     let warns =
       let base = scene_warn0 @ extra_warn @ !warnings in
       let base = if o.Cli.quiet then base
@@ -629,8 +641,10 @@ let run_job (o : Cli.opts) (job : Cli.job) =
         then base @ ["GLB export omits clearcoat_tex"] else base in
       if job.Cli.outs <> []
          && List.exists (fun (_, (p : Blender_common.part)) ->
-              p.Blender_common.fur <> None) export_named
-      then base @ ["fur() shows in renders only: the file has the part without its strands"]
+              match p.Blender_common.fur with
+              | Some f -> f.Blender_common.fur_num.(7) <= 0.
+              | None -> false) export_chosen
+      then base @ ["fur() shows in renders only: the file has the part without its strands. fur(export=true) puts them in"]
       else base in
     if o.Cli.json && not o.Cli.quiet then begin
       let json = Cli.ok_json ~tag ~full:o.Cli.full
@@ -787,6 +801,36 @@ let run_inspect rest =
   if !path = "" then begin
     Printf.eprintf "error: inspect needs a file\n%!"; exit 1
   end;
+  (* gaussian splat PLY: report the layer, never as a mesh *)
+  let gauss =
+    if ext_of !path = "ply" then
+      match (try
+               let ic = open_in_bin !path in
+               let d = really_input_string ic (in_channel_length ic) in
+               close_in ic; Some d
+             with _ -> None) with
+      | Some d when Gaussian.classify d = `Gaussian ->
+          Some (Gaussian.of_ply_bytes d)
+      | _ -> None
+    else None in
+  match gauss with
+  | Some (Error msg) ->
+      if !json then
+        print_string (Cli.error_json ~tag:"" ~full:false
+                        ~elapsed_ms:0. (!path ^ ": " ^ msg))
+      else Printf.eprintf "error: %s: %s\n%!" !path msg;
+      exit 1
+  | Some (Ok g) ->
+      let (lo, hi) = Gaussian.bbox g in
+      if !json then
+        Printf.printf
+          "{\"ok\":true,\"gaussian\":{\"count\":%d,\"sh_degree\":%d,\
+           \"bbox_min\":[%.6g,%.6g,%.6g],\"bbox_max\":[%.6g,%.6g,%.6g]}}\n"
+          g.Gaussian.n g.Gaussian.sh_degree
+          lo.Math.x lo.Math.y lo.Math.z hi.Math.x hi.Math.y hi.Math.z
+      else
+        Printf.printf "- %s: %s\n" !path (Gaussian.report g)
+  | None ->
   match loaded_parts !path with
   | Error msg ->
       if !json then
@@ -1023,6 +1067,52 @@ let spec_of_topic t =
         attempt [true; false]
   end
 
+(* bob gate --spec ref.txt [--ref ref.ppm] [--stage S]
+   [--overlay out.ppm] model.pipe
+   Gated pipeline: camera/layout/sketch>=95/coarse>=95/
+   detail/material.  Exit 0 pass, 2 gate fail, 1 error. *)
+let run_gate args =
+  let spec = ref "" and refp = ref "" and stage = ref "all"
+  and overlay = ref "" and script = ref "" in
+  let rec go = function
+    | [] -> ()
+    | "--spec" :: v :: r -> spec := v; go r
+    | "--ref" :: v :: r -> refp := v; go r
+    | "--stage" :: v :: r -> stage := v; go r
+    | "--overlay" :: v :: r -> overlay := v; go r
+    | v :: r when v <> "" && v.[0] <> '-' -> script := v; go r
+    | v :: _ ->
+        Printf.eprintf "error: gate: bad argument '%s'\n" v; exit 1 in
+  go args;
+  if !spec = "" || !script = "" then begin
+    Printf.eprintf
+      "usage: bob gate --spec ref.txt [--ref ref.ppm] \
+       [--stage sketch|coarse|detail|material|all] \
+       [--overlay out.ppm] model.pipe\n";
+    exit 1
+  end;
+  let stage = match Gate.stage_of_string !stage with
+    | Some s -> s
+    | None -> Printf.eprintf "error: gate: bad --stage '%s'\n" !stage;
+              exit 1 in
+  let src = Blender_common.read_file_text !script in
+  (try ignore (Blender_common.eval_script src)
+   with Failure m ->
+     Printf.eprintf "error: %s\n" m; exit 1);
+  let r = Blender_common.gate_run ~spec_path:!spec
+            ~ref_path:!refp ~stage in
+  print_string r.Gate.report;
+  (match !overlay, r.Gate.overlay with
+   | "", _ -> ()
+   | path, Some img ->
+       let oc = open_out_bin path in
+       Printf.fprintf oc "P6\n%d %d\n255\n" img.Gate.w img.Gate.h;
+       output_bytes oc img.Gate.px; close_out oc;
+       Printf.printf "overlay: %s (green=reference, red=model, yellow=missing)\n" path
+   | _, None ->
+       Printf.eprintf "gate: --overlay needs --ref\n");
+  exit (if r.Gate.passed then 0 else 2)
+
 let () =
   (* Short-lived CLI: eval is allocation-dense (per-instance
      parts, joined face lists), and the default major-GC
@@ -1046,10 +1136,10 @@ let () =
      Blender_common.ensure_stack ());
   match args with
   | "version" :: _ | "--version" :: _ ->
-      print_endline "bob 1.3.1";
+      print_endline "bob 1.3.2";
       print_endline "https://github.com/Bndrwe/bob"
   | "--help" :: _ | "help" :: _ | [] ->
-      print_string "bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\nbob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\nbob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
+      print_string "bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\nbob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\nbob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob gate --spec ref.txt [--ref ref.ppm] [--stage all] [--overlay out.ppm] model.pipe   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
   | "spec" :: rest ->
       let topic = match rest with t :: _ -> t | [] -> "" in
       let out = spec_of_topic topic in
@@ -1081,6 +1171,7 @@ let () =
       List.iter (fun p ->
         let size = try (Unix.stat p).Unix.st_size with _ -> 0 in
         Printf.printf "%s %d\n" p size) paths
+  | "gate" :: rest -> run_gate rest
   | "eval" :: rest | "render" :: rest -> run_eval rest
   | "convert" :: rest -> run_convert rest
   | "inspect" :: rest -> run_inspect rest

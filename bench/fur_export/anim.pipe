@@ -1,0 +1,2 @@
+render(frames=24, fps=24)
+a = box(1,1,1) | rot(0,0,t*90) | mat(color=(0.8,0.2,0.1)) | fur(length=0.05, export=500)

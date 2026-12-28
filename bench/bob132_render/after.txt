@@ -1,0 +1,39 @@
+== room: ours 6.16s oracle 6.74s ratio ours/oracle=0.91 rc ours=0 oracle=0 frames ours=1 oracle=1
+   frame0: mean|d|=0.24 p99=2 max=9 exact_px=46.7% mean_ours=104.5 mean_oracle=104.5 alpha_ours=255.0 alpha_oracle=255.0 size ours=56786 oracle=56376
+   ours log: render 320x240 spp=64 bounces=6 tris=3048 lights=1 threads=4 bvh=4.8ms trace=5790.8ms denoise=25.9ms
+   oracle log: render 320x240 spp=64 bounces=6 tris=3048 lights=1 threads=4 bvh=4.6ms trace=6618.0ms denoise=89.0ms
+== room8: ours 1.33s oracle 1.31s ratio ours/oracle=1.01 rc ours=0 oracle=0 frames ours=1 oracle=1
+   frame0: mean|d|=0.51 p99=3 max=16 exact_px=26.7% mean_ours=104.5 mean_oracle=104.5 alpha_ours=255.0 alpha_oracle=255.0 size ours=61801 oracle=61951
+   ours log: render 320x240 spp=8 bounces=6 tris=3048 lights=1 threads=4 bvh=4.4ms trace=1227.2ms denoise=36.6ms
+   oracle log: render 320x240 spp=8 bounces=6 tris=3048 lights=1 threads=4 bvh=4.5ms trace=1104.2ms denoise=133.3ms
+== glass_alpha: ours 5.15s oracle 4.82s ratio ours/oracle=1.07 rc ours=0 oracle=0 frames ours=1 oracle=1
+   frame0: mean|d|=0.45 p99=8 max=51 exact_px=54.2% mean_ours=166.1 mean_oracle=166.3 alpha_ours=255.0 alpha_oracle=255.0 size ours=44908 oracle=44397
+   ours log: render 320x240 spp=32 bounces=12 tris=4484 lights=1 threads=4 bvh=49.6ms trace=5340.4ms denoise=21.6ms
+   oracle log: render 320x240 spp=32 bounces=12 tris=4484 lights=1 threads=4 bvh=6.9ms trace=4693.5ms denoise=92.5ms
+== transparent: ours 0.49s oracle 0.38s ratio ours/oracle=1.27 rc ours=0 oracle=0 frames ours=1 oracle=1
+   frame0: mean|d|=0.03 p99=1 max=11 exact_px=95.0% mean_ours=18.3 mean_oracle=18.3 alpha_ours=35.0 alpha_oracle=35.0 size ours=22235 oracle=22287
+   ours log: render 320x240 spp=16 bounces=6 tris=3000 lights=1 threads=4 bvh=4.8ms trace=277.3ms denoise=72.1ms
+   oracle log: render 320x240 spp=16 bounces=6 tris=3000 lights=1 threads=4 bvh=5.0ms trace=301.6ms denoise=95.0ms
+== motion_static: ours 1.18s oracle 1.01s ratio ours/oracle=1.17 rc ours=0 oracle=0 frames ours=2 oracle=2
+   frame0: mean|d|=0.04 p99=1 max=3 exact_px=87.2% mean_ours=166.6 mean_oracle=166.6 alpha_ours=255.0 alpha_oracle=255.0 size ours=19894 oracle=19923
+   frame1: mean|d|=0.04 p99=1 max=3 exact_px=87.2% mean_ours=166.6 mean_oracle=166.6 alpha_ours=255.0 alpha_oracle=255.0 size ours=19894 oracle=19923
+   ours log: render 256x192 spp=32 bounces=6 tris=24 lights=1 threads=4 bvh=0.0ms trace=581.8ms denoise=21.9ms
+   oracle log: render 256x192 spp=32 bounces=6 tris=24 lights=1 threads=4 bvh=0.1ms trace=465.4ms denoise=33.7ms
+== motion_move: ours 3.26s oracle 2.93s ratio ours/oracle=1.11 rc ours=0 oracle=0 frames ours=2 oracle=2
+   frame0: mean|d|=0.04 p99=1 max=3 exact_px=87.0% mean_ours=167.4 mean_oracle=167.4 alpha_ours=255.0 alpha_oracle=255.0 size ours=19959 oracle=19946
+   frame1: mean|d|=0.04 p99=1 max=3 exact_px=86.6% mean_ours=167.3 mean_oracle=167.3 alpha_ours=255.0 alpha_oracle=255.0 size ours=20173 oracle=20252
+   ours log: render 256x192 spp=35 bounces=6 tris=24 lights=1 threads=4 bvh=0.0ms trace=393.5ms denoise=25.4ms
+   oracle log: render 256x192 spp=35 bounces=6 tris=24 lights=1 threads=4 bvh=0.1ms trace=278.4ms denoise=20.9ms
+== motion_colour: ours 2.99s oracle 0.98s ratio ours/oracle=3.06 rc ours=0 oracle=0 frames ours=2 oracle=2
+   frame0: mean|d|=0.29 p99=2 max=27 exact_px=51.3% mean_ours=166.4 mean_oracle=166.4 alpha_ours=255.0 alpha_oracle=255.0 size ours=22450 oracle=19846
+   frame1: mean|d|=0.29 p99=2 max=27 exact_px=51.1% mean_ours=166.5 mean_oracle=166.5 alpha_ours=255.0 alpha_oracle=255.0 size ours=22295 oracle=19683
+   ours log: render 256x192 spp=32 bounces=6 tris=24 lights=1 threads=4 bvh=0.0ms trace=100.3ms denoise=82.8ms
+   oracle log: render 256x192 spp=32 bounces=6 tris=24 lights=1 threads=4 bvh=0.1ms trace=392.3ms denoise=21.6ms
+== fast_room: ours 0.21s oracle 0.16s ratio ours/oracle=1.30 rc ours=0 oracle=0 frames ours=1 oracle=1
+   frame0: mean|d|=14.27 p99=76 max=87 exact_px=0.2% mean_ours=112.2 mean_oracle=116.6 alpha_ours=255.0 alpha_oracle=255.0 size ours=28199 oracle=37802
+   ours log: render 320x240 drawn (--fast) spp=64 bounces=6 tris=3048 lights=1 threads=4 bvh=0.0ms trace=165.4ms denoise=0.0ms
+   oracle log: render 320x240 drawn (--fast) spp=64 bounces=6 tris=3048 lights=1 threads=4 bvh=2.9ms trace=106.4ms denoise=1.5ms
+== fast_glass: ours 0.24s oracle 0.68s ratio ours/oracle=0.35 rc ours=0 oracle=0 frames ours=1 oracle=1
+   frame0: mean|d|=72.51 p99=202 max=254 exact_px=0.0% mean_ours=106.2 mean_oracle=168.7 alpha_ours=255.0 alpha_oracle=255.0 size ours=30886 oracle=29951
+   ours log: render 320x240 drawn (--fast) spp=32 bounces=6 tris=53482 lights=1 threads=4 bvh=0.0ms trace=202.5ms denoise=0.0ms
+   oracle log: render 320x240 drawn (--fast) spp=32 bounces=12 tris=4484 lights=1 threads=4 bvh=3.2ms trace=631.9ms denoise=40.1ms

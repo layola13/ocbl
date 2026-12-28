@@ -14,7 +14,7 @@ let clamp x lo hi = max lo (min hi x)
 
 (* ---------- SDF scene ---------- *)
 type sdf = vec -> float
-type fur_params = { fur_num : float array; (* length density thick lift clump curl jitter, upstream Fur.num *)
+type fur_params = { fur_num : float array; (* length density thick lift clump curl jitter export, upstream Fur.num *)
                     fur_lie : vec; fur_color : vec option; fur_tip : vec option }
 type part = { sdf : sdf; color : vec (* linear, as upstream Material.color *);
               mat_name : string; metal : float; rough : float;
@@ -24,9 +24,13 @@ type part = { sdf : sdf; color : vec (* linear, as upstream Material.color *);
               depth : float; clearcoat : float; sheen : float;
               sss : float; sss_radius : vec; sss_color : vec;
               fur : fur_params option;
+              (* upstream Material.rest > 0 in a file: strands
+                 of the part before it (coat.rt tubes), written
+                 as more primitives of that part's GLB mesh *)
               (* upstream Material render extras (lang.rt apply_material):
                  snow/lit, fx=(round_fx,wear,dirt), fin 0 unsaid
                  1 none 2 solid 3 cloth, rough_var/aniso/brush/vary/edge *)
+              coat : bool;
               snow : float; lit : float; fin : int; fin_k : float;
               wear : float; dirt : float; round_fx : float;
               rough_var : float; aniso : float; brush : int;
@@ -57,7 +61,10 @@ type part = { sdf : sdf; color : vec (* linear, as upstream Material.color *);
                  remesh run once for the source, copies only
                  transform tris in the fast renderer *)
               inst_src : (part * float array) option;
-              mesh : Mesh.mesh option }
+              mesh : Mesh.mesh option;
+              (* OCBl gaussian appearance layer bound to this
+                 part's mesh (src/gaussian.ml); None = plain part *)
+              gauss : Gaussian.t option }
 
 (* upstream lang.rt GlbPlacement: one inst() copy kept for a
    scene GLB -- the shared source part, its inst-call group and
@@ -79,7 +86,7 @@ let default_ground_part : part =
     shader_scale = (-4.); bump = 0.; ior = 1.45; depth = 0.;
     clearcoat = 0.; sheen = 0.; sss = 0.;
     sss_radius = (0.003,0.0015,0.001); sss_color = (0.,0.,0.);
-    fur = None; snow = 0.; lit = 0.; fin = 0; fin_k = 0.;
+    fur = None; coat = false; snow = 0.; lit = 0.; fin = 0; fin_k = 0.;
     wear = 0.; dirt = 0.; round_fx = 0.; rough_var = 0.;
     aniso = 0.; brush = 0; vary = (-1.); edge = (0.,0.,0.);
     tpos = (0.,0.,0.); trot = (0.,0.,0.); tscale = (1.,1.,1.);
@@ -87,7 +94,8 @@ let default_ground_part : part =
     skin_bind = None; tex = None;
     tex_paths = [None;None;None;None;None]; tex_scale = 1.;
     use_uv = true; pivot = (0.,0.,0.); uv = None; uv_soup = None;
-    lod = 1.; smooth_angle = 0.; inst_src = None; mesh = Some Mesh.empty }
+    lod = 1.; smooth_angle = 0.; inst_src = None; mesh = Some Mesh.empty;
+    gauss = None }
 
 let sd_box (hx,hy,hz) (x,y,z) =
   let dx = abs_float x -. hx and dy = abs_float y -. hy and dz = abs_float z -. hz in
@@ -642,7 +650,7 @@ let inflate data start =
     if bfinal = 0 then block () in
   block ();
   Buffer.to_bytes out
-let load_png data =
+let load_png ?(height16=false) data =
   try
     let len = Bytes.length data in
     if len < 8 || Bytes.sub_string data 0 8 <> "\x89PNG\r\n\x1a\n"
@@ -668,7 +676,7 @@ let load_png data =
         | 4 -> 2 | 6 -> 4 | _ -> 3 in
       let bpp = channels * (!depth / 8) in
       let stride = !w * bpp in
-      let img = Bytes.create (!w * !h * 3) in
+      let img = Bytes.create (!w * !h * (if height16 then 2 else 3)) in
       let prev = Bytes.make stride '\000' in
       for y = 0 to !h - 1 do
         let row_off = y * (stride + 1) in
@@ -695,7 +703,12 @@ let load_png data =
         Bytes.blit row 0 prev 0 stride;
         for x = 0 to !w - 1 do
           let si = x * bpp and di = (y * !w + x) * 3 in
-          if channels >= 3 then begin
+          if height16 then begin
+            let sample = if !depth = 16
+              then Bytes.get_uint16_be row si
+              else Bytes.get_uint8 row si * 257 in
+            Bytes.set_uint16_be img ((y * !w + x) * 2) sample
+          end else if channels >= 3 then begin
             let step = max 1 (!depth / 8) in
             Bytes.set img di (Bytes.get row si);
             Bytes.set img (di+1) (Bytes.get row (si+step));
@@ -896,6 +909,8 @@ type scene = { mutable parts : (string * part) list;
                mutable exposure_set : bool; mutable tonemap : string;
                mutable clamp_indirect : float; mutable seed : int;
                mutable render_round : float; mutable fast : bool;
+               mutable wire : string; mutable wire_hidden : bool;
+               mutable wire_step : int; mutable gate_spec : string; mutable gate_ref : string; mutable gate_stage : string;
                mutable res_tier : int; mutable size_set : bool;
                mutable studio : bool; mutable photo : bool;
                mutable lens_k : float; mutable bloom_k : float;
@@ -935,7 +950,7 @@ let scene = { parts=[]; light_at=(-3.,-4.,5.); light_power=900.;
               sun_color=(1.,0.95,0.88); sun_size=2.;
               ground_on=true; ground_color=(0.6,0.6,0.62); ground_rough=0.6;
               ground_z=None; bounces=6; exposure=0.; exposure_set=false;
-              tonemap="aces"; clamp_indirect=10.; seed=1; render_round=0.; fast=false; res_tier=0; size_set=false; studio=false;
+              tonemap="aces"; clamp_indirect=10.; seed=1; render_round=0.; fast=false; wire=""; wire_hidden=true; wire_step=1; gate_spec=""; gate_ref=""; gate_stage="all"; res_tier=0; size_set=false; studio=false;
               photo=false; lens_k=0.; bloom_k=(-1.); groups=[]; unit="m"; log=[]; used=[]; last=None;
               default_smooth=0.; placements=[]; glb_groups=0;
               collect_inst=false; ground_part=default_ground_part }
@@ -1434,20 +1449,30 @@ let mat_preset name color color2 shader metal rough emissive emit_str transmissi
   let aniso = ref aniso in
   let scale v k = let (r,g,b) = v in (r*.k, g*.k, b*.k) in
   let known = ref true in
-  if has "steel" || has "chrome" || has "aluminum" || has "aluminium"
+  if has "tvimage" || has "tv_screen" then begin
+    shader := "tvimage"; rough := 0.25;
+    color := (0.05,0.03,0.02); color2 := (0.55,0.32,0.14);
+    emissive := (0.45,0.26,0.11); emit_str := 0.8
+  end else if has "art_paint" || has "artpaint" || has "stucco" then begin
+    shader := "artpaint"; rough := 0.82;
+    color := (0.52,0.24,0.17); color2 := (0.28,0.11,0.08)
+  end else if has "steel" || has "chrome" || has "aluminum" || has "aluminium"
      || has "metal" then begin
     let al = has "aluminum" || has "aluminium" in
     metal := 1.;
     rough := if has "brushed" then 0.35
              else if has "chrome" then 0.05 else 0.2;
-    color := if al then (0.91,0.92,0.92) else (0.75,0.76,0.78);
+    color := if has "black" then (0.03,0.03,0.035)
+             else if al then (0.91,0.92,0.92) else (0.75,0.76,0.78);
+    if has "black" then rough := 0.42;
     edge := if al then (0.97,0.979,0.988)
             else if has "chrome" then (0.571,0.556,0.688)
             else (0.577,0.54,0.579);
     (* upstream preset: brushed metal is anisotropic *)
-    if has "brushed" then aniso := 0.8
+    if has "brushed" then (aniso := 0.8; shader := "brushed")
   end else if has "gold" || has "brass" then begin
-    metal := 1.; rough := 0.2;
+    metal := 1.; rough := if has "brushed" then 0.34 else 0.2;
+    if has "brushed" then (aniso := 0.8; shader := "brushed");
     color := if has "brass" then (0.89,0.72,0.42) else (1.0,0.78,0.34);
     edge := if has "brass" then (0.988,0.976,0.843)
             else (0.998,0.981,0.751)
@@ -1455,15 +1480,21 @@ let mat_preset name color color2 shader metal rough emissive emit_str transmissi
     metal := 1.; rough := 0.25; color := (0.95,0.64,0.54);
     edge := (0.996,0.957,0.823)
   end else if has "glass" then begin
-    transmission := 1.; rough := 0.; color := (0.98,0.99,1.0)
+    transmission := 1.; rough := if has "fluted" then 0.32 else 0.;
+    color := (0.98,0.99,1.0);
+    if has "fluted" || has "reeded" then shader := "fluted"
   end else if has "water" then begin
     transmission := 1.; rough := 0.; color := (0.45,0.8,0.85)
   end else if has "plastic" then
     rough := 0.35
   else if has "rubber" then begin
     rough := 0.9; color := (0.05,0.05,0.05)
-  end else if has "ceramic" || has "porcelain" then begin
-    rough := 0.15; color := (0.92,0.91,0.88)
+  end else if has "bluewhite" || has "qinghua" || has "porcelain_blue" || has "dragon" then begin
+    rough := 0.06; color := (0.88,0.87,0.82);
+    shader := if has "dragon" then "dragon" else "bluewhite"; color2 := (0.003,0.025,0.20)
+  end else if has "ceramic" || has "porcelain" || has "glaze" then begin
+    rough := 0.06; color := (0.88,0.87,0.82);
+    shader := "glaze"; color2 := (0.55,0.58,0.55)
   end else if has "wood" || has "oak" || has "walnut"
               || (String.length n >= 4 && String.sub n 0 4 = "pine") then begin
     rough := 0.55;
@@ -1474,15 +1505,110 @@ let mat_preset name color color2 shader metal rough emissive emit_str transmissi
     color2 := scale !color 0.5
   end else if has "marble" then begin
     shader := "marble";
-    rough := 0.12; color := (0.93,0.92,0.9); color2 := (0.35,0.36,0.4)
+    rough := 0.12;
+    if has "green" then (color := (0.006,0.030,0.025);
+                         color2 := (0.045,0.13,0.10))
+    else (color := (0.93,0.92,0.9); color2 := (0.35,0.36,0.4))
   end else if has "concrete" || has "stone" then begin
     shader := "noise";
     rough := 0.85; color := (0.46,0.45,0.43);
     color2 := (0.27,0.265,0.255)
   end else if has "fabric" || has "velvet" || has "cloth" then begin
-    rough := 0.95; sheen := 1.
+    rough := 0.95; sheen := 1.; shader := "fabric";
+    color := (0.55,0.52,0.46); color2 := (0.30,0.28,0.24)
+  end else if has "tile" then begin
+    shader := "tile"; rough := 0.25;
+    color := (0.88,0.90,0.90); color2 := (0.55,0.55,0.52)
+  end else if has "carpet" || has "rug" then begin
+    shader := if has "pattern" then "carpet_pattern" else "carpet";
+    rough := 0.98; sheen := 0.6;
+    color := (0.48,0.44,0.39); color2 := (0.22,0.20,0.17)
+  end else if has "paint" || has "plaster" then begin
+    shader := "paint"; rough := 0.85;
+    color := (0.70,0.66,0.60); color2 := (0.50,0.47,0.42)
+  end else if has "leather" then begin
+    shader := "leather"; rough := 0.5;
+    if has "black" then (color := (0.025,0.025,0.03);
+                         color2 := (0.10,0.10,0.11))
+    else (color := (0.17,0.075,0.035); color2 := (0.30,0.15,0.08))
   end
-  else if has "alpine" then begin
+  else if has "herringbone" then begin
+    shader := "herringbone"; rough := 0.5;
+    color := (0.42,0.25,0.12); color2 := (0.16,0.08,0.035)
+  end else if has "plank" || has "floorboard" then begin
+    shader := "plank"; rough := 0.52;
+    color := (0.45,0.30,0.16); color2 := (0.18,0.10,0.045)
+  end else if has "rattan" || has "cane" then begin
+    shader := "rattan"; rough := 0.8;
+    color := (0.40,0.26,0.12); color2 := (0.10,0.06,0.03)
+  end else if has "travertine" then begin
+    shader := "travertine"; rough := 0.62;
+    color := (0.62,0.54,0.42); color2 := (0.34,0.27,0.19)
+  end else if has "microcement" then begin
+    shader := "microcement"; rough := 0.72;
+    color := (0.42,0.40,0.36); color2 := (0.22,0.21,0.19)
+  end else if has "art_paint" || has "artpaint" || has "stucco" then begin
+    shader := "artpaint"; rough := 0.82;
+    color := (0.52,0.24,0.17); color2 := (0.28,0.11,0.08)
+  end else if has "slab" || has "polished" then begin
+    shader := "slab"; rough := 0.10;
+    color := (0.72,0.71,0.68); color2 := (0.28,0.29,0.28)
+  end else if has "linen" then begin
+    shader := "linen"; rough := 0.94; sheen := 0.7;
+    color := (0.62,0.56,0.46); color2 := (0.34,0.30,0.24)
+  end else if has "sheer" || has "curtain" then begin
+    shader := "sheer"; rough := 0.9; sheen := 0.8;
+    transmission := 0.55;
+    color := (0.94,0.93,0.90); color2 := (0.70,0.69,0.66)
+  end else if has "blinds" then begin
+    shader := "blinds"; rough := 0.6;
+    color := (0.16,0.11,0.07); color2 := (0.04,0.03,0.02)
+  end else if has "boucle" || has "cushion" then begin
+    shader := "boucle"; rough := 0.96; sheen := 0.8;
+    color := (0.66,0.62,0.55); color2 := (0.38,0.35,0.30)
+  end else if has "mirror" then begin
+    shader := "mirror"; metal := 1.; rough := 0.03;
+    color := (0.92,0.94,0.95); color2 := (0.75,0.78,0.80)
+  end else if has "leaf" || has "leaves" then begin
+    shader := "leaf"; rough := 0.55;
+    color := (0.006,0.028,0.005); color2 := (0.030,0.10,0.018)
+  end else if has "dried" || has "paper" then begin
+    shader := "paper"; rough := 0.92;
+    color := (0.68,0.58,0.42); color2 := (0.40,0.31,0.21)
+  end else if has "acrylic" then begin
+    shader := "acrylic"; rough := 0.18; transmission := 0.35;
+    color := (0.90,0.92,0.92); color2 := (0.60,0.68,0.70)
+  end else if has "screen" || has "display" then begin
+    shader := "screen"; rough := 0.22;
+    color := (0.02,0.02,0.03); color2 := (0.25,0.30,0.38);
+    emissive := (0.35,0.42,0.55); emit_str := 0.7
+  end else if has "lacquer" then begin
+    shader := "lacquer"; rough := 0.16;
+    color := (0.08,0.07,0.07); color2 := (0.22,0.20,0.19)
+  end else if has "wall_panel" || has "wallpanel" then begin
+    shader := "wallpanel"; rough := 0.6;
+    color := (0.55,0.48,0.39); color2 := (0.24,0.20,0.16)
+  end else if has "shade" || has "strip" then begin
+    shader := "linen"; rough := 0.85;
+    color := (0.95,0.88,0.74); color2 := (0.72,0.62,0.48);
+    emissive := (1.0,0.82,0.58); emit_str := 2.2
+  end else if has "enamel" || has "appliance" then begin
+    shader := "enamel"; rough := 0.18;
+    color := (0.94,0.94,0.93); color2 := (0.80,0.80,0.79)
+  end else if has "tvimage" || has "tv_screen" then begin
+    shader := "tvimage"; rough := 0.25;
+    color := (0.05,0.03,0.02); color2 := (0.55,0.32,0.14);
+    emissive := (0.45,0.26,0.11); emit_str := 0.8
+  end else if has "fruit" || has "food" then begin
+    shader := "fruit"; rough := 0.38;
+    color := (0.48,0.05,0.02); color2 := (0.85,0.30,0.05)
+  end else if has "petal" || has "flower" then begin
+    shader := "petal"; rough := 0.65; sheen := 0.6;
+    color := (0.96,0.94,0.90); color2 := (0.82,0.70,0.62)
+  end else if has "coffee" then begin
+    shader := "brushed"; metal := 1.; rough := 0.32; aniso := 0.8;
+    color := (0.72,0.73,0.75); color2 := (0.45,0.46,0.48)
+  end else if has "alpine" then begin
     shader := "alpine";
     rough := 0.9; color := (0.14,0.19,0.07); color2 := (0.34,0.31,0.28)
   end else if has "windows" then begin
@@ -1515,7 +1641,7 @@ let mat_look name color color2 shader rough =
   else if has "leaf" || has "leaves" then
     (true, (0.1,0.2,0.03), (0.05,0.12,0.02), "noise", 0.5)
   else if has "leather" then
-    (true, (0.17,0.075,0.035), (0.102,0.045,0.021), "noise", 0.45)
+    (true, (0.17,0.075,0.035), (0.30,0.15,0.08), "leather", 0.5)
   else if has "brick" then
     (true, (0.36,0.11,0.065), (0.42,0.39,0.35), "brick", 0.85)
   else if has "clay" then (true, (0.5,0.2,0.11), color2, shader, 0.85)
@@ -1783,6 +1909,8 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("helix", [n "r"; n "pitch"; n "turns"], shape_kw @ ["segs"; "wire"]);
     ("rect2d", [n "width"; n "h"; a "at"; n "r"; n "segs"], ["at"; "r"; "segs"; "rot"]);
     ("circle2d", [n "r"], ["at"; "segs"; "d"; "diameter"]);
+    ("arch2d", [n "half_w"; n "spring"; n "top"],
+     ["half_w"; "spring"; "top"; "segs"; "at"]);
     ("ellipse2d", [n "rx"; n "ry"], ["at"; "segs"]);
     ("slot2d", [n "length"; n "width"], ["at"; "segs"]);
     ("regpoly2d", [n "n"; n "r"], ["at"; "segs"; "d"; "diameter"]);
@@ -1827,8 +1955,12 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("deform", [s "kind"], ["kind"; "mode"; "angle"; "factor"; "axis";
       "dir"; "amount"; "amp"; "scale"; "seed"; "path"; "corners";
       "pts"; "points"; "subdivs"; "octaves"]);
-    ("fur", [], ["length"; "density"; "thick"; "thickness"; "lift";
-      "clump"; "curl"; "jitter"; "lie"; "color"; "tip"]);
+    ("wrinkle", [s "kind"], ["kind"; "amp"; "amount"; "freq";
+      "seed"; "subdivs"]);
+    ("fur", [n "length"; n "density"; n "thick"; n "lift";
+      n "clump"; n "curl"; n "jitter"; n "export"],
+     ["length"; "density"; "thick"; "thickness"; "lift";
+      "clump"; "curl"; "jitter"; "export"; "lie"; "color"; "tip"]);
     ("remesh", [n "size"], ["size"; "voxel_size"]);
     ("clay", [s "shape"], shape_kw @ ["shape"; "size"; "r"; "cell"; "at"]);
     ("sculpt", [s "brush"],
@@ -1837,6 +1969,12 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("carve", [s "tool"],
      ["tool"; "at"; "a"; "b"; "normal"; "dir"; "width"; "length";
       "depth"; "r"; "radius"; "soft"; "cell"; "strength"; "mirror"]);
+    ("gaussian", [], ["spacing"; "opacity"]);
+    ("gaussian_save", [s "path"], ["path"]);
+    ("gaussian_preview", [s "path"],
+     ["path"; "mode"; "size"; "w"; "h"; "threads"; "tol"]);
+    ("gaussian_lowpoly", [], ["cell"; "iso"]);
+    ("load_gaussian", [s "path"], ["path"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
       "scale"]);
@@ -1845,6 +1983,8 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "scale"; "roughness"; "subsurface"; "clearcoat"; "sss_radius";
       "sss_color"; "color"; "bump_strength"; "sss_map"]);
     ("group", [s "name"; a "parts"], ["name"; "pivot"; "tag"]);
+    ("plant", [], ["at"; "height"; "leaves"; "leaf"; "spread";
+      "seed"; "name"; "color"; "trunk"]);
     ("inst", [p "part"], ["part"; "at"; "rot"; "scale"; "name"; "_n"; "color";
       "roughness"; "metallic"; "vary"; "seed"]);
     ("units", [a "unit"], ["unit"]);
@@ -1872,11 +2012,12 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "sun_strength"; "sun_color"; "sun_size"; "fog"; "fog_color";
       "fog_height"; "glow"; "glow_height"; "physical"; "hdri"; "rotation"]);
     ("skybox", [s "path"], ["path"; "rotation"; "strength"]);
-    ("vector2d", [s "name"], ["out"; "prefix"]);
+    ("vector2d", [s "name"], ["out"; "prefix"]); ("gate", [], ["spec"; "ref"; "stage"]);
     ("render", [], ["size"; "spp"; "bounces"; "denoise"; "exposure";
       "ground"; "view"; "tonemap"; "studio"; "clamp"; "bloom"; "round";
       "lens"; "transparent"; "seed"; "threads"; "frames"; "fps";
-      "shutter"; "color"; "roughness"; "shader"; "fast"; "res"]);
+      "shutter"; "color"; "roughness"; "shader"; "fast"; "res";
+      "wire"; "hidden"; "wire_step"]);
     ("photo", [], ["size"; "spp"; "bounces"; "denoise"; "exposure";
       "ground"; "view"; "tonemap"; "studio"; "clamp"; "bloom"; "round";
       "lens"; "transparent"; "seed"; "threads"; "frames"; "fps"; "shutter"]);
@@ -2088,7 +2229,9 @@ let validate_args ~pipe name (args, kwargs) =
         if not pipe
            && List.mem name ["bevel"; "fillet"; "smooth"; "flat";
                              "sculpt"; "carve"; "clay";
-                             "heightmap"; "texture"]
+                             "heightmap"; "texture";
+                             "gaussian"; "gaussian_save";
+                             "gaussian_preview"; "gaussian_lowpoly"]
         then match args with
           | (VPart _ | VItems _ | VList []) :: rest -> (rest, true)
           | _ -> (args, false)
@@ -2891,14 +3034,14 @@ and mk_part sdf = VPart { sdf; color=(0.8,0.8,0.8); mat_name="default";
                           color2=(0.1,0.1,0.1); shader=""; shader_scale=(-4.); bump=0.;
                           ior=1.45; depth=0.; clearcoat=0.; sheen=0.; sss=0.;
                           sss_radius=(0.003,0.0015,0.001); sss_color=(0.,0.,0.);
-                          fur=None;
+                          fur=None; coat=false;
                           snow=0.; lit=0.; fin=0; fin_k=0.; wear=0.; dirt=0.;
                           round_fx=0.; rough_var=0.; aniso=0.; brush=0;
                           vary=(-1.); edge=(0.,0.,0.);
                           tpos=(0.,0.,0.); trot=(0.,0.,0.); tscale=(1.,1.,1.);
                           axes=((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)); skin=[]; skin_bind=None;
                           tex=None; tex_paths=[None;None;None;None;None];
-                          tex_scale=1.; use_uv=true; pivot=(0.,0.,0.); uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty }
+                          tex_scale=1.; use_uv=true; pivot=(0.,0.,0.); uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None }
 
 and mk_mesh_part sdf mesh =
   match mk_part sdf with
@@ -2964,12 +3107,19 @@ and clay_field_of_part ?expand op p kwargs =
   | Some m ->
       let (lo, hi) = Mesh.bbox m in
       let diag = Math.len (Math.sub hi lo) in
-      let cell = kwnum kwargs "cell" (diag /. 72.) in
-      if not (cell > 0.) then
+      (* P0-A: sculpt/carve edits inherit the existing clay
+         cell; diag/72 is only the first-conversion default.
+         An explicit cell= still wins. *)
+      let prior = List.find_opt
+          (fun (m0, _) -> m0 == m) !clay_field_cache in
+      let default_cell = match op, prior with
+        | ("sculpt" | "carve"), Some (_, f) -> f.Sculpt.cell
+        | _ -> diag /. 72. in
+      let cell = kwnum kwargs "cell" default_cell in
+      if not (cell > 0. && Float.is_finite cell) then
         failwith (Printf.sprintf
           "%s: %s: cell must be above 0" (pos_str !call_at) op);
-      let cached = match List.find_opt
-          (fun (m0, _) -> m0 == m) !clay_field_cache with
+      let cached = match prior with
         | Some (_, f) when abs_float (f.Sculpt.cell -. cell)
                            < cell *. 0.001 ->
             let (ox, oy, oz) = f.Sculpt.origin in
@@ -3050,6 +3200,46 @@ and clay_apply op p args kwargs =
             && ((refl sgn a = a && refl sgn b = b)
                 || (refl sgn a = b && refl sgn b = a))
             && refl sgn normal = normal)) variants in
+  (* P0-B: a zero-strength sculpt dab is the identity on the
+     whole part (mesh, UV, skin, sdf) -- but only after the
+     tool/params/mirror/cell are validated, and an explicit
+     cell= that differs from the current clay cell keeps its
+     resampling meaning. *)
+  let zero_identity =
+    op = "sculpt" && strength = 0.
+    && (match tool with
+        | "add" | "subtract" | "sub" | "smooth" | "pinch" -> true
+        | _ -> failwith (Printf.sprintf
+                 "%s: sculpt: brush must be add, subtract, smooth or pinch"
+                 (pos_str !call_at)))
+    && (let finite (x, y, z) =
+          Float.is_finite x && Float.is_finite y
+          && Float.is_finite z in
+        if finite at && finite a && finite b
+           && Float.is_finite radius && Float.is_finite blend
+        then true
+        else failwith (Printf.sprintf
+               "%s: sculpt: at/to/radius/blend must be finite"
+               (pos_str !call_at)))
+    && (match kw kwargs "cell" VNone with
+        | VNone -> true
+        | VNum c ->
+            if not (c > 0. && Float.is_finite c) then
+              failwith (Printf.sprintf
+                "%s: sculpt: cell must be above 0"
+                (pos_str !call_at));
+            (match p.mesh with
+             | Some m ->
+                 (match List.find_opt
+                    (fun (m0, _) -> m0 == m) !clay_field_cache with
+                  | Some (_, f) ->
+                      abs_float (f.Sculpt.cell -. c) < c *. 0.001
+                  | None -> false)
+             | None -> false)
+        | _ -> failwith (Printf.sprintf
+                 "%s: sculpt: cell must be a number"
+                 (pos_str !call_at))) in
+  if zero_identity then VPart p else begin
   (* grid must cover the whole tool, not just the part bbox:
      a dab outside the grid clips into an open shell *)
   let reach = max radius
@@ -3110,6 +3300,180 @@ and clay_apply op p args kwargs =
    with Invalid_argument msg ->
      failwith (pos_str !call_at ^ ": " ^ msg));
   VPart (clay_part_of_field p f)
+  end
+(* ---- gaussian appearance layer (src/gaussian.ml) ----
+   part | gaussian(spacing=, opacity=) samples the settled
+   mesh into a bound gaussian layer (UV texture colour when
+   the part has one, else part colour).  gaussian_save /
+   gaussian_preview / gaussian_lowpoly operate on the layer;
+   load_gaussian("x.ply") makes a layer-only part.
+   Preview modes: "mesh" | "gaussian" | "hybrid", same scene
+   camera, PNG out.  Lowpoly extracts the density iso-surface
+   into a clay field, so sculpt/carve work on it directly. *)
+and gauss_colour_fn p (m : Mesh.mesh) =
+  let base =
+    let (r, g, b) = p.color in Math.v3 r g b in
+  match p.tex, p.uv with
+  | Some path, Some uv ->
+      let (w, h, px) = load_picture ~srgb:true path in
+      let uv_arr = Array.of_list uv in
+      let tri_uv = ref [] and corner = ref 0 in
+      List.iter (fun f ->
+        let n = List.length f in
+        if n >= 3 && !corner + n <= Array.length uv_arr then begin
+          let a = uv_arr.(!corner) in
+          for k = 1 to n - 2 do
+            tri_uv := (a, uv_arr.(!corner + k),
+                       uv_arr.(!corner + k + 1)) :: !tri_uv
+          done
+        end;
+        corner := !corner + n) m.Mesh.faces;
+      let tri_uv = Array.of_list (List.rev !tri_uv) in
+      (fun ti (w0, w1, w2) ->
+        if ti >= Array.length tri_uv then base
+        else begin
+          let ((u0, v0), (u1, v1), (u2, v2)) = tri_uv.(ti) in
+          let u = w0 *. u0 +. w1 *. u1 +. w2 *. u2 in
+          let v = w0 *. v0 +. w1 *. v1 +. w2 *. v2 in
+          let x = int_of_float ((u -. floor u) *. float_of_int w)
+                  mod w in
+          let y = int_of_float
+              ((1. -. (v -. floor v)) *. float_of_int h) mod h in
+          px.(y * w + x)
+        end)
+  | _ -> (fun _ _ -> base)
+and gauss_apply op p args kwargs =
+  let need_gauss () =
+    match p.gauss with
+    | Some g -> g
+    | None -> failwith (Printf.sprintf
+        "%s: %s: part has no gaussian layer (run gaussian() or \
+         load_gaussian() first)" (pos_str !call_at) op) in
+  let str_arg name =
+    match args with
+    | VStr s :: _ -> s
+    | _ -> (match kw kwargs name VNone with
+            | VStr s -> s
+            | _ -> failwith (Printf.sprintf
+                "%s: %s: needs a path string" (pos_str !call_at) op)) in
+  try
+    match op with
+    | "gaussian" ->
+        let p = settle_part p in
+        (match p.mesh with
+         | None | Some { Mesh.faces = []; _ } ->
+             failwith (Printf.sprintf
+               "%s: gaussian: needs a nonempty part"
+               (pos_str !call_at))
+         | Some m ->
+             let (lo, hi) = Mesh.bbox m in
+             let diag = Math.len (Math.sub hi lo) in
+             let spacing = kwnum kwargs "spacing" (diag /. 160.) in
+             let opacity = kwnum kwargs "opacity" 0.9 in
+             let g = Gaussian.sample_mesh m ~spacing ~opacity
+                 ~colour_fn:(gauss_colour_fn p m)
+                 ~bind_version:(List.length m.Mesh.faces) in
+             scene.log <- scene.log @ [Printf.sprintf
+               "gaussian: %s" (Gaussian.report g)];
+             VPart { p with gauss = Some g })
+    | "gaussian_save" ->
+        let g = need_gauss () in
+        let path = str_arg "path" in
+        Gaussian.save_ply g path;
+        scene.log <- scene.log @ [Printf.sprintf
+          "gaussian_save: %s (%s)" path (Gaussian.report g)];
+        VPart p
+    | "gaussian_preview" ->
+        let g = need_gauss () in
+        let path = str_arg "path" in
+        let mode = match kw kwargs "mode" VNone with
+          | VStr s -> s | _ -> "gaussian" in
+        if not (List.mem mode ["mesh"; "gaussian"; "hybrid"]) then
+          failwith (Printf.sprintf
+            "%s: gaussian_preview: mode must be mesh, gaussian or hybrid"
+            (pos_str !call_at));
+        let (w, h) = match kw kwargs "size" VNone with
+          | VVec (w, h, _) -> (int_of_float w, int_of_float h)
+          | _ -> (int_of_float (kwnum kwargs "w" 640.),
+                  int_of_float (kwnum kwargs "h" 480.)) in
+        if w < 1 || h < 1 || w > 8192 || h > 8192 then
+          failwith (Printf.sprintf
+            "%s: gaussian_preview: size out of range"
+            (pos_str !call_at));
+        let threads = int_of_float (kwnum kwargs "threads" 8.) in
+        let cam = Gaussian.camera_of
+            ~pos:(let (x, y, z) = scene.cam_at in Math.v3 x y z)
+            ~look:(let (x, y, z) = scene.cam_look in Math.v3 x y z)
+            ~fov_deg:scene.fov
+            ~ortho_h:(if scene.cam_ortho then scene.cam_ortho_h
+                      else 0.)
+            ~h in
+        let bg = Math.v3 0.12 0.12 0.14 in
+        let t0 = Unix.gettimeofday () in
+        let img =
+          if mode = "gaussian" then
+            Gaussian.render g cam ~w ~h ~bg ~threads
+          else begin
+            let p = settle_part p in
+            match p.mesh with
+            | None | Some { Mesh.faces = []; _ } ->
+                failwith (Printf.sprintf
+                  "%s: gaussian_preview: %s mode needs a mesh"
+                  (pos_str !call_at) mode)
+            | Some m ->
+                let colour_fn = gauss_colour_fn p m in
+                let (img, depth) = Gaussian.raster_mesh m cam ~w ~h
+                    ~bg ~colour_fn:(fun ti -> colour_fn ti
+                                      (1. /. 3., 1. /. 3., 1. /. 3.)) in
+                if mode = "hybrid" then begin
+                  let tol = kwnum kwargs "tol" 0. in
+                  Gaussian.render_into g cam ~w ~h ~bg ~threads
+                    ~img ~depth ~tol
+                end;
+                img
+          end in
+        (* linear -> sRGB bytes for the PNG, via a 256 LUT *)
+        let lut = Array.init 256 (fun i ->
+          int_of_float
+            (Gaussian.srgb_of_linear (float_of_int i /. 255.)
+             *. 255. +. 0.5)) in
+        for i = 0 to w * h - 1 do
+          for k = 0 to 2 do
+            Bytes.set_uint8 img (i * 4 + k)
+              lut.(Bytes.get_uint8 img (i * 4 + k))
+          done
+        done;
+        let oc = open_out_bin path in
+        output_bytes oc
+          (Bytes.of_string (Export.png w h 4 (Bytes.to_string img)));
+        close_out oc;
+        scene.log <- scene.log @ [Printf.sprintf
+          "gaussian_preview: %s mode=%s %dx%d %.1fms" path mode w h
+          ((Unix.gettimeofday () -. t0) *. 1000.)];
+        VPart p
+    | "gaussian_lowpoly" ->
+        let g = need_gauss () in
+        let (lo, hi) = Gaussian.bbox g in
+        let diag = Math.len (Math.sub hi lo) in
+        let cell = kwnum kwargs "cell" (diag /. 72.) in
+        let iso = kwnum kwargs "iso" 0. in
+        let (m, f, chk, iso_used) = Gaussian.lowpoly g ~cell ~iso in
+        scene.log <- scene.log @ [Printf.sprintf
+          "gaussian_lowpoly: cell=%g iso=%g %s" cell iso_used
+          (Gaussian.check_string chk)];
+        (* register the clay field so sculpt inherits this
+           cell (P0-A) and zero-strength stays identity *)
+        clay_field_cache := (m, f)
+          :: List.filter (fun (m0, _) -> not (m0 == m))
+               !clay_field_cache;
+        VPart (part_with_mesh_soup
+                 { p with sdf = (fun pt -> Sculpt.sample f pt);
+                          inst_src = None; skin = [];
+                          skin_bind = None }
+                 m None)
+    | _ -> failwith ("gaussian: unknown op " ^ op)
+  with Invalid_argument msg ->
+    failwith (pos_str !call_at ^ ": " ^ msg)
 (* ---- head unwrap maps: heightmap() / texture() ----
    True cylindrical unwrap around the head axis (face -y,
    z up), not front projection: azimuth theta = atan2(x,-y)
@@ -3180,7 +3544,25 @@ and heightmap_apply p args kwargs =
   let path = map_path "heightmap" args kwargs "path" in
   let amp = kwnum kwargs "amp" 0.16 in
   let neutral = kwnum kwargs "neutral" 0.52 in
-  let (w, h, px) = load_picture ~srgb:false path in
+  (* height is linear: keep both bytes of 16-bit PNGs *)
+  let (w, h, read) =
+    let data =
+      try
+        let ic = open_in_bin path in
+        let len = in_channel_length ic in
+        let data = Bytes.create len in
+        really_input ic data 0 len; close_in ic; data
+      with Sys_error _ ->
+        failwith (Printf.sprintf
+          "can't read the picture %s: No such file or directory (os error 2)"
+          path) in
+    match load_png ~height16:true data with
+    | Some (w, h, red) ->
+        (w, h, fun i ->
+          float_of_int (Bytes.get_uint16_be red (2 * i)) /. 65535.)
+    | None ->
+        let (w, h, px) = load_picture ~srgb:false path in
+        (w, h, fun i -> px.(i).Math.x) in
   let sample u v =
     let fx = (u -. floor u) *. float_of_int w -. 0.5 in
     let fy = v *. float_of_int h -. 0.5 in
@@ -3189,7 +3571,7 @@ and heightmap_apply p args kwargs =
     let at xx yy =
       let xx = ((xx mod w) + w) mod w in
       let yy = max 0 (min (h - 1) yy) in
-      (px.(yy * w + xx)).Math.x in
+      read (yy * w + xx) in
     (at x0 y0 *. (1. -. tx) +. at (x0+1) y0 *. tx) *. (1. -. ty)
     +. (at x0 (y0+1) *. (1. -. tx) +. at (x0+1) (y0+1) *. tx) *. ty in
   let f = clay_field_of_part "heightmap" p kwargs in
@@ -3871,6 +4253,137 @@ and roughen_mesh (m : Mesh.mesh) by scale seed octaves n =
                  octaves in
       Math.add p (Math.mul (Math.norm normals.(i))
                     (by *. (nz *. 2. -. 1.)))) o.Mesh.verts }
+(* Procedural cloth/leather wrinkles: real geometry displacement
+   (subdivided, along vertex normals + drape/pinch tangents),
+   not a bump fake. kind: duvet|drape, curtain, cushion (seam
+   groove + centre puff), pillow (pinch corners), leather
+   (crease lines), fabric (directional folds). amp in metres,
+   freq folds per metre, seed varies phase. *)
+and wrinkle_mesh (m : Mesh.mesh) kind amp freq seed subdivs =
+  let (tv, ts) = Mesh.tri_mesh m in
+  let (lo, hi) = Mesh.bbox m in
+  let span = Math.sub hi lo in
+  let diag = max (Math.len span) 1e-9 in
+  let o =
+    if subdivs > 0 then begin
+      let long = longest_edge tv ts in
+      let k = ceil (long *. float subdivs /. diag) in
+      let most = sqrt (260000. /. float (max 1 (List.length ts))) in
+      deform_grid m tv ts
+        (int_of_float (clamp k 1. (max most 1.)))
+        (diag *. 1e-9)
+    end else m in
+  let normals = Array.make (Array.length o.Mesh.verts) Math.zero in
+  List.iter (fun f ->
+    let d = Mesh.face_normal o f in
+    List.iter (fun v -> normals.(v) <- Math.add normals.(v) d) f)
+    o.Mesh.faces;
+  let ctr = Math.mul (Math.add lo hi) 0.5 in
+  let thin = (* thinnest axis index *)
+    if span.Math.x <= span.Math.y && span.Math.x <= span.Math.z then 0
+    else if span.Math.y <= span.Math.z then 1 else 2 in
+  let comp (q : Math.v3) i =
+    if i = 0 then q.Math.x else if i = 1 then q.Math.y else q.Math.z in
+  let gauss x = exp (-. x *. x) in
+  let sharp s = if s >= 0. then s ** 0.65 else -. ((-.s) ** 0.65) in
+  { o with Mesh.verts = Array.mapi (fun i q ->
+      let n = Math.norm normals.(i) in
+      let u = (q.Math.x -. lo.Math.x) /. max span.Math.x 1e-9
+      and v = (q.Math.y -. lo.Math.y) /. max span.Math.y 1e-9
+      and w = (q.Math.z -. lo.Math.z) /. max span.Math.z 1e-9 in
+      let nz a b c = fbm (Math.v3 (a +. seed *. 13.7)
+                                  (b +. seed *. 7.1)
+                                  (c +. seed *. 3.3)) 3 in
+      let (d, tang) = match kind with
+        | "duvet" | "drape" ->
+            let phase = q.Math.x *. freq
+                        +. 1.6 *. nz (q.Math.x*.1.8) (q.Math.y*.1.8) 0. in
+            let fold = sharp (sin (2. *. Float.pi *. phase)) in
+            let side = sharp (sin (2. *. Float.pi
+                                   *. (q.Math.x *. freq *. 1.15
+                                       +. 0.8 *. nz q.Math.x 0. q.Math.z))) in
+            let mask_top = clamp ((n.Math.z -. 0.1) /. 0.6) 0. 1. in
+            let mask_side = clamp ((abs_float n.Math.y -. 0.2) /. 0.6)
+                              0. 1. in
+            let d = amp *. (mask_top *. (0.8 *. fold
+                              +. 0.7 *. (nz (q.Math.x*.3.2)
+                                            (q.Math.y*.3.2) 1. -. 0.5))
+                            +. mask_side *. 0.9 *. side
+                            +. 0.25 *. (nz (q.Math.x*.5.) (q.Math.y*.5.)
+                                           q.Math.z -. 0.5)) in
+            (* hem sag at the front edge *)
+            let sag = if v < 0.14
+                      then amp *. 1.6 *. (0.14 -. v) /. 0.14
+                           *. (0.6 +. 0.4 *. fold) else 0. in
+            (d, Math.v3 0. 0. (-.sag))
+        | "curtain" ->
+            let ph = q.Math.x *. freq
+                     +. 0.35 *. sin (q.Math.z *. 1.7 +. seed) in
+            let fold = sharp (sin (2. *. Float.pi *. ph)) in
+            let hang = 0.45 +. 0.55 *. (1. -. w) in
+            (amp *. fold *. hang
+             +. amp *. 0.3 *. (nz (q.Math.x*.4.) 0. q.Math.z -. 0.5),
+             Math.v3 (amp *. 0.35 *. cos (2. *. Float.pi *. ph)
+                      *. hang) 0. 0.)
+        | "cushion" ->
+            (* seam groove inset from the perimeter of the two
+               wide axes + centre puff + corner pull wrinkles *)
+            let (ua, ub) = if thin = 2 then (u, v)
+                           else if thin = 1 then (u, w) else (v, w) in
+            let e = min (min ua (1. -. ua)) (min ub (1. -. ub)) in
+            let seam = gauss ((e -. 0.075) /. 0.028) in
+            let puff = sin (Float.pi *. ua) *. sin (Float.pi *. ub) in
+            let corner = gauss ((ua -. ub) /. 0.07)
+                         +. gauss ((ua +. ub -. 1.) /. 0.07) in
+            (amp *. (0.9 *. puff -. 1.15 *. seam
+                     -. 0.35 *. corner *. puff
+                     +. 0.3 *. (nz (q.Math.x*.6.) (q.Math.y*.6.)
+                                   q.Math.z -. 0.5)),
+             Math.zero)
+        | "pillow" ->
+            let (ua, ub) = if thin = 2 then (u, v)
+                           else if thin = 1 then (u, w) else (v, w) in
+            let pa = abs_float (2. *. ua -. 1.)
+            and pb = abs_float (2. *. ub -. 1.) in
+            let pinch = min 1. (pa ** 8. +. pb ** 8.) in
+            let puff = sin (Float.pi *. ua) *. sin (Float.pi *. ub) in
+            let crease = gauss ((ua -. ub) /. 0.055)
+                         +. gauss ((ua +. ub -. 1.) /. 0.055) in
+            let d = amp *. (1.1 *. puff -. 0.5 *. crease *. pinch
+                            +. 0.35 *. (nz (q.Math.x*.5.) (q.Math.y*.5.)
+                                           q.Math.z -. 0.5)) in
+            (* pull pinched corners toward the mid-plane *)
+            let tc = comp ctr thin and qc = comp q thin in
+            let pull = (tc -. qc) *. 0.62 *. pinch in
+            let tang = if thin = 0 then Math.v3 pull 0. 0.
+                       else if thin = 1 then Math.v3 0. pull 0.
+                       else Math.v3 0. 0. pull in
+            (d, tang)
+        | "leather" | "crease" ->
+            let creases = ref 0. in
+            for k = 0 to 4 do
+              let th = (hash3 (Int64.of_int k)
+                              (Int64.of_float (seed *. 10.)) 3L)
+                       *. Float.pi in
+              let off = hash3 (Int64.of_int (k + 9))
+                              (Int64.of_float (seed *. 10.)) 5L in
+              let s = (q.Math.x *. cos th +. q.Math.z *. sin th)
+                      *. freq -. off *. 2. in
+              creases := !creases +. gauss (s /. 0.16)
+            done;
+            (-. amp *. min 1.2 !creases
+             +. amp *. 0.35 *. (nz (q.Math.x*.7.) (q.Math.y*.7.)
+                                   q.Math.z -. 0.5),
+             Math.zero)
+        | _ -> (* fabric directional folds *)
+            let ph = q.Math.x *. freq
+                     +. 1.2 *. nz (q.Math.x*.2.5) (q.Math.y*.2.5) 0. in
+            (amp *. (0.8 *. sharp (sin (2. *. Float.pi *. ph))
+                     +. 0.5 *. (nz (q.Math.x*.4.) (q.Math.y*.4.)
+                                   q.Math.z -. 0.5)),
+             Math.zero)
+      in
+      Math.add (Math.add q (Math.mul n d)) tang) o.Mesh.verts }
 (* ops.rt remesh, on Blend's copied voxel_sweep/separate_cells/
    surface_net and Ops.cap_openings (csg.rt): an open part's
    boundary loops are capped with centroid fans before voting,
@@ -4088,6 +4601,16 @@ and shape_transform kwargs (v : value) : value =
   | _ -> VPart p
 
 and part_stats (p : part) =
+  (* upstream volume/bbox: exact mesh values (1.3.2 volume
+     about a mesh vertex); SDF octree only mesh-less *)
+  let p = settle_part p in
+  match p.mesh with
+  | Some m when m.Mesh.faces <> [] ->
+    let (lo, hi) = Mesh.bbox m in
+    (Mesh.volume m,
+     (lo.Math.x, lo.Math.y, lo.Math.z),
+     (hi.Math.x, hi.Math.y, hi.Math.z))
+  | _ ->
   let vol = ref 0. in
   let mn = ref (1e9,1e9,1e9) and mx = ref (-1e9,-1e9,-1e9) in
   let calls = ref 0 in
@@ -4887,6 +5410,23 @@ and call name (args, kwargs) : value =
   | ("sculpt" | "carve" | "heightmap" | "texture" as op),
       (VPart _ as part) :: rest ->
       apply_pipe op part (rest, kwargs)
+  | ("gaussian" | "gaussian_save" | "gaussian_preview"
+     | "gaussian_lowpoly" as op), (VPart _ as part) :: rest ->
+      apply_pipe op part (rest, kwargs)
+  | ("gaussian" | "gaussian_save" | "gaussian_preview"
+     | "gaussian_lowpoly" as op), _ ->
+      failwith (Printf.sprintf
+        "%s: %s: missing mesh argument 'part' (use part | %s(...))"
+        (pos_str !call_at) op op)
+  | "load_gaussian", [VStr path] ->
+      (match Gaussian.load_ply path with
+       | Error msg -> failwith (pos_str !call_at ^ ": " ^ msg)
+       | Ok g ->
+           scene.log <- scene.log @ [Printf.sprintf
+             "load_gaussian: %s (%s)" path (Gaussian.report g)];
+           (match mk_part (fun _ -> 1e9) with
+            | VPart p -> VPart { p with gauss = Some g }
+            | v -> v))
   | ("sculpt" | "carve" | "heightmap" | "texture" as op), _ ->
       failwith (Printf.sprintf
         "%s: %s: missing mesh argument 'part' (use part | %s(...))"
@@ -5285,7 +5825,7 @@ and call name (args, kwargs) : value =
       (* upstream mesh.rt sample_path: intervals total, cubic *)
       let n = match args with
         | [_; VNum n] -> int_of_float n
-        | _ -> int_of_float (kwnum kwargs "segs" 24.) in
+        | _ -> int_of_float (kwnum kwargs "segs" 64.) in
       let path = Array.of_list
         (List.map (fun (x,y,z) -> Math.v3 x y z) pts) in
       let last = Array.length path - 1 in
@@ -5832,11 +6372,11 @@ and call name (args, kwargs) : value =
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
       value_of_loops (Flat.rect2d ~at:at2
-        ~r:(kwnum kwargs "r" 0.) ~segs:(int_of_float (kwnum kwargs "segs" 8.)) w h)
+        ~r:(kwnum kwargs "r" 0.) ~segs:(int_of_float (kwnum kwargs "segs" 32.)) w h)
   | "circle2d", [VNum r] ->
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
-      value_of_loops (Flat.circle2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 32.)) r)
+      value_of_loops (Flat.circle2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 64.)) r)
   | "smooth", _ ->
       (match args with
        | (VPart _ | VItems _ | VList []) as base :: rest ->
@@ -5895,7 +6435,7 @@ and call name (args, kwargs) : value =
   | "fillet2d", [sketch; VNum r] ->
       (match loops_of_value sketch with
        | Some ls -> value_of_loops
-           (Flat.fillet2d ~segs:(int_of_float (kwnum kwargs "segs" 6.)) r ls)
+           (Flat.fillet2d ~segs:(int_of_float (kwnum kwargs "segs" 24.)) r ls)
        | None -> failwith "fillet2d: 'points' must be a sketch")
   | "chamfer2d", [sketch; VNum d] ->
       (match loops_of_value sketch with
@@ -5907,7 +6447,7 @@ and call name (args, kwargs) : value =
            let join = match kw kwargs "join" VNone with
              | VStr "round" -> `Round | _ -> `Miter in
            value_of_loops (Flat.offset2d ~join
-             ~segs:(int_of_float (kwnum kwargs "segs" 6.)) d ls)
+             ~segs:(int_of_float (kwnum kwargs "segs" 24.)) d ls)
        | None -> failwith "offset2d: 'points' must be a sketch")
   | "union2d", [a; b] ->
       (match loops_of_value a, loops_of_value b with
@@ -5949,18 +6489,29 @@ and call name (args, kwargs) : value =
   | "ellipse2d", [VNum rx; VNum ry] ->
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
-      value_of_loops (Flat.ellipse2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 32.)) rx ry)
+      value_of_loops (Flat.ellipse2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 64.)) rx ry)
   | "slot2d", [VNum l; VNum w] ->
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
-      value_of_loops (Flat.slot2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 16.)) l w)
+      value_of_loops (Flat.slot2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 48.)) l w)
+  | "arch2d", [VNum hw; VNum spring; VNum top] ->
+      (* arch opening loop: straight legs + elliptical arc,
+         72 segments by default (was 5 hand points = polygon) *)
+      let segs = max 8 (int_of_float (kwnum kwargs "segs" 72.)) in
+      if hw <= 0. || top <= spring || spring < 0. then
+        failwith "arch2d: need half_w > 0 and top > spring >= 0";
+      let rise = top -. spring in
+      let arc = List.init (segs + 1) (fun i ->
+        let a = Float.pi *. float_of_int i /. float_of_int segs in
+        (-. hw *. cos a, spring +. rise *. sin a, 0.)) in
+      VList ((-.hw, 0., 0.) :: arc @ [(hw, 0., 0.)])
   | "regpoly2d", [VNum n; VNum rad] ->
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
       value_of_loops (Flat.regpoly2d ~at:at2
         ~rot:(kwnum kwargs "rot" 0.) (int_of_float n) rad)
   | "bezier", [VList pts] ->
-      let segs = int_of_float (kwnum kwargs "segs" 24.) in
+      let segs = int_of_float (kwnum kwargs "segs" 64.) in
       let pts = Array.of_list pts in
       let m = Array.length pts in
       if m < 4 then VList (Array.to_list pts)
@@ -5983,7 +6534,7 @@ and call name (args, kwargs) : value =
       end
   | "nurbs", [VList pts] | "bspline", [VList pts] ->
       let degree = max 1 (min 5 (int_of_float (kwnum kwargs "degree" 3.))) in
-      let segs = int_of_float (kwnum kwargs "segs" 32.) in
+      let segs = int_of_float (kwnum kwargs "segs" 64.) in
       let weights = match kw kwargs "weights" VNone with
         | VItems l -> List.map num l | _ -> [] in
       let pts = Array.of_list pts in
@@ -6021,11 +6572,37 @@ and call name (args, kwargs) : value =
       VList (List.init (segs+1) (fun i ->
         eval (float_of_int i /. float_of_int segs)))
   | "load", [VStr path] | "import", [VStr path] ->
+      (* upstream cli load_file error wording *)
+      let lower = String.lowercase_ascii path in
+      let supported =
+        List.exists (fun suf -> Filename.check_suffix lower suf)
+          [".stl"; ".obj"; ".ply"; ".off"; ".3mf"; ".glb";
+           ".gltf"] in
+      if not supported then
+        failwith ("unsupported mesh format: " ^ path);
       let loaded =
         try Read.load_file path
-        with Sys_error msg -> failwith ("load: " ^ msg) in
-      if loaded.Read.bad then
-        failwith ("load: " ^ path ^ ": " ^ loaded.Read.why);
+        with Sys_error msg ->
+          let detail =
+            if String.length msg >= 18
+               && (let i = ref 0 in
+                   while !i + 18 <= String.length msg
+                         && String.sub msg !i 18
+                            <> "No such file or di" do
+                     incr i
+                   done;
+                   !i + 18 <= String.length msg)
+            then "No such file or directory (os error 2)"
+            else msg in
+          failwith ("reading " ^ path ^ ": " ^ detail) in
+      if loaded.Read.bad || loaded.Read.parts = [] then
+        failwith (path
+          ^ (if loaded.Read.why = "" then
+               ": the file is empty, broken or cut short"
+             else if String.length loaded.Read.why > 0
+                     && loaded.Read.why.[0] = ':'
+             then loaded.Read.why
+             else ": " ^ loaded.Read.why));
       (* Read.part carries no material name yet; recover glTF
          material names (upstream read.rt m.name) from the file *)
       let mat_names =
@@ -6089,6 +6666,15 @@ and call name (args, kwargs) : value =
             let m = turn rp.Read.mesh in
             List.iter2 (fun f fuv ->
               let corners = List.combine f fuv in
+              (* upstream 1.3.2 uv::face: warped quad fan
+                 rotated as tri_mesh cuts it *)
+              let corners =
+                match corners with
+                | a :: rest
+                  when List.length corners = 4
+                       && Mesh.quad_split m f = 2 ->
+                  rest @ [a]
+                | _ -> corners in
               match corners with
               | (a, ua) :: rest ->
                   let rec fan = function
@@ -6128,7 +6714,10 @@ and call name (args, kwargs) : value =
         let to_ = match kw kwargs "to" VNone with
           | VStr u -> u | _ -> from in
         let k = Export.unit_mm from /. Export.unit_mm to_ in
-        List.iteri (fun pi (rp : Read.part) ->
+        (* scene.parts is newest-first; insert in reverse so
+           report order is file order, as upstream *)
+        List.iteri (fun ri (rp : Read.part) ->
+          let pi = List.length loaded.Read.parts - 1 - ri in
           let m = Mesh.cleanup (turn rp.Read.mesh) in
           let m = if k = 1. then m else
             { m with Mesh.verts = Array.map (fun q ->
@@ -6151,7 +6740,7 @@ and call name (args, kwargs) : value =
                 :: scene.parts;
               Hashtbl.replace parts_name_set rp.Read.name ();
               scene.placements <- None :: scene.placements
-          | _ -> ()) loaded.Read.parts;
+          | _ -> ()) (List.rev loaded.Read.parts);
         scene.unit <- to_;
         VNone
       end else begin
@@ -6196,8 +6785,12 @@ and call name (args, kwargs) : value =
       let tris_list = List.filter (fun (a,b,c) ->
         vlen (vcross (vsub b a) (vsub c a)) > 1e-9) !tris in
       tris := tris_list;
-      let signed_vol = List.fold_left (fun acc (a,b,c) ->
-        acc +. vdot a (vcross b c) /. 6.) 0. !tris in
+      let signed_vol =
+        let o = match !tris with (a,_,_) :: _ -> a
+                | [] -> (0.,0.,0.) in
+        List.fold_left (fun acc (a,b,c) ->
+          acc +. vdot (vsub a o) (vcross (vsub b a) (vsub c a))
+                 /. 6.) 0. !tris in
       let flip = if signed_vol < 0. then -1. else 1. in
       let tris = Array.of_list !tris in
       if Array.length tris = 0 then
@@ -6339,7 +6932,7 @@ and call name (args, kwargs) : value =
       let r_major = kwnum kwargs "r_major" (1.15 *. r_minor) in
       let pitch = kwnum kwargs "pitch" (0.3 *. r_minor) in
       let turns = kwnum kwargs "turns" 4. in
-      let segs = int_of_float (kwnum kwargs "segs" 28.) in
+      let segs = int_of_float (kwnum kwargs "segs" 64.) in
       let rc = (r_minor +. r_major) /. 2. in
       let rt = (r_major -. r_minor) /. 2. in
       let total = int_of_float (turns *. float_of_int segs) in
@@ -6393,7 +6986,7 @@ and call name (args, kwargs) : value =
       let start = kwnum kwargs "start" (-90.) *. Float.pi/.180. in
       let finish = kwnum kwargs "end" 90. *. Float.pi/.180. in
       let r = kwnum kwargs "r" 0.08 in
-      let n = int_of_float (kwnum kwargs "segs" 24.) in
+      let n = int_of_float (kwnum kwargs "segs" 64.) in
       let pts = List.init (n+1) (fun i ->
         let a = start +. (finish-.start)*.float_of_int i/.float_of_int n in
         (cx+.rx*.cos a, cy, cz+.rz*.sin a)) in
@@ -6491,22 +7084,22 @@ and call name (args, kwargs) : value =
   | "cyl", [r;h;VNum sg] ->
       call "cyl" ([r;h], ("segs", VNum sg) :: kwargs)
   | "cyl", [r;h] ->
-      let segs = int_of_float (kwnum kwargs "segs" 32.) in
+      let segs = int_of_float (kwnum kwargs "segs" 64.) in
       let v = mk_mesh_part (sd_cyl (num r) (num h))
                 (Mesh.make_cyl (num r) (num h) segs) in
       shape v
   | "cone", [r0;r1;h] ->
-      let segs = int_of_float (kwnum kwargs "segs" 32.) in
+      let segs = int_of_float (kwnum kwargs "segs" 64.) in
       shape (mk_mesh_part (sd_cone (num r0) (num r1) (num h))
                 (Mesh.make_cone (num r0) (num r1) (num h) segs))
-  | "pipe", [ro;ri;h] -> shape (mk_mesh_part (sd_pipe (num ro) (num ri) (num h)) (Mesh.make_pipe (num ro) (num ri) (num h) (int_of_float (kwnum kwargs "segs" 32.))))
+  | "pipe", [ro;ri;h] -> shape (mk_mesh_part (sd_pipe (num ro) (num ri) (num h)) (Mesh.make_pipe (num ro) (num ri) (num h) (int_of_float (kwnum kwargs "segs" 64.))))
   | "sphere", [r] ->
-      let segs = max 4 (int_of_float (kwnum kwargs "segs" 32.)) in
+      let segs = max 4 (int_of_float (kwnum kwargs "segs" 64.)) in
       let rings = max 3 (int_of_float
         (kwnum kwargs "rings" (float_of_int (Mesh.default_rings segs)))) in
       shape (mk_mesh_part (sd_sphere (num r))
                 (Mesh.make_sphere (num r) segs rings))
-  | "torus", [big;small] -> shape (mk_mesh_part (sd_torus_xz (num big) (num small)) (Mesh.make_torus (num big) (num small) (int_of_float (kwnum kwargs "segs" 32.)) (int_of_float (kwnum kwargs "rings" 16.))))
+  | "torus", [big;small] -> shape (mk_mesh_part (sd_torus_xz (num big) (num small)) (Mesh.make_torus (num big) (num small) (int_of_float (kwnum kwargs "segs" 64.)) (int_of_float (kwnum kwargs "rings" 32.))))
   | "plane", [a;b] ->
       let t = kwnum kwargs "t" 0.001 in
       shape (mk_mesh_part (sd_box (num a/.2., num b/.2., t/.2.))
@@ -6547,6 +7140,152 @@ and call name (args, kwargs) : value =
             sheet_cache := (rows, t, wrap, m) :: !sheet_cache;
           m in
       shape (mk_mesh_part (sd_segments_indexed !segs) mesh)
+  | "plant", _ ->
+      (* Procedural plant: recursive branch skeleton (one merged
+         tube mesh) + ONE leaf geometry instanced hundreds of
+         times via inst_src (shared tris, per-copy transform +
+         4 colour variants). No balloon spheres. *)
+      let (ax, ay, az) = match kw kwargs "at" VNone with
+        | VVec v -> v | _ -> (0., 0., 0.) in
+      let height = kwnum kwargs "height" 1.6 in
+      let nleaf = int_of_float (kwnum kwargs "leaves" 500.) in
+      let leaf_len = kwnum kwargs "leaf" 0.15 in
+      let spread = kwnum kwargs "spread" 0.5 in
+      let seed = kwnum kwargs "seed" 1. in
+      if height <= 0. || leaf_len <= 0. || spread <= 0.
+         || nleaf < 1 || nleaf > 20000 then
+        failwith (pos_str !call_at
+          ^ ": plant needs height/leaf/spread > 0, leaves 1..20000");
+      let base = match kw kwargs "name" VNone with
+        | VStr nm -> nm
+        | _ -> (match kw kwargs "_n" VNone with
+                | VStr nm -> nm | _ -> "plant") in
+      let rng = ref (Int64.of_float (seed *. 2654435761. +. 97.)) in
+      let rnd () =
+        rng := Int64.mul !rng 6364136223846793005L;
+        rng := Int64.add !rng 1442695040888963407L;
+        float_of_int (Int64.to_int
+          (Int64.shift_right_logical !rng 40)) /. 16777216. in
+      (* branch skeleton: recursive, collect leaf anchors *)
+      let anchors = ref [] in
+      let branches = ref [] in
+      let rec grow pos dir len rad depth =
+        let bend = Math.v3 (rnd () -. 0.5) (rnd () -. 0.5)
+                           (rnd () -. 0.3) in
+        let dir2 = Math.norm (Math.add dir
+                                (Math.mul bend (0.35 +. 0.1 *. float depth))) in
+        let mid = Math.add pos (Math.mul dir2 (len *. 0.55)) in
+        let tip = Math.add pos (Math.mul dir2 len) in
+        branches := (pos, mid, tip, rad) :: !branches;
+        if depth >= 4 || len < height *. 0.06 then
+          anchors := (tip, dir2) :: !anchors
+        else begin
+          let kids = if depth = 0 then 3
+                     else 2 + (if rnd () < 0.4 then 1 else 0) in
+          for _ = 1 to kids do
+            let a = rnd () *. 2. *. Float.pi in
+            let tilt = (0.35 +. 0.45 *. rnd ()) *. spread *. 2. in
+            let side = Math.norm (Math.cross dir2
+                                    (Math.v3 (cos a) (sin a) 0.3)) in
+            let nd = Math.norm (Math.add
+                       (Math.mul dir2 (cos tilt))
+                       (Math.mul side (sin tilt))) in
+            grow tip nd (len *. (0.62 +. 0.18 *. rnd ()))
+                 (rad *. 0.62) (depth + 1)
+          done;
+          if depth >= 2 then
+            anchors := (mid, dir2) :: !anchors
+        end in
+      grow (Math.v3 ax ay az) (Math.v3 0.02 0. 1.)
+           (height *. 0.42) (height *. 0.016) 0;
+      let trunk_mesh = Mesh.append_many (List.map
+        (fun (a, b, c, rad) ->
+           Mesh.tube [a; b; c] [rad; rad *. 0.8; rad *. 0.55] 6)
+        !branches) in
+      let trunk_col = match kw kwargs "trunk" VNone with
+        | VVec v -> v | _ -> (0.30, 0.24, 0.19) in
+      let mk_part mesh col col2 shader =
+        let src = mk_mesh_part (fun _ -> 1e9) mesh in
+        match src with
+        | VPart pp -> { pp with color = col; color2 = col2;
+                                shader; shader_scale = 9.;
+                                bump = 0.45; rough = 0.55;
+                                smooth_angle = 55. }
+        | _ -> assert false in
+      set_part (base ^ "_trunk")
+        (mk_part trunk_mesh trunk_col (0.18, 0.14, 0.11) "wood");
+      (* one leaf geometry: pointed oval, folded midrib, curled
+         tip, double-sided (both windings) *)
+      let leaf_mesh =
+        let rows = 6 in
+        let verts = ref [] in
+        for i = 0 to rows do
+          let s = float i /. float rows in
+          let wdt = leaf_len *. 0.34 *. sin (Float.pi *. (0.12 +. 0.8 *. s))
+                    *. (1. -. 0.55 *. s *. s) in
+          let y = leaf_len *. s in
+          let curl = leaf_len *. (0.16 *. s -. 0.30 *. s *. s) in
+          verts := Math.v3 (-.wdt) y curl
+                   :: Math.v3 0. y (curl +. leaf_len *. 0.05)
+                   :: Math.v3 wdt y curl :: !verts
+        done;
+        let verts = Array.of_list (List.rev !verts) in
+        let faces = ref [] in
+        for i = 0 to rows - 1 do
+          let a = i * 3 in
+          faces := [a; a+1; a+4; a+3] :: [a+1; a+2; a+5; a+4]
+                   :: [a+3; a+4; a+1; a] :: [a+4; a+5; a+2; a+1]
+                   :: !faces
+        done;
+        { Mesh.verts; faces = !faces } in
+      let leaf_cols = match kw kwargs "color" VNone with
+        | VVec (r, g, b) ->
+            [| (r,g,b); (r*.0.8,g*.0.85,b*.0.8);
+               (r*.1.25,g*.1.2,b); (r*.0.65,g*.0.7,b*.0.65) |]
+        | _ -> [| (0.13,0.30,0.11); (0.10,0.24,0.09);
+                  (0.18,0.38,0.14); (0.08,0.19,0.07) |] in
+      let srcs = Array.map (fun c ->
+        mk_part leaf_mesh c (0.05, 0.13, 0.05) "leaf") leaf_cols in
+      let anchors = Array.of_list !anchors in
+      let na = Array.length anchors in
+      for i = 0 to nleaf - 1 do
+        let (pos, bdir) = anchors.(i mod na) in
+        let jitter = Math.v3 ((rnd () -. 0.5) *. spread *. 0.55)
+                             ((rnd () -. 0.5) *. spread *. 0.55)
+                             ((rnd () -. 0.5) *. spread *. 0.4) in
+        let at = Math.add pos jitter in
+        let out = Math.norm (Math.add bdir
+                  (Math.v3 (rnd () -. 0.5) (rnd () -. 0.5)
+                           (rnd () *. 0.7 -. 0.15))) in
+        let droop = Math.norm (Math.add out
+                                (Math.v3 0. 0. (-. (0.25 +. 0.5 *. rnd ())))) in
+        let side0 = Math.cross droop (Math.v3 0. 0. 1.) in
+        let side = if Math.len side0 < 1e-6 then Math.v3 1. 0. 0.
+                   else Math.norm side0 in
+        let roll = (rnd () -. 0.5) *. 1.6 in
+        let nrm0 = Math.cross side droop in
+        let side2 = Math.norm (Math.add (Math.mul side (cos roll))
+                                        (Math.mul nrm0 (sin roll))) in
+        let nrm = Math.cross side2 droop in
+        let sc = 0.7 +. 0.65 *. rnd () in
+        let m = [| side2.Math.x *. sc; droop.Math.x *. sc;
+                   nrm.Math.x *. sc; at.Math.x;
+                   side2.Math.y *. sc; droop.Math.y *. sc;
+                   nrm.Math.y *. sc; at.Math.y;
+                   side2.Math.z *. sc; droop.Math.z *. sc;
+                   nrm.Math.z *. sc; at.Math.z |] in
+        let src = srcs.(i mod 4) in
+        let mesh = mesh_xform leaf_mesh (fun q ->
+          Math.v3 (m.(0)*.q.Math.x +. m.(1)*.q.Math.y
+                   +. m.(2)*.q.Math.z +. m.(3))
+                  (m.(4)*.q.Math.x +. m.(5)*.q.Math.y
+                   +. m.(6)*.q.Math.z +. m.(7))
+                  (m.(8)*.q.Math.x +. m.(9)*.q.Math.y
+                   +. m.(10)*.q.Math.z +. m.(11))) in
+        set_part (base ^ "_leaf_" ^ string_of_int i)
+          { src with mesh = Some mesh; inst_src = Some (src, m) }
+      done;
+      VNum (float_of_int nleaf)
   | "inst", [VPart p] ->
       let ats = match kw kwargs "at" VNone with
         | VList l when l <> [] -> l
@@ -6739,7 +7478,35 @@ and call name (args, kwargs) : value =
         failwith "extrude2d: nothing is inside these loops";
       shape (mk_mesh_part (loops_sdf ls z0 z1) mesh)
   | "revolve", [VList pts] ->
-      let pts = List.map (fun (r,z,_) -> (r,z)) pts in
+      (* lathe profile smoothed with Catmull-Rom (8 subdivisions
+         per span): vase foot/belly/shoulder/neck/lip read as
+         continuous curves, not straight facets. smooth=0 keeps
+         the raw polyline. *)
+      let raw = List.map (fun (r,z,_) -> (r,z)) pts in
+      let pts =
+        if kwnum kwargs "smooth" 1. = 0. || List.length raw < 3
+        then raw
+        else
+          let a = Array.of_list raw in
+          let n = Array.length a in
+          let get i = a.(max 0 (min (n-1) i)) in
+          let out = ref [a.(n-1)] in
+          for i = n - 2 downto 0 do
+            let (x0,y0) = get (i-1) and (x1,y1) = get i
+            and (x2,y2) = get (i+1) and (x3,y3) = get (i+2) in
+            for k = 7 downto 0 do
+              let s = float_of_int k /. 8. in
+              let cr p0 p1 p2 p3 =
+                0.5 *. (2. *. p1
+                        +. (-.p0 +. p2) *. s
+                        +. (2.*.p0 -. 5.*.p1 +. 4.*.p2 -. p3) *. s *. s
+                        +. (-.p0 +. 3.*.p1 -. 3.*.p2 +. p3)
+                           *. s *. s *. s) in
+              out := (max 0.0005 (cr x0 x1 x2 x3),
+                      cr y0 y1 y2 y3) :: !out
+            done
+          done;
+          !out in
       let sdf (x,y,z) =
         let q = (sqrt (x*.x+.y*.y), z) in
         let n = List.length pts in
@@ -6759,7 +7526,7 @@ and call name (args, kwargs) : value =
         !sign *. sqrt !d
       in
       shape (mk_mesh_part sdf
-                (Mesh.revolve pts (int_of_float (kwnum kwargs "segs" 32.)) 0.))
+                (Mesh.revolve pts (int_of_float (kwnum kwargs "segs" 64.)) 0.))
   | "tube", [VList pts; VNum r] ->
       call "tube" ([VList pts], ("r", VNum r) :: kwargs)
   | "tube", [VList pts; VItems radii] ->
@@ -6782,7 +7549,7 @@ and call name (args, kwargs) : value =
           (sx/.n, sy/.n, sz/.n) in
       let p = part_of (mk_mesh_part (fun pt ->
         List.fold_left (fun acc f -> min acc (f pt)) 1e9 fs)
-        (Mesh.tube (List.map (fun (x,y,z) -> Math.v3 x y z) pts) radii (max 6 (int_of_float (kwnum kwargs "segs" 12.))))) in
+        (Mesh.tube (List.map (fun (x,y,z) -> Math.v3 x y z) pts) radii (max 6 (int_of_float (kwnum kwargs "segs" 32.))))) in
       shape (VPart { p with tpos = mid })
   | "tube", [VList pts] ->
       (match kw kwargs "r" VNone with
@@ -6800,7 +7567,7 @@ and call name (args, kwargs) : value =
           (sx/.n, sy/.n, sz/.n) in
       let p = part_of (mk_mesh_part (sd_segments_indexed (segs pts))
         (Mesh.tube (List.map (fun (x,y,z) -> Math.v3 x y z) pts)
-           [r] (max 6 (int_of_float (kwnum kwargs "segs" 12.))))) in
+           [r] (max 6 (int_of_float (kwnum kwargs "segs" 32.))))) in
       shape (VPart { p with tpos = mid }))
   | "light", _ ->
       (* upstream lang.rt light: kind/at=[points]/dir|look/color/
@@ -6895,6 +7662,19 @@ and call name (args, kwargs) : value =
         [Printf.sprintf "vector2d %s: %s" name
            (String.concat " " paths)];
       VNone
+  | "gate", _ ->
+      (match kw kwargs "spec" VNone with
+       | VStr v -> scene.gate_spec <- v
+       | _ -> failwith "gate: spec=\"ref.txt\" required");
+      (match kw kwargs "ref" VNone with
+       | VStr v -> scene.gate_ref <- v | _ -> ());
+      (match kw kwargs "stage" VNone with
+       | VStr v ->
+           if Gate.stage_of_string v = None then
+             failwith ("gate: stage= expects sketch|coarse|detail|material|all, not " ^ v);
+           scene.gate_stage <- v
+       | _ -> ());
+      VNone
   | "render", _ ->
       (match kw kwargs "size" VNone with
        | VVec (w,h,_) -> scene.render_size <- (int_of_float w, int_of_float h);
@@ -6936,10 +7716,26 @@ and call name (args, kwargs) : value =
       scene.bloom_k <- kwnum kwargs "bloom" scene.bloom_k;
       scene.seed <- int_of_float (kwnum kwargs "seed" (float_of_int scene.seed));
       (match kw kwargs "fast" VNone with
-       | VNum d -> scene.fast <- d <> 0.
+       | VNum d -> scene.fast <- d <> 0.;
+           if d <> 0. then scene.wire <- ""
        | VStr ("false" | "False") -> scene.fast <- false
-       | VStr ("true" | "True") -> scene.fast <- true
+       | VStr ("true" | "True") -> scene.fast <- true; scene.wire <- ""
        | _ -> ());
+      (match kw kwargs "wire" VNone with
+       | VStr v ->
+           if v = "" || v = "off" || v = "false" then scene.wire <- ""
+           else if Wireframe.mode_of_string v <> None then
+             (scene.wire <- v; scene.fast <- false)
+           else failwith ("render: wire= expects wire|overlay|solid|off, not " ^ v)
+       | VNum d -> scene.wire <- (if d <> 0. then "overlay" else "")
+       | _ -> ());
+      (match kw kwargs "hidden" VNone with
+       | VNum d -> scene.wire_hidden <- d <> 0.
+       | VStr ("false" | "False") -> scene.wire_hidden <- false
+       | VStr ("true" | "True") -> scene.wire_hidden <- true
+       | _ -> ());
+      scene.wire_step <- max 1 (int_of_float
+        (kwnum kwargs "wire_step" (float_of_int scene.wire_step)));
       (match kw kwargs "denoise" VNone with
        | VNum d -> scene.denoise <- d <> 0.
        | VStr ("false" | "False") -> scene.denoise <- false
@@ -7111,26 +7907,26 @@ and apply_pipe op v (args, kwargs) : value =
                  alpha=1.; color2=(0.1,0.1,0.1); shader=""; shader_scale=(-4.); bump=0.;
                           ior=1.45; depth=0.; clearcoat=0.; sheen=0.; sss=0.;
                           sss_radius=(0.003,0.0015,0.001); sss_color=(0.,0.,0.);
-                          fur=None; snow=0.; lit=0.; fin=0; fin_k=0.; wear=0.;
+                          fur=None; coat=false; snow=0.; lit=0.; fin=0; fin_k=0.; wear=0.;
                           dirt=0.; round_fx=0.; rough_var=0.; aniso=0.; brush=0;
                           vary=(-1.); edge=(0.,0.,0.);
                  tpos=(0.,0.,0.); trot=(0.,0.,0.); tscale=(1.,1.,1.);
                  axes=((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)); skin=[]; skin_bind=None;
                  tex=None; tex_paths=[None;None;None;None;None]; tex_scale=1.;
-                 use_uv=true; pivot=(0.,0.,0.); uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty } in
+                 use_uv=true; pivot=(0.,0.,0.); uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None } in
     apply_pipe op (VPart base) (args, kwargs)
   else if loops_of_value v <> None then
     (* 2D sketch pipe via Flat (fillet/chamfer/offset/booleans) *)
     let ls = match loops_of_value v with Some ls -> ls | None -> [] in
     (match op, args with
      | "fillet2d", [VNum r] -> value_of_loops
-         (Flat.fillet2d ~segs:(int_of_float (kwnum kwargs "segs" 6.)) r ls)
+         (Flat.fillet2d ~segs:(int_of_float (kwnum kwargs "segs" 24.)) r ls)
      | "chamfer2d", [VNum d] -> value_of_loops (Flat.chamfer2d d ls)
      | "offset2d", [VNum d] ->
          let join = match kw kwargs "join" VNone with
            | VStr "round" -> `Round | _ -> `Miter in
          value_of_loops (Flat.offset2d ~join
-           ~segs:(int_of_float (kwnum kwargs "segs" 6.)) d ls)
+           ~segs:(int_of_float (kwnum kwargs "segs" 24.)) d ls)
      | "union2d", [other] ->
          (match loops_of_value other with
           | Some lb -> value_of_loops (Flat.union2d ls lb)
@@ -7382,7 +8178,18 @@ and apply_pipe op v (args, kwargs) : value =
               else (known, color, color2, shader, rough,
                     fin_preset) in
             let (color, color2, emissive) =
-              if not has_color && metal <= 0. then
+              (* specific procedural presets own their colours:
+                 green_marble / enamel_white must not be hue-
+                 overridden into flat bright colour words *)
+              if not has_color && metal <= 0.
+                 && not (List.mem shader
+                    ["marble"; "leaf"; "enamel"; "tvimage";
+                     "artpaint"; "screen"; "lacquer"; "wallpanel";
+                     "fluted"; "glaze"; "fruit"; "petal"; "paper";
+                     "acrylic"; "mirror"; "blinds"; "sheer";
+                     "linen"; "boucle"; "rattan"; "travertine";
+                     "microcement"; "slab"; "herringbone";
+                     "plank"; "carpet_pattern"]) then
                 match mat_hue n color known with
                 | Some c ->
                     (* second colour follows, mortar (brick) aside *)
@@ -7436,7 +8243,9 @@ and apply_pipe op v (args, kwargs) : value =
         | Some c3 ->
             let color2 =
               if (shader = "wood" || shader = "noise"
-                  || shader = "marble")
+                  || shader = "marble" || shader = "fabric"
+                  || shader = "leather" || shader = "carpet"
+                  || shader = "paint" || shader = "brushed")
                  && kw kwargs "color2" VNone = VNone then
                 let (or_,og,ob) = color and (r2,g2,b2) = color2 in
                 let (r,g,b) = c3 in
@@ -7567,7 +8376,42 @@ and apply_pipe op v (args, kwargs) : value =
           else if has "marble" then (0.6, (0.0013,0.0013,0.0013))
           else (sss, sss_radius) in
         let (shader_scale, bump) =
-          if has "leather" then (-60., 0.5)
+          if has "enamel" || has "appliance" then (-20., 0.12)
+          else if has "tvimage" || has "tv_screen" then (-1.1, 0.05)
+          else if has "fruit" || has "food" then (-14., 0.35)
+          else if has "petal" || has "flower" then (-16., 0.3)
+          else if has "coffee" then (-60., 0.3)
+          else if has "herringbone" then (-2.2, 0.35)
+          else if has "plank" || has "floorboard" then (-1.6, 0.35)
+          else if has "rattan" || has "cane" then (-85., 0.7)
+          else if has "travertine" then (-3.2, 0.55)
+          else if has "microcement" then (-1.4, 0.3)
+          else if has "art_paint" || has "artpaint"
+                  || has "stucco" then (-2.6, 0.5)
+          else if has "slab" || has "polished" then (-0.85, 0.25)
+          else if has "linen" then (-330., 0.55)
+          else if has "sheer" || has "curtain" then (-180., 0.4)
+          else if has "blinds" then (-16., 0.65)
+          else if has "boucle" || has "cushion" then (-150., 0.7)
+          else if has "mirror" then (-1.2, 0.05)
+          else if has "leaf" || has "leaves" then (-9., 0.45)
+          else if has "dried" || has "paper" then (-30., 0.4)
+          else if has "acrylic" then (-2., 0.15)
+          else if has "screen" || has "display" then (-90., 0.2)
+          else if has "lacquer" then (-24., 0.22)
+          else if has "wall_panel" || has "wallpanel" then (-14., 0.6)
+          else if has "shade" || has "strip" then (-60., 0.4)
+          else if has "bluewhite" || has "qinghua" || has "dragon" then (6., 0.05)
+          else if has "glaze" || has "ceramic"
+                  || has "porcelain" then (-18., 0.4)
+          else if has "fluted" || has "reeded" then (-42., 0.8)
+          else if has "fabric" || has "cloth" || has "velvet"
+          then (-420., 0.6)
+          else if has "carpet" || has "rug" then (-320., 0.6)
+          else if has "tile" then (-2.5, 0.7)
+          else if has "paint" || has "plaster" then (-18., 0.35)
+          else if has "brushed" then (-60., 0.3)
+          else if has "leather" then (-270., 0.5)
           else if has "brick" then (-9., 0.3)
           else if has "wood" || has "oak" || has "walnut"
                   || (String.length nm >= 4
@@ -7720,6 +8564,8 @@ and apply_pipe op v (args, kwargs) : value =
   | "bind", _ ->
       rig_fail "bind: needs a part that is not empty and a skeleton: part | bind(pose(rig, ...))"
   | ("sculpt" | "carve" as op), _ -> clay_apply op p args kwargs
+  | ("gaussian" | "gaussian_save" | "gaussian_preview"
+     | "gaussian_lowpoly" as op), _ -> gauss_apply op p args kwargs
   | "heightmap", _ -> heightmap_apply p args kwargs
   | "texture", _ -> texture_apply p args kwargs
   | "clay", _ ->
@@ -7966,6 +8812,34 @@ and apply_pipe op v (args, kwargs) : value =
         if depth > 0. then
           min (f (x,y,z)) (max frame (z -. (0.5 +. depth)))
         else frame) }
+  | "wrinkle", _ ->
+      let kind = match args with
+        | VStr k :: _ -> k
+        | _ -> (match kw kwargs "kind" VNone with
+                | VStr k -> k | _ -> "fabric") in
+      let (damp, dfreq) = match kind with
+        | "duvet" | "drape" -> (0.022, 3.2)
+        | "curtain" -> (0.045, 7.0)
+        | "cushion" -> (0.012, 3.0)
+        | "pillow" -> (0.020, 3.0)
+        | "leather" | "crease" -> (0.008, 2.5)
+        | "fabric" -> (0.010, 4.0)
+        | _ -> failwith (pos_str !call_at
+                  ^ ": wrinkle kind must be duvet, curtain, cushion, pillow, leather or fabric") in
+      let amp = kwnum kwargs "amp" (kwnum kwargs "amount" damp) in
+      let freq = kwnum kwargs "freq" dfreq in
+      let seed = kwnum kwargs "seed" 1. in
+      let subdivs = int_of_float (kwnum kwargs "subdivs" 30.) in
+      if not (Float.is_finite (amp +. freq +. seed))
+         || amp < 0. || freq <= 0. then
+        failwith (pos_str !call_at
+                  ^ ": wrinkle needs amp >= 0 and freq > 0");
+      (match p.mesh with
+       | Some m when m.Mesh.faces <> [] ->
+           VPart { p with mesh = Some
+                     (wrinkle_mesh m kind amp freq seed subdivs) }
+       | _ -> failwith (pos_str !call_at
+                  ^ ": wrinkle needs a part"))
   | "deform", _ ->
       let kind = match args with
         | VStr k :: _ -> k
@@ -8052,7 +8926,8 @@ and apply_pipe op v (args, kwargs) : value =
       VPart { p with mesh; sdf = sd_round t p.sdf }
   | "shell", _ -> shell_op "shell" p args kwargs true
   | "smooth_add", [other; VNum k] ->
-      apply_pipe "smooth_add" v ([other], [("k", VNum k)])
+      (* P0-C: forward caller kwargs (voxel_size etc.) *)
+      apply_pipe "smooth_add" v ([other], ("k", VNum k) :: kwargs)
   | "smooth_add", [other] when p.mesh <> None && (part_of other).mesh <> None ->
       let k = kwnum kwargs "k" (kwnum kwargs "r" 0.1) in
       (match p.mesh, (part_of other).mesh with
@@ -8131,30 +9006,35 @@ and apply_pipe op v (args, kwargs) : value =
                           sdf = sd_move (0.,0.,d) p.sdf }
        | _ -> v)
   | "fur", _ ->
-      (* upstream fur() only sets material fur parameters; the
-         mesh is unchanged and files leave the strands out.
-         Validate ranges like lang.rt fur(); strand rendering
-         is not copied (render surface). *)
-      let check name default most =
-        let x = kwnum kwargs name default in
+      (* upstream lang.rt fur(): sets the material coat; the
+         mesh is unchanged. num[7] export (1.3.2): about how
+         many strands go into files, export=true is 20000.
+         Positional slots are length..export in that order. *)
+      let names = [| "length"; "density"; "thick"; "lift";
+                     "clump"; "curl"; "jitter"; "export" |] in
+      let defaults = [| 0.; 1.; 0.; 0.5; 0.5; 0.; 0.4; 0. |] in
+      let num = Array.init 8 (fun i ->
+        let x = match List.nth_opt args i with
+          | Some v -> num v
+          | None ->
+            if i = 2 then kwnum kwargs "thick"
+                            (kwnum kwargs "thickness" 0.)
+            else kwnum kwargs names.(i) defaults.(i) in
+        let most = if i = 7 then 1e5
+                   else if i > 2 then 1.
+                   else if i = 1 then 20. else 1e6 in
         if clamp x 0. most <> x then
           failwith (Printf.sprintf
-            "fur: argument '%s' must be 0 to %g" name most) in
-      check "length" 0. 1e6;
-      check "density" 1. 20.;
-      check "thick" 0. 1e6;
-      check "lift" 0.5 1.;
-      check "clump" 0.5 1.;
-      check "curl" 0. 1.;
-      check "jitter" 0.4 1.;
-      (* store the coat (upstream Fur): render() grows strands
-         from it; geometry/files leave strands out, as upstream *)
-      let num = [| kwnum kwargs "length" 0.; kwnum kwargs "density" 1.;
-                   kwnum kwargs "thick" (kwnum kwargs "thickness" 0.);
-                   kwnum kwargs "lift" 0.5; kwnum kwargs "clump" 0.5;
-                   kwnum kwargs "curl" 0.; kwnum kwargs "jitter" 0.4 |] in
+            "%s: fur: argument '%s' must be 0 to %d"
+            (pos_str !call_at) names.(i) (int_of_float most));
+        x) in
+      if num.(7) = 1. then num.(7) <- 20000.;
+      (* upstream: lie turned into the part's axes, so strands
+         lie as asked in the world the part was made in *)
       let lie = match kw kwargs "lie" VNone with
         | VVec v -> vnorm v | _ -> (0.,0.,-1.) in
+      let lie = let (a0, a1, a2) = p.axes in
+        (vdot lie a0, vdot lie a1, vdot lie a2) in
       let fcol k = match kw kwargs k VNone with
         | VVec c -> Some (lin_color c)
         | VStr str -> hex_color str | _ -> None in
@@ -10678,6 +11558,39 @@ let shader_kind = function
   | "voronoi" -> Render.sh_voronoi | "wave" -> Render.sh_wave
   | "stripes" -> Render.sh_stripes | "alpine" -> Render.sh_alpine
   | "windows" -> Render.sh_windows | "ripple" -> Render.sh_ripple
+  | "fabric" | "cloth" | "weave" -> Render.sh_fabric
+  | "brushed" | "brushed_metal" -> Render.sh_brushed
+  | "tile" | "tiles" -> Render.sh_tile
+  | "leather" -> Render.sh_leather
+  | "carpet" | "rug" -> Render.sh_carpet
+  | "paint" | "plaster" -> Render.sh_paint
+  | "herringbone" -> Render.sh_herringbone
+  | "plank" | "floorboard" -> Render.sh_plank
+  | "rattan" | "cane" -> Render.sh_rattan
+  | "travertine" -> Render.sh_travertine
+  | "microcement" -> Render.sh_microcement
+  | "artpaint" | "art_paint" | "stucco" -> Render.sh_artpaint
+  | "slab" -> Render.sh_slab
+  | "linen" -> Render.sh_linen
+  | "sheer" -> Render.sh_sheer
+  | "blinds" -> Render.sh_blinds
+  | "carpet_pattern" -> Render.sh_carpet_pattern
+  | "fluted" | "reeded" -> Render.sh_fluted
+  | "mirror" -> Render.sh_mirror
+  | "glaze" | "crackle" -> Render.sh_glaze
+  | "leaf" -> Render.sh_leaf
+  | "paper" -> Render.sh_paper
+  | "acrylic" -> Render.sh_acrylic
+  | "screen" -> Render.sh_screen
+  | "lacquer" -> Render.sh_lacquer
+  | "wallpanel" | "wall_panel" -> Render.sh_wallpanel
+  | "boucle" -> Render.sh_boucle
+  | "tvimage" -> Render.sh_tvimage
+  | "fruit" -> Render.sh_fruit
+  | "petal" -> Render.sh_petal
+  | "enamel" -> Render.sh_enamel
+  | "bluewhite" -> Render.sh_bluewhite
+  | "dragon" -> Render.sh_dragon
   | _ -> 0
 (* upstream Material::fit: negative shader_scale = preset's own,
    fitted to the part; bump rescales with it; SSS too fine for
@@ -10859,10 +11772,44 @@ let render_fast () =
         let (cr, cg, cb) = p.color in
         let (er, eg, eb) = p.emissive in
         let (c2r, c2g, c2b) = p.color2 in
+        (* procedural material slots for the fast kernel:
+           kind, scale (world 1/m), bump, rough_var.  Negative
+           shader_scale is the preset fit form; |scale| is the
+           large-part value (see fit_shader). *)
+        let kind = shader_kind p.shader in
+        let pscale =
+          if kind = 44 || kind = 45 then p.shader_scale
+          else if p.shader_scale < 0. then -. p.shader_scale
+          else if p.shader_scale > 0. then p.shader_scale
+          else 4. in
+        let pbump =
+          if p.bump > 0. then p.bump
+          else if kind >= 13 then 0.45
+          else if kind > 0 then 0.3 else 0. in
+        let ((a0x,a0y,a0z),(a1x,a1y,a1z),(a2x,a2y,a2z)) = p.axes in
+        let (ox,oy,oz) =
+          (* part-frame origin for soft triplanar UV: bbox centre *)
+          if List.mem kind [13;16;17;21;26;27;39;44;45] then
+            (match src_p.mesh with
+             | Some mm ->
+                 let (lo,hi) = Mesh.bbox mm in
+                 let c = Math.mul (Math.add lo hi) 0.5 in
+                 (c.Math.x, c.Math.y, c.Math.z)
+             | None -> (0.,0.,0.))
+          else (0.,0.,0.) in
         mats := [| cr; cg; cb; p.metal; p.rough;
                    er; eg; eb; p.emit_str;
                    p.transmission; p.alpha;
-                   c2r; c2g; c2b |] :: !mats;
+                   c2r; c2g; c2b;
+                   float_of_int kind; pscale; pbump;
+                   (if kind = 44 || kind = 45 then
+                      (match src_p.mesh with
+                       | Some mm -> let (lo,hi) = Mesh.bbox mm in
+                                    hi.Math.z -. lo.Math.z
+                       | None -> 0.2)
+                    else p.rough_var);
+                   a0x;a0y;a0z; a1x;a1y;a1z; a2x;a2y;a2z;
+                   ox;oy;oz |] :: !mats;
         incr mats_n;
         let (tstart, tcount) =
           match List.find_opt (fun (sp, _, _) -> sp == src_p)
@@ -10970,7 +11917,7 @@ let render_fast () =
                | Some c -> c | None -> p.color in
              mats := [| hr; hg; hb; 0.; 0.65;
                         0.; 0.; 0.; 0.; 0.; 1.;
-                        hr; hg; hb |] :: !mats;
+                        hr; hg; hb; 0.; 4.; 0.; 0. |] :: !mats;
              incr mats_n;
              tri_ensure (want * 2);
              let chunk = !tri_arr in
@@ -11181,9 +12128,87 @@ let render_fast () =
     !total_tris scene.lights_count nthreads
     ((Unix.gettimeofday () -. t0) *. 1000.);
   (w, h, img)
+(* shape-first mesh view (src/wireframe.ml): flat clay fill +
+   polygon edges + silhouette, no material/light/AO cost.
+   render(wire="wire"|"overlay"|"solid", hidden=true,
+   wire_step=1) or CLI --wire/--overlay/--xray. *)
+let render_wire () =
+  let t0 = Unix.gettimeofday () in
+  let (w, h) = scene.render_size in
+  let parts = List.filter_map (fun (_, p) ->
+    match p.mesh with
+    | Some m when m.Mesh.faces <> [] -> Some (m, p.color)
+    | _ -> None) (render_parts ()) in
+  if parts = [] then
+    failwith "wire view: no part has a mesh to draw";
+  let (blo, bhi) =
+    List.fold_left (fun (lo, hi) (m, _) ->
+      let (a, b) = Mesh.bbox m in
+      (Math.vmin lo a, Math.vmax hi b))
+      (Math.v3 1e30 1e30 1e30, Math.v3 (-1e30) (-1e30) (-1e30))
+      parts in
+  let center = Math.mul (Math.add blo bhi) 0.5 in
+  let radius = max (Math.len (Math.sub bhi blo) *. 0.5) 1e-3 in
+  let (eye, look) =
+    if scene.cam_set then
+      (let (x,y,z) = scene.cam_at in Math.v3 x y z),
+      (let (x,y,z) = scene.cam_look in Math.v3 x y z)
+    else begin
+      let dir = Math.norm (match scene.view with
+        | 1 -> Math.v3 0. (-1.) 0. | 2 -> Math.v3 0. 1. 0.
+        | 3 -> Math.v3 (-1.) 0. 0. | 4 -> Math.v3 1. 0. 0.
+        | 5 -> Math.v3 0. (-0.001) 1.
+        | _ -> Math.v3 1. (-1.35) 0.95) in
+      let half = scene.fov *. 0.5 *. Float.pi /. 180. in
+      let aspect = float_of_int w /. float_of_int h in
+      let fit = if aspect < 1. then atan (tan half *. aspect)
+                else half in
+      let dist = radius /. sin fit *. 1.08 in
+      (Math.add center (Math.mul dir dist), center)
+    end in
+  let ortho_h =
+    if scene.cam_ortho
+    then (if scene.cam_ortho_h > 0. then scene.cam_ortho_h
+          else radius *. 1.1)
+    else 0. in
+  let mode = match Wireframe.mode_of_string scene.wire with
+    | Some m -> m | None -> Wireframe.Overlay in
+  let (w, h, img, tris, edges) = Wireframe.render ~w ~h
+    ~cam_at:(eye.Math.x, eye.Math.y, eye.Math.z)
+    ~cam_look:(look.Math.x, look.Math.y, look.Math.z)
+    ~fov:scene.fov ~ortho_h ~shift_y:scene.cam_shift_y ~parts
+    { Wireframe.mode; hidden = scene.wire_hidden;
+      step = scene.wire_step; silhouette = true } in
+  scene.render_stats <- Printf.sprintf
+    "render %dx%d wire=%s hidden=%b tris=%d edges=%d trace=%.1fms"
+    w h (Wireframe.string_of_mode mode) scene.wire_hidden
+    tris edges ((Unix.gettimeofday () -. t0) *. 1000.);
+  (w, h, img)
+(* gated pipeline (src/gate.ml): camera/layout/sketch>=95/
+   coarse>=95/detail/material.  gate(spec=,ref=,stage=) in a
+   script enforces it after eval, before any render. *)
+let read_file_text path =
+  let ic = open_in_bin path in
+  let n = in_channel_length ic in
+  let s = really_input_string ic n in close_in ic; s
+let gate_run ~spec_path ~ref_path ~stage =
+  let spec = Gate.parse_spec_text (read_file_text spec_path) in
+  let img = if ref_path = "" then None
+    else Some (Gate.read_ppm_text (read_file_text ref_path)) in
+  let model = List.filter_map (fun (name, p) ->
+    match p.mesh with
+    | Some m when m.Mesh.faces <> [] ->
+        let (lo, hi) = Mesh.bbox m in
+        Some { Gate.name;
+               bbox = { Gate.lo = (lo.Math.x, lo.Math.y, lo.Math.z);
+                        hi = (hi.Math.x, hi.Math.y, hi.Math.z) };
+               tris = List.concat_map (fun f -> let vs = List.map (fun i -> let v = m.Mesh.verts.(i) in (v.Math.x, v.Math.y, v.Math.z)) f in let rec fan = function a :: b :: (c :: _ as tl) -> (a,b,c) :: fan (a::tl) | _ -> [] in fan vs) m.Mesh.faces }
+    | _ -> None) scene.parts in
+  Gate.run ~stage ~spec ~model ~img
 let render () =
   scene.lights_count <- List.length scene.rlights;
-  if scene.fast then render_fast ()
+  if scene.wire <> "" then render_wire ()
+  else if scene.fast then render_fast ()
   else
   let legacy = List.exists (fun (_, p) -> p.mesh = None) (render_parts ()) in
   if legacy then begin
@@ -11217,7 +12242,7 @@ let render () =
       | Some (_, _, i) -> i
       | None ->
           let (iw, ih, px) = load_picture ~srgb path in
-          images := { Render.iw; ih; ipx = px } :: !images;
+          images := Render.with_mips { Render.iw; ih; ipx = px } :: !images;
           incr images_n;
           let i = !images_n in
           image_cache := (path, srgb, i) :: !image_cache; i in
@@ -11563,7 +12588,10 @@ let render () =
           tscale = extra_tscale; fur;
           dirt = p.dirt; rest = bent;
           edge = v3_of_vec p.edge;
-          aniso = p.aniso; brush = p.brush } :: !extras)
+          aniso = p.aniso; brush = p.brush;
+          uv_axes = (let ((a,b,c),(d,e,f),(g,h,i)) = p.axes in
+                     (Math.v3 a b c, Math.v3 d e f,
+                      Math.v3 g h i)) } :: !extras)
         !piece_count;
       prep_mark 1 pt1;
       let pt2 = Unix.gettimeofday () in
@@ -12444,7 +13472,8 @@ let reset () =
   scene.ground_rough_var <- 0.;
   scene.ground_tex_paths <- [None;None;None;None;None];
   scene.ground_tex_scale <- 1.;
-  scene.lights_count <- 0; scene.render_stats <- ""; scene.fast <- false; scene.res_tier <- 0; scene.size_set <- false;
+  scene.lights_count <- 0; scene.render_stats <- ""; scene.fast <- false;
+  scene.wire <- ""; scene.wire_hidden <- true; scene.wire_step <- 1; scene.gate_spec <- ""; scene.gate_ref <- ""; scene.gate_stage <- "all"; scene.res_tier <- 0; scene.size_set <- false;
   scene.groups <- []; scene.unit <- "m"; scene.log <- [];
   scene.used <- []; scene.last <- None; loose := []; owed := [];
   sync_name_sets ();
@@ -12793,6 +13822,305 @@ let part_tris ?(n=96) p =
       fan vs) m.Mesh.faces
   | None -> mesh_tris ~n p.sdf
 
+(* ---- strands in a file (upstream 1.3.2 cli.rt coats() +
+   coat.rt): chosen parts with fur(export=N>0) gain tube parts
+   <part>.fur<k> right after them, at most eight colour looks,
+   about N strands each and 100000 over all chosen parts.
+   Bound parts grow at rest and rebind. Returns the expanded
+   chosen list and the log lines, in part order. ---- *)
+let coat_tubes name p rest_mesh hair looks bind =
+  let ts = Array.of_list (snd (Mesh.tri_mesh rest_mesh)) in
+  let total = ref 0 in
+  let parts = Array.to_list (Array.mapi (fun k look ->
+    let verts = ref [] and from = ref [] and faces = ref [] in
+    let nverts = ref 0 and nfrom = ref 0 in
+    let ring (s : Render.section) n =
+      let at = !nverts in
+      for i = 0 to n - 1 do
+        verts := (if i = 0 then Math.add s.Render.sp s.Render.slow
+                  else if i = 1 then Math.sub s.Render.sp s.Render.sside
+                  else Math.add s.Render.sp s.Render.sside) :: !verts;
+        incr nverts
+      done;
+      at in
+    let weave a c code =
+      let code = ref code in
+      while !code > 0 do
+        let at k =
+          let d = (!code lsr k) land 7 in
+          if d < 4 then a + d - 1 else c + d - 4 in
+        faces := [at 0; at 3; at 6] :: !faces;
+        code := !code lsr 9
+      done in
+    let a = ref (-1) in
+    for i = 0 to Array.length hair - 1 do
+      let s = hair.(i) in
+      let on = not s.Render.sroot
+               && fst (Render.coat_nearest looks s.Render.sdark) = k in
+      if on && !a < 0 then begin
+        a := ring hair.(i - 1) 3;
+        weave !a !a 0o231
+      end;
+      let last = i + 1 >= Array.length hair
+                 || hair.(i + 1).Render.sroot in
+      let c = ring s (if not on then 0 else if last then 1 else 3) in
+      if !a >= 0 && not s.Render.sroot then
+        weave !a c (if not on then 0o321
+                    else if last then 0o413432421
+                    else 0o643413562632451521);
+      a := if on && not last then c else -1;
+      while !nfrom < !nverts do
+        let near = s.Render.snear in
+        from := (if near / 3 < Array.length ts then
+                   let (x, y, z) = ts.(near / 3) in
+                   if near mod 3 = 0 then x
+                   else if near mod 3 = 1 then y else z
+                 else 0) :: !from;
+        incr nfrom
+      done
+    done;
+    let mesh = { Mesh.verts = Array.of_list (List.rev !verts);
+                 faces = List.rev !faces } in
+    total := !total + List.length mesh.Mesh.faces;
+    let skin_bind = match bind with
+      | Some b ->
+        Some (Rig.rebind mesh b
+                (Array.of_list (List.rev !from)))
+      | None -> None in
+    let tone = Render.coat_tone look in
+    let fur_name = Printf.sprintf "%s.fur%d" name (k + 1) in
+    (fur_name,
+     { p with mesh = Some mesh; fur = None; coat = true;
+              mat_name = fur_name;
+              color = (tone.Math.x, tone.Math.y, tone.Math.z);
+              metal = 0.; alpha = 1.; emissive = (0., 0., 0.);
+              emit_str = 1.; transmission = 0.; shader = "";
+              tex = None;
+              tex_paths = [None; None; None; None; None];
+              skin = []; skin_bind; smooth_angle = 180.;
+              inst_src = None; uv = None; uv_soup = None; gauss = None }))
+    looks) in
+  (parts, !total)
+let coats chosen =
+  let export_of p = match p.fur with
+    | Some f when Array.length f.fur_num > 7 -> f.fur_num.(7)
+    | _ -> 0. in
+  let all = List.fold_left (fun a (_, p) -> a +. export_of p)
+              0. chosen in
+  if all <= 0. then (chosen, [])
+  else begin
+    (* upstream coats(): pictures load first, then each chosen
+       part grows its strands at rest in a discarded render *)
+    let images = ref [] and cache = ref [] in
+    let image_index srgb path =
+      match List.find_opt (fun (p0, s0, _) -> p0 = path && s0 = srgb)
+              !cache with
+      | Some (_, _, i) -> i
+      | None ->
+        let (iw, ih, px) = load_picture ~srgb path in
+        images := Render.with_mips { Render.iw; ih; ipx = px }
+                  :: !images;
+        let i = List.length !images in
+        cache := (path, srgb, i) :: !cache; i in
+    List.iter (fun (_, p) ->
+      if export_of p > 0. then
+        List.iteri (fun k path -> match path with
+          | Some path -> ignore (image_index (k = 0) path)
+          | None -> ()) p.tex_paths) chosen;
+    Render.set_images (Array.of_list (List.rev !images));
+    Render.set_air { Render.wind = v3_of_vec scene.air_wind;
+                     gust = scene.air_gust; atime = scene.air_t;
+                     aunit = Export.unit_mm scene.unit /. 1000. };
+    let logs = ref [] in
+    let expanded = List.concat_map (fun (name, p) ->
+      let much_want = export_of p in
+      if much_want <= 0. then [(name, p)]
+      else match p.fur with
+      | None -> [(name, p)]
+      | Some f ->
+        let (rest_mesh, bind) = match p.mesh, p.skin_bind with
+          | Some m, Some b
+            when b.Rig.mark = Rig.mark m.Mesh.verts 0L ->
+            ({ m with Mesh.verts =
+                Array.map (fun r -> r.Rig.p) b.Rig.rest }, Some b)
+          | Some m, _ -> (m, None)
+          | None, _ ->
+            let tris = part_tris p in
+            let verts = Hashtbl.create 8192 in
+            let vlist = ref [] in
+            let vid ((x, y, z) as key) =
+              match Hashtbl.find_opt verts key with
+              | Some i -> i
+              | None ->
+                let i = List.length !vlist in
+                Hashtbl.add verts key i;
+                vlist := Math.v3 x y z :: !vlist; i in
+            let faces = List.map (fun (a, b, c) ->
+              [vid a; vid b; vid c]) tris in
+            ({ Mesh.verts = Array.of_list (List.rev !vlist);
+               faces }, None) in
+        let sh = Export.shade
+          ~crease:(if p.smooth_angle = 0. then 35.
+                   else max p.smooth_angle 0.)
+          ~smooth:p.smooth_angle rest_mesh in
+        let nverts = Array.length rest_mesh.Mesh.verts in
+        (* upstream at_rest: rest verts projected into the
+           part's axes (fur always turns), face middles after *)
+        let (a0, a1, a2) = p.axes in
+        let proj q =
+          let d (ux, uy, uz) =
+            q.Math.x *. ux +. q.Math.y *. uy +. q.Math.z *. uz in
+          Math.v3 (d a0) (d a1) (d a2) in
+        let maxk = Array.fold_left max (nverts - 1) sh.Export.idx in
+        let rest_verts = Array.make (maxk + 1) Math.zero in
+        for i = 0 to nverts - 1 do
+          rest_verts.(i) <- proj rest_mesh.Mesh.verts.(i)
+        done;
+        Array.iteri (fun j k ->
+          if k >= nverts then rest_verts.(k) <- proj sh.Export.pos.(j))
+          sh.Export.idx;
+        let (plo, phi) = Array.fold_left (fun (l, h) q ->
+          (Math.vmin l q, Math.vmax h q))
+          (Math.v3 1e30 1e30 1e30,
+           Math.v3 (-1e30) (-1e30) (-1e30)) rest_verts in
+        let ntris = Array.length sh.Export.pos / 3 in
+        let tris = Array.init ntris (fun i ->
+          let a = sh.Export.pos.(i * 3)
+          and b = sh.Export.pos.(i * 3 + 1)
+          and c = sh.Export.pos.(i * 3 + 2) in
+          { Render.p0 = a; e1 = Math.sub b a; e2 = Math.sub c a;
+            n0 = sh.Export.nrm.(i * 3);
+            n1 = sh.Export.nrm.(i * 3 + 1);
+            n2 = sh.Export.nrm.(i * 3 + 2); mat = 0 }) in
+        let rest_tris = Array.init ntris (fun i ->
+          [| rest_verts.(sh.Export.idx.(i * 3));
+             rest_verts.(sh.Export.idx.(i * 3 + 1));
+             rest_verts.(sh.Export.idx.(i * 3 + 2)) |]) in
+        (* one material for the part, as render prep builds it
+           (pieces/differ over shells is the labelled residual) *)
+        let kind = shader_kind p.shader in
+        let unit = Export.unit_mm scene.unit /. 1000. in
+        let grain = kind = Render.sh_wood
+                    || kind = Render.sh_marble || p.fin = 3 in
+        let d = Math.sub phi plo in
+        let (fscale, fbump, fsss, fin_k) =
+          fit_shader kind p.shader_scale p.bump p.sss
+            p.sss_radius (Math.len d) in
+        let (er, eg, eb) = p.emissive in
+        let mat = { Render.base = v3_of_vec p.color;
+          metallic = p.metal; rough = p.rough;
+          transmission = p.transmission; ior = p.ior;
+          clearcoat = p.clearcoat; sheen = p.sheen;
+          emit = Math.v3 (er *. p.emit_str) (eg *. p.emit_str)
+                   (eb *. p.emit_str);
+          alpha = p.alpha; depth = p.depth; cc_a = 0.0025;
+          sss_w = 1. } in
+        let ti = [|0; 0; 0; 0; 0; 0|] in
+        List.iteri (fun k path -> match path with
+          | Some path when k < 6 ->
+            ti.(k) <- image_index (k = 0) path
+          | _ -> ()) p.tex_paths;
+        let part_uvs = match p.mesh with
+          | Some m when p.use_uv ->
+            (match soup_of_part p with
+             | Some soup ->
+               let corners = Mesh.uv_soup_corners m soup in
+               if Array.length corners
+                  = 3 * List.length (snd (Mesh.tri_mesh m))
+               then Some corners else None
+             | None -> None)
+          | _ -> None in
+        let fur = Render.comb_fur
+          { Render.num = Array.copy f.fur_num;
+            lie = v3_of_vec f.fur_lie;
+            fcolor = (match f.fur_color with
+              | Some c -> v3_of_vec c
+              | None -> Math.v3 (-1.) (-1.) (-1.));
+            ftip = (match f.fur_tip with
+              | Some c -> v3_of_vec c
+              | None -> Math.v3 (-1.) (-1.) (-1.));
+            mid = Math.zero; first = 0 } plo phi 0 in
+        let (center, grain_x, grain_up, snow) =
+          if not grain then
+            (Math.mul (Math.add plo phi) 0.5,
+             Math.v3 1. 0. 0., Math.v3 0. 0. 1., p.snow)
+          else begin
+            let x = ref Math.zero in
+            List.iter (fun face ->
+              match List.rev face with
+              | a0 :: _ ->
+                let a = ref a0 in
+                List.iter (fun b ->
+                  if b < Array.length rest_verts
+                     && !a < Array.length rest_verts then begin
+                    let e = Math.sub rest_verts.(b)
+                              rest_verts.(!a) in
+                    if Math.dot e e
+                       > Math.dot !x !x *. 1.001 then x := e
+                  end;
+                  a := b) face
+              | [] -> ()) rest_mesh.Mesh.faces;
+            let x = Math.norm !x in
+            let thin = ref 1e300 and wide = ref 0. in
+            let up = ref (Math.v3 0. 0. 1.) in
+            List.iter (fun (axis, w, c) ->
+              if abs_float c < 0.7 then begin
+                wide := max !wide w;
+                if w < !thin *. 0.999 then
+                  (up := axis; thin := w)
+              end)
+              [(Math.v3 1. 0. 0., d.Math.x, x.Math.x);
+               (Math.v3 0. 1. 0., d.Math.y, x.Math.y);
+               (Math.v3 0. 0. 1., d.Math.z, x.Math.z)];
+            let snow =
+              if kind = Render.sh_wood && p.snow = 0.
+                 && p.shader_scale < 0. && !wide *. unit > 0.3
+              then -0.11 /. unit else p.snow in
+            (Math.mul (Math.add plo phi) 0.5, x, !up, snow)
+          end in
+        let extra = { Render.default_extra with
+          Render.shader = kind; color2 = v3_of_vec p.color2;
+          shader_scale = fscale; bump = fbump;
+          center; half_height = (phi.Math.z -. plo.Math.z) *. 0.5;
+          sss = fsss; sss_color = v3_of_vec p.sss_color;
+          sss_radius = v3_of_vec p.sss_radius;
+          snow; lit = p.lit; fin = p.fin; fin_k;
+          wear = p.wear; rough_var = p.rough_var;
+          round_fx = 0.; grain_x; grain_up;
+          emissive = v3_of_vec p.emissive;
+          emission_strength = p.emit_str; ti;
+          tscale = (if part_uvs <> None then -1.
+                    else p.tex_scale);
+          fur = Some fur; dirt = p.dirt; rest = true;
+          edge = v3_of_vec p.edge;
+          aniso = p.aniso; brush = p.brush;
+          uv_axes = (let ((a,b,c),(dd,e,f2),(g,h,i)) = p.axes in
+                     (Math.v3 a b c, Math.v3 dd e f2,
+                      Math.v3 g h i)) } in
+        Render.set_material_extras [| extra |];
+        Render.set_tri_rest
+          (Array.map (fun t -> (t.(0), t.(1), t.(2))) rest_tris);
+        Render.set_tri_uvs
+          (Array.make ntris (Math.zero, Math.zero, Math.zero));
+        Render.set_tri_edges [||];
+        let area = Mesh.area rest_mesh in
+        let much = if area > 0.
+          then much_want /. max (all *. 1e-5) 1. /. area
+          else 0. in
+        let hair = Render.grow_sections much tris rest_tris
+                     (Render.bvh_order tris) [| mat |] in
+        let looks = Render.coat_looks hair in
+        let (tube_parts, tube_tris) =
+          coat_tubes name p rest_mesh hair looks bind in
+        let strands = if Array.length hair = 0 then 0
+          else hair.(Array.length hair - 1).Render.sstrand in
+        logs := Printf.sprintf
+          "%s: %d strands of its fur go into the file, %d triangles"
+          name strands tube_tris :: !logs;
+        (name, p) :: tube_parts) chosen in
+    (expanded, List.rev !logs)
+  end
+
 (* Export via the copied upstream writers: Export (stl/obj/glb)
    and Files (3mf/step/ply/off/amf/dae/x3d/wrl/usda/usdz/svg,
    with unit scaling and closed-solid checks). Mesh parts go out
@@ -12926,7 +14254,17 @@ let export_glb_anim path script =
   (* upstream Jf: shortest round-trip float, not %g *)
   let jf x =
     if Float.is_finite x then Num.f64_to_string x else "0" in
-  let chosen = List.map fst scene.parts in
+  (* fur(export=) tube parts (coat) ride on the part before
+     them: no node of their own, more primitives of its mesh,
+     moving with it (upstream export.rt rest > 0) *)
+  let entry_coats =
+    let acc = ref [] and parent = ref "" in
+    List.iter (fun (n, p) ->
+      if p.coat then acc := (!parent, (n, p)) :: !acc
+      else parent := n) scene.parts;
+    List.rev !acc in
+  let chosen = List.filter_map (fun (n, p) ->
+    if p.coat then None else Some n) scene.parts in
   (* upstream export.rt glb(): lights/camera/groups of the scene
      as evaluated, before film() reruns it per frame *)
   let entry_lights = scene.rlights in
@@ -12954,8 +14292,9 @@ let export_glb_anim path script =
   (* convert: no script to rerun, the entry scene is the film *)
   let sampled = if script = "" then
       [("clip", 0., false, 0.,
-        [(List.map (fun (n,p) -> (n, p, part_centroid p))
-            scene.parts,
+        [(List.filter_map (fun (n,p) ->
+            if p.coat then None
+            else Some (n, p, part_centroid p)) scene.parts,
           scene.cam_at, scene.cam_look, scene.fov)])]
     else List.mapi (fun ci (name, dur, loops) ->
     let count, last =
@@ -13325,6 +14664,85 @@ let export_glb_anim path script =
           then best := (n, pv)
         end) entry_groups;
       snd !best in
+  (* one fur tube part as a primitive of its parent's mesh:
+     same shade/weld/accessor order as a part, parent pivot *)
+  let coat_prim cp (pvx, pvy, pvz) =
+    let m = mesh_of_part cp in
+    total_tris := !total_tris
+      + Array.length (snd (Mesh.tri_idx m)) / 3;
+    let sh0 = Export.shade
+      ~crease:(if cp.smooth_angle = 0. then 35.
+               else max cp.smooth_angle 0.)
+      ~smooth:cp.smooth_angle m in
+    let sh = Export.weld sh0 in
+    let nv = Array.length sh.Export.pos in
+    let pos = ref [] in
+    let lo = ref (1e30,1e30,1e30) and hi = ref (-1e30,-1e30,-1e30) in
+    Array.iter (fun q ->
+      let (x,y,z) = (q.Math.x -. pvx, q.Math.z -. pvz,
+                     -. (q.Math.y -. pvy)) in
+      let (lx,ly,lz) = !lo and (hx,hy,hz) = !hi in
+      lo := (min lx x, min ly y, min lz z);
+      hi := (max hx x, max hy y, max hz z);
+      pos := z :: y :: x :: !pos) sh.Export.pos;
+    let pos_acc = add_accessor
+      (add_view ~target:34962 (f32s (List.rev !pos)))
+      5126 nv "VEC3"
+      (let (lx,ly,lz) = !lo and (hx,hy,hz) = !hi in
+       let f32 x = Int32.float_of_bits (Int32.bits_of_float x) in
+       Printf.sprintf ",\"min\":[%s,%s,%s],\"max\":[%s,%s,%s]"
+         (jf (f32 lx)) (jf (f32 ly)) (jf (f32 lz))
+         (jf (f32 hx)) (jf (f32 hy)) (jf (f32 hz))) in
+    let nrm = ref [] in
+    Array.iter (fun q ->
+      let (x,y,z) = yupv q in nrm := z :: y :: x :: !nrm)
+      sh.Export.nrm;
+    let nrm_acc = add_accessor
+      (add_view ~target:34962 (f32s (List.rev !nrm)))
+      5126 nv "VEC3" "" in
+    let idx = Array.to_list sh.Export.idx in
+    let short = nv <= 65535 in
+    let idx_acc = add_accessor
+      (add_view ~target:34963 (if short then u16s idx else u32s idx))
+      (if short then 5123 else 5125) (List.length idx) "SCALAR" "" in
+    let skin_attrs = match cp.skin_bind with
+      | None -> ""
+      | Some b ->
+        let src = Array.make nv (-1) in
+        Array.iteri (fun corner w ->
+          if src.(w) < 0 && corner < Array.length sh0.Export.idx
+          then src.(w) <- sh0.Export.idx.(corner)) sh.Export.idx;
+        let jb = Bytes.create (4 * nv) in
+        let wvals = ref [] in
+        for vi = 0 to nv - 1 do
+          let si = if src.(vi) >= 0 then src.(vi) else 0 in
+          let share =
+            if si < Array.length b.Rig.rest
+            then b.Rig.rest.(si).Rig.s else Rig.share_none () in
+          for k = 0 to 3 do
+            Bytes.set jb (4*vi+k)
+              (Char.chr (min 255 share.Rig.b.(k)))
+          done;
+          wvals := share.Rig.w.(3) :: share.Rig.w.(2)
+                   :: share.Rig.w.(1) :: share.Rig.w.(0) :: !wvals
+        done;
+        let jacc = add_accessor_t (add_view ~target:34962 jb)
+                     5121 nv "VEC4" "" in
+        let wacc = add_accessor_t
+          (add_view ~target:34962 (f32s (List.rev !wvals)))
+          5126 nv "VEC4" "" in
+        Printf.sprintf ",\"JOINTS_0\":%d,\"WEIGHTS_0\":%d"
+          jacc wacc in
+    let mat = material_json cp in
+    let mat_i = match List.assoc_opt mat !mat_keys with
+      | Some i -> i
+      | None ->
+        let i = List.length !materials_rev in
+        mat_keys := (mat, i) :: !mat_keys;
+        materials_rev := mat :: !materials_rev; i in
+    Printf.sprintf
+      "{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d%s},\"indices\":%d,\"material\":%d}"
+      pos_acc nrm_acc skin_attrs idx_acc mat_i in
   List.iter (fun (name, p, _) ->
     let copy = match p.skin_bind with
       | Some _ -> None
@@ -13543,9 +14961,13 @@ let export_glb_anim path script =
             let i = List.length !materials_rev in
             mat_keys := (mat, i) :: !mat_keys;
             materials_rev := mat :: !materials_rev; i in
+      let coat_prims = List.filter_map (fun (parent, (_, cp)) ->
+        if parent = name then Some (coat_prim cp (pvx, pvy, pvz))
+        else None) entry_coats in
       meshes_rev := Printf.sprintf
-        "{\"name\":\"%s\",\"primitives\":[{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d%s%s},\"indices\":%d,\"material\":%d}]}"
+        "{\"name\":\"%s\",\"primitives\":[{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d%s%s},\"indices\":%d,\"material\":%d}%s]}"
         name pos_acc nrm_acc uv_attr skin_attrs idx_acc mat_i
+        (String.concat "" (List.map (fun pr -> "," ^ pr) coat_prims))
         :: !meshes_rev
     end) base_parts;
   let meshes = List.rev !meshes_rev in
@@ -14559,6 +15981,17 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
     failwith "frames must be 1 to 10000 and fps 1 to 1000";
   let fps = float_of_int fps_i in
   let report = checks () in
+  (if scene.gate_spec <> "" then begin
+     let stage = match Gate.stage_of_string scene.gate_stage with
+       | Some s -> s | None -> Gate.All in
+     let r = gate_run ~spec_path:scene.gate_spec
+               ~ref_path:scene.gate_ref ~stage in
+     scene.log <- scene.log @ [r.Gate.report];
+     if not r.Gate.passed then
+       failwith ("gate FAIL (<95): redo this stage, detail/render blocked\n"
+                 ^ r.Gate.report)
+   end);
+
   (* frame-0 scene, restored after the film: the report lines,
      warnings, log, used/last and the export selection are
      frame 0's, only the render statistics are the last
@@ -14722,24 +16155,234 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
                 match p.mesh with
                 | Some m -> m.Mesh.faces = []
                 | None -> false) cand) in
+        (* upstream 1.3.2 render::travel + cli picture(): as many
+           shutter moments as what moves needs (1.5 px between
+           them, 2 if few samples), all of them where a colour, a
+           lamp, the sky, a pattern/picture/UV or the air changes
+           at once. Snapshot of the scene at the frame time; the
+           script is rerun at now+0.4*open and now+open and the
+           projected travel of every vertex (and the ground
+           corners) is measured. *)
+        let mix64 h x =
+          let h = Int64.mul (Int64.logxor h x)
+                    0x9E3779B97F4A7C15L in
+          Int64.logxor h (Int64.shift_right_logical h 29) in
+        let tells () =
+          let h = ref 0L in
+          let tally (lx, ly, lz) ofs =
+            let q v = Int64.bits_of_float
+                        (floor (v *. 8. +. 0.5) /. 8.) in
+            h := mix64 !h (q lx); h := mix64 !h (q ly);
+            h := mix64 !h (q lz);
+            List.iter (fun (x, y, z) ->
+              h := mix64 !h (Int64.bits_of_float x);
+              h := mix64 !h (Int64.bits_of_float y);
+              h := mix64 !h (Int64.bits_of_float z)) ofs in
+          let w = scene.rworld in
+          let sun = Math.mul (v3_of_vec scene.sun_color)
+                      w.Render.sun_strength in
+          tally (w.Render.top.Math.x *. w.Render.strength
+                 +. w.Render.horizon.Math.x *. w.Render.strength
+                 +. sun.Math.x,
+                 w.Render.top.Math.y *. w.Render.strength
+                 +. w.Render.horizon.Math.y *. w.Render.strength
+                 +. sun.Math.y,
+                 w.Render.top.Math.z *. w.Render.strength
+                 +. w.Render.horizon.Math.z *. w.Render.strength
+                 +. sun.Math.z)
+            [(w.Render.sun_dir.Math.x +. scene.hdri_rot,
+              w.Render.sun_dir.Math.y +. scene.hdri_rot,
+              w.Render.sun_dir.Math.z +. scene.hdri_rot)];
+          List.iter (fun l ->
+            tally (l.Render.color.Math.x *. l.Render.power,
+                   l.Render.color.Math.y *. l.Render.power,
+                   l.Render.color.Math.z *. l.Render.power)
+              [(l.Render.pos.Math.x, l.Render.pos.Math.y,
+                l.Render.pos.Math.z);
+               (l.Render.dir.Math.x, l.Render.dir.Math.y,
+                l.Render.dir.Math.z)]) scene.rlights;
+          List.iter (fun (_, p) ->
+            List.iter (function
+              | Some s -> String.iter (fun c ->
+                  h := mix64 !h
+                         (Int64.of_int (Char.code c))) s
+              | None -> ()) p.tex_paths) scene.parts;
+          List.iter (fun (_, p) ->
+            let (cx, cy, cz) = p.color
+            and (dx, dy, dz) = p.color2
+            and (ex, ey, ez) = p.emissive in
+            tally (cx +. dx +. p.alpha +. ex *. p.emit_str,
+                   cy +. dy +. p.alpha +. ey *. p.emit_str,
+                   cz +. dz +. p.alpha +. ez *. p.emit_str)
+              [(p.shader_scale, p.snow +. p.lit,
+                p.tex_scale
+                +. float_of_int
+                     (match p.mesh with
+                      | Some m -> Array.length m.Mesh.verts
+                      | None -> 0))];
+            (match p.uv with
+             | Some uv -> List.iter (fun (u, v) ->
+                 tally (0., 0., 0.) [(u, v, 0.)]) uv
+             | None -> ())) scene.parts;
+          !h in
+        let cam_basis () =
+          let (w, h) = scene.render_size in
+          let aspect = float_of_int w /. float_of_int h in
+          let (pos, target) =
+            if scene.cam_set then
+              (v3_of_vec scene.cam_at, v3_of_vec scene.cam_look)
+            else begin
+              let (lo, hi) = match scene.held_bbox with
+                | Some b -> b
+                | None -> (Math.v3 (-1.) (-1.) 0.,
+                           Math.v3 1. 1. 1.) in
+              let center = Math.mul (Math.add lo hi) 0.5 in
+              let radius = max (Math.len (Math.sub hi lo) *. 0.5)
+                             1e-3 in
+              let dir = Math.norm (match scene.view with
+                | 1 -> Math.v3 0. (-1.) 0.
+                | 2 -> Math.v3 0. 1. 0.
+                | 3 -> Math.v3 (-1.) 0. 0.
+                | 4 -> Math.v3 1. 0. 0.
+                | 5 -> Math.v3 0. (-0.001) 1.
+                | _ -> Math.v3 1. (-1.35) 0.95) in
+              let half = scene.fov *. 0.5 *. Float.pi /. 180. in
+              let fit = if aspect < 1.
+                        then atan (tan half *. aspect) else half in
+              let dist = radius /. sin fit *. 1.08 in
+              (Math.add center (Math.mul dir dist), center)
+            end in
+          let fwd = Math.norm (Math.sub target pos) in
+          let r0 = Math.cross fwd (Math.v3 0. 0. 1.) in
+          let right = if Math.len r0 < 1e-6 then Math.v3 1. 0. 0.
+                      else Math.norm r0 in
+          let up = Math.norm (Math.cross right fwd) in
+          let radius = match scene.held_bbox with
+            | Some (lo, hi) ->
+              max (Math.len (Math.sub hi lo) *. 0.5) 1e-3
+            | None -> 1. in
+          (pos, fwd, right, up,
+           tan (scene.fov *. Float.pi /. 360.),
+           (if scene.cam_ortho
+            then (if scene.cam_ortho_h > 0. then scene.cam_ortho_h
+                  else radius *. 1.1)
+            else 0.)) in
+        let travel snap =
+          let (snap_tells, snap_cam, snap_parts, snap_air,
+               snap_set, snap_lo_z) = snap in
+          let (much, (wx, wy, wz)) = snap_air in
+          if (scene.held_bbox = None && not snap_set)
+             || much +. (wx *. wx +. wy *. wy +. wz *. wz) > 0.
+             || snap_tells <> tells ()
+          then 1e9
+          else begin
+            let (w, h) = scene.render_size in
+            let aspect = float_of_int w /. float_of_int h in
+            let see (pos, fwd, right, up, tan_half, ortho_h) p =
+              let rel = Math.sub p pos in
+              let k = if ortho_h > 0. then 1. /. ortho_h
+                      else 1. /. (max (Math.dot rel fwd) 1e-4
+                                  *. tan_half) in
+              (Math.dot rel right *. k, Math.dot rel up *. k) in
+            let cur_cam = cam_basis () in
+            let between p q =
+              let (vx, vy) = see snap_cam p in
+              let (ux, uy) = see cur_cam q in
+              let (dx, dy) = (vx -. ux, vy -. uy) in
+              if p <> q
+                 || (abs_float vx < 1.2 *. aspect
+                     && abs_float vy < 1.2)
+              then dx *. dx +. dy *. dy else 0. in
+            let most = ref 0. in
+            let t = ref 1e6 in
+            let (pos, fwd, right, up, tan_half, ortho_h) =
+              snap_cam in
+            for i = 0 to 3 do
+              let px = if i land 1 = 0 then -1. else 1.
+              and py = if i < 2 then -1. else 1. in
+              let d = if ortho_h > 0. then fwd
+                      else Math.norm
+                             (Math.add fwd
+                                (Math.add
+                                   (Math.mul right
+                                      (px *. tan_half *. aspect))
+                                   (Math.mul up (py *. tan_half)))) in
+              let o = if ortho_h > 0.
+                      then Math.add pos
+                             (Math.add
+                                (Math.mul right
+                                   (px *. ortho_h *. aspect))
+                                (Math.mul up (py *. ortho_h)))
+                      else pos in
+              let to_ = (snap_lo_z -. o.Math.z) /. d.Math.z in
+              if to_ > 0. then t := min !t to_;
+              let p = Math.add o (Math.mul d !t) in
+              most := max !most (between p p)
+            done;
+            let rec zip_parts a b = match a, b with
+              | va :: ra, (_, p) :: rb ->
+                (match p.mesh with
+                 | Some m ->
+                   let n = min (Array.length va)
+                             (Array.length m.Mesh.verts) in
+                   for i = 0 to n - 1 do
+                     most := max !most
+                               (between va.(i) m.Mesh.verts.(i))
+                   done
+                 | None -> ());
+                zip_parts ra rb
+              | _ -> () in
+            zip_parts snap_parts scene.parts;
+            sqrt !most *. float_of_int h *. 0.5
+          end in
+        let snapshot () =
+          (tells (), cam_basis (),
+           List.map (fun (_, p) ->
+             match p.mesh with
+             | Some m -> m.Mesh.verts | None -> [||]) scene.parts,
+           (scene.air_much, scene.air_wind),
+           scene.cam_set,
+           (match scene.held_bbox with
+            | Some (lo, _) -> lo.Math.z
+            | None -> 1e300)) in
         (try
            for k = 0 to n - 1 do
              if n > 1 then rerun (float_of_int k);
              let open_ = min scene.shutter 1. in
-             let moments = if open_ > 0.
-                           then max 1 (min 32 (scene.spp / 2))
-                           else 1 in
+             let most = if open_ > 0. && not scene.fast
+                        then max 1 (min 32 (scene.spp / 2))
+                        else 1 in
              let look_size = scene.render_size in
              let look_transparent = scene.transparent in
-             let look_spp = (scene.spp + moments - 1) / moments in
+             let base_spp = scene.spp in
              let air0 = (scene.air_much, scene.air_size,
                          scene.air_rain, scene.air_wind,
                          scene.air_gust, scene.air_lit,
                          scene.air_low, scene.air_wet,
                          scene.air_t, scene.air_fps) in
+             let moments = ref most in
+             if most > 1 then begin
+               let snap = snapshot () in
+               let far = ref 0. in
+               let at = ref (open_ *. 0.4) in
+               while !at < open_ *. 1.1 do
+                 rerun (float_of_int k +. !at);
+                 far := max !far
+                          (travel snap *. open_ /. !at);
+                 at := !at +. open_ *. 0.6
+               done;
+               let far = min !far 99. in
+               moments :=
+                 min (int_of_float (far /. 1.5))
+                     (max (int_of_float (far /. 2.))
+                          (base_spp / 7))
+                 |> min (most - 1) |> ( + ) 1
+             end;
+             let moments = !moments in
+             let look_spp = (base_spp + moments - 1) / moments in
              let img = ref (0, 0, Bytes.empty) in
              for j = 0 to moments - 1 do
-               if moments > 1 then begin
+               if most > 1 then begin
                  let at = float_of_int k
                           +. open_ *. (float_of_int j +. 0.5)
                              /. float_of_int moments in
@@ -14766,16 +16409,19 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
                     or only empty ones (names that start with _ \
                     are not parts)";
                Render.set_moment j (j = moments - 1) moments;
+               Render.set_film (n > 1);
                scene.stats_spp_mul <- moments;
                img := render ();
                held_filled := true
              done;
              Render.set_moment 0 true 1;
+             Render.set_film false;
              scene.stats_spp_mul <- 1;
              write_frame k !img
            done
          with e ->
            Render.set_moment 0 true 1;
+           Render.set_film false;
            scene.stats_spp_mul <- 1;
            restore (); raise e);
         restore ();

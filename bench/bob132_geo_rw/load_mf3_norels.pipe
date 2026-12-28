@@ -1,0 +1,1 @@
+load("mf3_norels.3mf",parts=true)

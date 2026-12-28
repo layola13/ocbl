@@ -1,0 +1,2 @@
+g = load_gaussian("teapot_body.ply")
+low = g | gaussian_lowpoly(cell=0.008, iso=0)

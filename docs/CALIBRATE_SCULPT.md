@@ -100,3 +100,26 @@ sample 0.000 (flat); voxelise round-trip volume within 1%.
 Check image `bench/shots/clay_knife_check.png`
 (reference | sculpted | carved); .pipe example
 `examples/clay_knife_shoe.pipe`.
+
+## Head unwrap maps: heightmap() / texture()
+
+`part | heightmap("h.png", amp=, cell=, neutral=0.52,
+projection=head|front, center=, scale=)` displaces the clay
+SDF by a grayscale height map. `projection=head` is a true
+cylindrical unwrap around the head axis (face -y, z up):
+azimuth atan2(x,-y) wraps front 0deg, ears +-90deg, back
++-180deg; piecewise anchors land eyes/ears/nose/mouth/chin/
+crown on face-unwrap map features, sides/back sample the
+map edges (hair/neck), and the back seam is unwrapped per
+triangle so UV interpolation never smears across the map.
+Stack maps coarse-to-fine (shape height, height, detail
+height) at the same `cell=` to reuse the cached clay field.
+
+`part | texture("skin.png", normal=, rough=, sss_map=,
+roughness=, subsurface=, clearcoat=)` assigns the same
+unwrap UVs (per-corner soup) plus skin material: SSS with
+per-pixel weight map (render slot 5), roughness map for
+specular variation (eyes/lips gloss), oily clearcoat.
+Example `examples/clay_mask.pipe`: fresh ellipsoid, three
+height layers sculpt the face, ears are separate sculpted
+parts textured from the ear region of the unwrap.

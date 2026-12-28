@@ -1,0 +1,6 @@
+body = revolve([(0.001,-0.018),(0.150,-0.018),(0.162,-0.006),(0.178,0.014),(0.222,0.036),(0.252,0.068),(0.262,0.118),(0.270,0.178),(0.268,0.232),(0.268,0.282),(0.262,0.322),(0.236,0.345),(0.200,0.355),(0.188,0.372),(0.188,0.388),(0.190,0.393)], segs=128) | smooth(60) | mat("red")
+camera((0.05,-1.545,0.63), (0.001,0,0.2), fov=36.2)
+g = body | gaussian(spacing=0.004, opacity=0.92) | gaussian_save("teapot_body.ply") | gaussian_preview("preview_mesh.png", mode="mesh", size=(640,480)) | gaussian_preview("preview_gaussian.png", mode="gaussian", size=(640,480)) | gaussian_preview("preview_hybrid.png", mode="hybrid", size=(640,480))
+low = g | gaussian_lowpoly(cell=0.008, iso=0)
+low_zero = low | sculpt("smooth", at=(0,-0.27,0.2), r=0.08, strength=0)
+orig = body

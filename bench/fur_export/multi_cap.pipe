@@ -1,0 +1,2 @@
+a = box(1,1,1) | fur(length=0.05, export=90000)
+b = box(1,1,1, at=(2,0,0)) | fur(length=0.05, export=90000)

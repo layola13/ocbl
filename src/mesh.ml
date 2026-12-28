@@ -575,8 +575,12 @@ let tri_mesh m =
   (verts, List.rev !out)
 
 let tri_volume vs ts =
+  (* upstream 1.3.2: tetrahedra about a vertex of the mesh,
+     cross of two local edges; world coords can dwarf solid *)
+  let o = if Array.length vs > 0 then vs.(0) else zero in
   List.fold_left (fun acc (a, b, c) ->
-    acc +. dot vs.(a) (cross vs.(b) vs.(c))) 0. ts /. 6.
+    acc +. dot (sub vs.(a) o)
+      (cross (sub vs.(b) vs.(a)) (sub vs.(c) vs.(a)))) 0. ts /. 6.
 
 let tri_area vs ts =
   List.fold_left (fun acc (a, b, c) ->
@@ -1124,13 +1128,16 @@ let clampf a lo hi = max lo (min hi a)
    [orient] above goes through tri_mesh; the copies below use
    this one, as upstream does) *)
 let orient_fan (m : mesh) =
+  let o = if Array.length m.verts > 0 then m.verts.(0) else zero in
   let v = ref 0. in
   List.iter (fun f ->
     match f with
     | a :: rest ->
       let rec fan = function
         | b :: (c :: _ as tl) ->
-          v := !v +. dot m.verts.(a) (cross m.verts.(b) m.verts.(c));
+          v := !v +. dot (sub m.verts.(a) o)
+            (cross (sub m.verts.(b) m.verts.(a))
+               (sub m.verts.(c) m.verts.(a)));
           fan tl
         | _ -> () in
       fan rest

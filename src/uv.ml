@@ -205,14 +205,20 @@ let uv_with m b =
     { m with uv = List.rev !acc; bind = None }
   end else m
 
-(* Triangles of face [f] with points and the UVs [g] gives of [vt]. *)
-let face f g vs vt acc =
+(* Triangles of face [f] with points and the UVs [g] gives of
+   [vt]. Upstream 1.3.2 uv::face: warped quad cut as tri_mesh
+   cuts it (quad_split 2 rotates the fan by one corner). *)
+let face m f g vt acc =
   let ok = List.length f = List.length g
            && List.for_all (fun i -> i < List.length vt) g in
+  let from =
+    if List.length f = 4 && Mesh.quad_split m f = 2 then 1 else 0 in
   let n = max 0 (List.length f - 2) * 6 in
   for i = 0 to n - 1 do
-    let c = if i mod 3 = 0 then 0 else i / 6 + i mod 3 in
-    acc := (if i mod 6 < 3 then getl vs (List.nth f c)
+    let c0 = if i mod 3 = 0 then 0 else i / 6 + i mod 3 in
+    let c = if List.length f = 4 then (c0 + from) land 3 else c0 in
+    acc := (if i mod 6 < 3 then getl (Array.to_list m.Mesh.verts)
+              (List.nth f c)
             else if ok then getl vt (List.nth g c)
             else zero) :: !acc
   done

@@ -1,0 +1,1 @@
+body = box(1,1,1) | fur(length=0.05, export=200000)

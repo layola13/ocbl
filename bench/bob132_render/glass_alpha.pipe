@@ -1,0 +1,8 @@
+ball = sphere(0.55, segs=48, rings=32, at=(-0.7, 0, 0.55)) | mat(color=(0.9, 0.95, 1), roughness=0.05, transmission=1, ior=1.5)
+cube = box(0.9, 0.9, 0.9, at=(0.8, 0.2, 0.45)) | rot(0, 0, 20) | mat(color=(0.7, 0.2, 0.2), roughness=0.3, metallic=0.9)
+ghost = box(0.7, 0.7, 1.4, at=(0, 0.9, 0.7)) | mat(color=(0.3, 0.6, 0.9), roughness=0.8, alpha=0.35) | fur(length=0.06, density=2, thick=0.004, color=(0.9, 0.85, 0.7))
+glow = sphere(0.18, segs=32, rings=24, at=(0.1, -0.6, 1.5)) | mat(color=(1, 0.8, 0.5), emissive=(1, 0.75, 0.45), emission_strength=6)
+floor = box(8, 8, 0.1, z0=-0.1) | mat(color=(0.72, 0.7, 0.68), roughness=0.55)
+light("area", at=(2.5, -2.5, 3.5), look=(0, 0, 0.5), size=2.0, power=200)
+camera((2.0, -3.6, 1.9), (0, 0.2, 0.6), fov=42)
+render(size=(320, 240), spp=32, seed=11)

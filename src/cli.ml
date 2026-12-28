@@ -20,6 +20,9 @@ type opts = {
   mutable full : bool;
   mutable preview : bool;
   mutable fast : bool;
+  mutable wire : string;
+  mutable wire_hidden : bool;
+  mutable wire_step : int;
   mutable res : int;
   (* Strict validation rejects self-crossing outlines and discarded
      parts; default on, --no-strict turns it off. *)
@@ -37,7 +40,7 @@ type opts = {
 let default_opts () = {
   json = false; outs = []; format = ""; renders = []; scene = false;
   visibility = false; spp = 0; size = (0, 0); script = "-";
-  quiet = false; frames = 0; fps = 0; full = false; preview = false; fast = false; res = 0;
+  quiet = false; frames = 0; fps = 0; full = false; preview = false; fast = false; wire = ""; wire_hidden = true; wire_step = 1; res = 0;
   strict = true; scripts = []; sets = []; variants = [];
   out_dir = ""; exts = []; units = ("", "");
 }
@@ -67,6 +70,32 @@ let parse_opts args =
     | "--full" :: r -> o.json <- true; o.full <- true; go r
     | "--preview" :: r -> o.preview <- true; go r
     | "--fast" :: r -> o.fast <- true; go r
+    | "--wire" :: r ->
+        (match r with
+         | ("wire" | "wireframe" | "mesh" | "overlay" | "solid"
+            | "solid+wire" | "flat" | "off") as v :: r ->
+             o.wire <- v; go r
+         | _ -> o.wire <- "wire"; go r)
+    | a :: r when starts_with a "--wire=" ->
+        let v = String.sub a 7 (String.length a - 7) in
+        if List.mem v ["wire";"wireframe";"mesh";"overlay";"solid";
+                       "solid+wire";"flat";"off"]
+        then (o.wire <- v; go r)
+        else Error ("--wire expects wire|overlay|solid|off, not " ^ v)
+    | "--wireframe" :: r -> o.wire <- "wire"; go r
+    | "--overlay" :: r -> o.wire <- "overlay"; go r
+    | "--solid" :: r -> o.wire <- "solid"; go r
+    | "--hidden" :: r -> o.wire_hidden <- true; go r
+    | ("--no-hidden" | "--xray") :: r ->
+        o.wire_hidden <- false;
+        if o.wire = "" then o.wire <- "wire"; go r
+    | "--wire-step" :: r ->
+        (match r with
+         | [] -> Error "--wire-step needs a value"
+         | v :: r ->
+             (match int_of_string_opt v with
+              | Some n when n >= 1 -> o.wire_step <- n; go r
+              | _ -> Error "--wire-step needs a number >= 1"))
     | ("--quiet" | "-q") :: r -> o.quiet <- true; go r
     | "--scene" :: r -> o.scene <- true; go r
     | "--visibility" :: r -> o.visibility <- true; go r

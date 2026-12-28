@@ -404,10 +404,7 @@ let put_channel buf x =
 (* upstream solid: why a part is kept out of closed-solid files *)
 let solid kind name (m : Mesh.mesh) =
   let r = Mesh.report m in
-  let vs, ts = Mesh.tri_mesh m in
-  let o = if Array.length vs > 0 then vs.(0) else zero in
-  let vs = Array.map (fun p -> sub p o) vs in
-  let v = Mesh.tri_volume vs ts in
+  let v = r.Mesh.volume in
   let leaks = not r.Mesh.watertight && r.Mesh.tris > 0 in
   if leaks || not (Float.is_finite v) || v <= 0. then
     if leaks then

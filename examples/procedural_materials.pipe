@@ -1,0 +1,30 @@
+# Procedural materials, all procedural (no texture images).
+# mat(shader=...) field drives colour mix, roughness variation
+# and bump-normal perturbation in both renderers.
+# Kinds: wood marble noise checker brick voronoi fabric brushed
+#        tile leather carpet paint (+ gradient/wave/stripes/
+#        alpine/windows/ripple from upstream)
+# Presets: walnut/oak/wood, marble, brushed_steel, fabric,
+#          leather, tile, carpet, paint/plaster, concrete.
+
+sofa_seat = box(1.9, 0.85, 0.42, at=(-1.15, 0.55, 0), z0=0.12) | bevel(all, 0.09, segs=4) | mat(color=(0.85,0.83,0.76), roughness=0.92, shader="fabric", scale=420, bump=0.55, color2=(0.55,0.53,0.47))
+sofa_back = box(1.9, 0.24, 0.85, at=(-1.15, 0.98, 0), z0=0.12) | bevel(all, 0.08, segs=4) | mat(color=(0.82,0.80,0.72), roughness=0.92, shader="fabric", scale=420, bump=0.55, color2=(0.52,0.50,0.44))
+cushion1 = box(0.58, 0.62, 0.16, at=(-1.72, 0.48, 0), z0=0.52) | bevel(all, 0.07, segs=4) | mat(color=(0.88,0.86,0.79), roughness=0.92, shader="fabric", scale=420, bump=0.55, color2=(0.56,0.54,0.48))
+cushion2 = box(0.58, 0.62, 0.16, at=(-1.08, 0.48, 0), z0=0.52) | bevel(all, 0.07, segs=4) | mat(color=(0.70,0.76,0.82), roughness=0.92, shader="fabric", scale=420, bump=0.55, color2=(0.42,0.47,0.52))
+cushion3 = box(0.58, 0.62, 0.16, at=(-0.44, 0.48, 0), z0=0.52) | bevel(all, 0.07, segs=4) | mat(color=(0.88,0.86,0.79), roughness=0.92, shader="fabric", scale=420, bump=0.55, color2=(0.56,0.54,0.48))
+arm_l = box(0.24, 0.9, 0.62, at=(-2.22, 0.55, 0), z0=0.12) | bevel(all, 0.08, segs=4) | mat(color=(0.82,0.80,0.72), roughness=0.92, shader="fabric", scale=420, bump=0.55, color2=(0.52,0.50,0.44))
+arm_r = box(0.24, 0.9, 0.62, at=(-0.08, 0.55, 0), z0=0.12) | bevel(all, 0.08, segs=4) | mat(color=(0.82,0.80,0.72), roughness=0.92, shader="fabric", scale=420, bump=0.55, color2=(0.52,0.50,0.44))
+table = box(1.15, 0.6, 0.07, at=(-1.15, -0.45, 0), z0=0.38) | bevel(all, 0.03, segs=4) | mat("walnut")
+rug = box(2.6, 1.7, 0.025, at=(-1.15, 0.05, 0), z0=0) | bevel(all, 0.01, segs=2) | mat(color=(0.72,0.66,0.58), roughness=0.98, shader="carpet", scale=320, bump=0.65, color2=(0.42,0.38,0.32))
+
+wood_panel = box(0.95, 0.08, 1.25, at=(0.75, 0.95, 0), z0=0.05) | bevel(all, 0.02, segs=3) | mat("oak")
+marble_top = box(0.95, 0.55, 0.06, at=(0.75, 0.35, 0), z0=0.72) | bevel(all, 0.02, segs=3) | mat("marble")
+steel = cyl(0.26, 0.75, at=(0.45, -0.35, 0.38)) | mat("brushed_steel")
+leather = sphere(0.34, at=(1.25, -0.35, 0.34)) | mat("leather")
+tile_floor = box(1.5, 1.1, 0.04, at=(0.85, -1.05, 0), z0=0) | mat(color=(0.85,0.88,0.88), roughness=0.28, shader="tile", scale=2.5, bump=0.65, color2=(0.48,0.50,0.50))
+paint_wall = box(3.6, 0.1, 1.7, at=(-0.3, 1.35, 0), z0=0) | mat(color=(0.92,0.89,0.83), roughness=0.85, shader="paint", scale=16, bump=0.32, color2=(0.74,0.71,0.66))
+
+light("point", at=(1.5, -2.5, 3), power=70, color=(1,0.95,0.88))
+light("point", at=(-2.5, -1.5, 2.2), power=25, color=(0.9,0.95,1))
+camera((0.2, -3.6, 2.1), (-0.3, 0.2, 0.45), fov=52)
+render(size=(960, 720), spp=16, ground=true, exposure=1.05)

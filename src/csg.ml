@@ -1619,13 +1619,20 @@ let proj2 p n =
   else if n.y > 0. then (p.z, p.x) else (p.x, p.z)
 
 let area2 l =
-  let a = Array.of_list l and k = List.length l in
-  let s = ref 0. in
-  for i = 0 to k - 1 do
-    let x1,y1 = a.(i) and x2,y2 = a.((i+1) mod k) in
-    s := !s +. x1 *. y2 -. x2 *. y1
-  done;
-  !s *. 0.5
+  (* upstream 1.3.2: loop point as origin, long translation
+     cannot erase its area *)
+  match l with
+  | [] -> 0.
+  | o :: _ ->
+    let a = Array.of_list l and k = List.length l in
+    let s = ref 0. in
+    for i = 0 to k - 1 do
+      let (ox, oy) = o and (ax, ay) = a.(i)
+      and (bx, by) = a.((i+1) mod k) in
+      s := !s +. (ax -. ox) *. (by -. oy)
+                 -. (ay -. oy) *. (bx -. ox)
+    done;
+    !s *. 0.5
 
 let cross2 (ox,oy) (ax,ay) (bx,by) =
   (ax -. ox) *. (by -. oy) -. (ay -. oy) *. (bx -. ox)
@@ -2250,27 +2257,39 @@ let mesh_tris (m : Mesh.mesh) =
       | _ -> [] in
     tris vs) m.Mesh.faces
 
-let ray_inside_tris tris p =
-  let d = norm {x=1.; y=0.1234567; z=0.0456789} in
-  let count = ref 0 in
-    List.iter (fun (a,b,c) ->
-      let e1 = sub b a and e2 = sub c a in
-      let pv = cross d e2 in
-      let det = dot e1 pv in
-      if abs_float det > 1e-12 then begin
-        let inv = 1. /. det in
-        let tv = sub p a in
-        let u = dot tv pv *. inv in
-        if u >= 0. && u <= 1. then begin
-          let qv = cross tv e1 in
-          let v = dot d qv *. inv in
-          if v >= 0. && u +. v <= 1. then begin
-            let t = dot e2 qv *. inv in
-            if t > 1e-9 then incr count
-          end
+let ray_inside_tris tris p0 =
+  (* upstream RayGrid::laps/inside: ray along +x, y/z offset
+     by (pi, e) * 1e-10 * bbox diag, signed crossings *)
+  let lo = ref (v3 1e300 1e300 1e300)
+  and hi = ref (v3 (-1e300) (-1e300) (-1e300)) in
+  List.iter (fun (a,b,c) ->
+    List.iter (fun q ->
+      lo := vmin !lo q; hi := vmax !hi q) [a;b;c]) tris;
+  let s = len (vmax (sub !hi !lo) (v3 1e-9 1e-9 1e-9)) in
+  let p = v3 p0.x (p0.y +. 3.1415926e-10 *. s)
+             (p0.z +. 2.7182818e-10 *. s) in
+  let laps = ref 0 in
+  List.iter (fun (a,b,c) ->
+    let d1 = (p.y -. b.y) *. (a.z -. b.z)
+             -. (a.y -. b.y) *. (p.z -. b.z) in
+    let d2 = (p.y -. c.y) *. (b.z -. c.z)
+             -. (b.y -. c.y) *. (p.z -. c.z) in
+    if d1 *. d2 >= 0. then begin
+      let d3 = (p.y -. a.y) *. (c.z -. a.z)
+               -. (c.y -. a.y) *. (p.z -. a.z) in
+      let neg = d1 < 0. || d2 < 0. || d3 < 0. in
+      let pos = d1 > 0. || d2 > 0. || d3 > 0. in
+      if not (neg && pos) then begin
+        let n = cross (sub b a) (sub c a) in
+        if abs_float n.x >= 1e-300 then begin
+          let x = a.x -. (n.y *. (p.y -. a.y)
+                          +. n.z *. (p.z -. a.z)) /. n.x in
+          if x > p.x then
+            laps := !laps + (if n.x > 0. then 1 else -1)
         end
-      end) tris;
-  !count mod 2 = 1
+      end
+    end) tris;
+  !laps mod 2 <> 0
 
 (* upstream classify(m, polys, other_grid, ray, pad): cand by
    other-box overlap, face_cand by face index, non-candidate

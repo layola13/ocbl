@@ -1,0 +1,1 @@
+a = box(1,1,1) | mat(texture="../../examples/assets/teapot_body.png") | fur(length=0.05, export=1000)
