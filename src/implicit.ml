@@ -66,7 +66,8 @@ let prim_sdf p (q : v3) =
 
 (* Signed distance to an enclosing box bounds the signed distances
    of enclosed solids from below, including at interior samples. *)
-let bbox_lb (lo, hi) q =
+let[@inline] bbox_lb (lo, hi) q =
+  let[@inline] max (a:float) b = if a > b then a else b in
   let dx = max (lo.x -. q.x) (q.x -. hi.x) in
   let dy = max (lo.y -. q.y) (q.y -. hi.y) in
   let dz = max (lo.z -. q.z) (q.z -. hi.z) in
@@ -84,7 +85,8 @@ type bvh = {
   nodes : ((v3 * v3) * int * int * int) array;
   order : int array;
   boxes : (v3 * v3) array;
-  exact : bool array;   (* all primitives in this node have exact SDFs *)
+  bound_factor : float array;
+  prim_factor : float array;
 }
 
 let bvh_build ?(ordered = false) prims =
@@ -93,7 +95,14 @@ let bvh_build ?(ordered = false) prims =
   let nodes = Array.make (2 * n + 2)
       ((zero, zero), -1, 0, 0) in
   let boxes = Array.map prim_bbox prims in
-  let exact = Array.make (Array.length nodes) true in
+  (* For the radial ellipsoid approximation, k0/k1 >= min radius.
+     Distance from an exterior point to the radial surface point is
+     at most max radius * (k0-1). Scale the enclosing box bound by
+     min/max radius and skip interior pruning for anisotropic leaves. *)
+  let prim_factor = Array.map (function
+    | Ellipsoid (_,r) -> min r.x (min r.y r.z) /. max r.x (max r.y r.z)
+    | _ -> 1.) prims in
+  let bound_factor = Array.make (Array.length nodes) 1. in
   let nn = ref 0 in
   let centre p =
     let (lo, hi) = prim_bbox p in mul (add lo hi) 0.5 in
@@ -102,8 +111,7 @@ let bvh_build ?(ordered = false) prims =
     and hi = ref (v3 (-1e30) (-1e30) (-1e30)) in
     for i = start to start + count - 1 do
       let (l, h) = boxes.(order.(i)) in
-      (match prims.(order.(i)) with
-       | Ellipsoid _ -> exact.(!nn) <- false | _ -> ());
+      bound_factor.(!nn) <- min bound_factor.(!nn) prim_factor.(order.(i));
       lo := vmin !lo l; hi := vmax !hi h
     done;
     let idx = !nn in incr nn;
@@ -128,35 +136,48 @@ let bvh_build ?(ordered = false) prims =
     end;
     idx in
   if n > 0 then ignore (build 0 n);
-  { prims; nodes; order; boxes; exact }
+  { prims; nodes; order; boxes; bound_factor; prim_factor }
 
 (* Smooth minima must visit candidates in source order: the polynomial
    blend is not associative. In either mode, later candidates can only
    decrease the accumulator, so distance >= best + k is safe to prune.
-   The approximate ellipsoid field can underestimate exterior distance
-   and overestimate interior depth. Only use its sign outside its box. *)
+   Hard unions visit the nearer child first to prune distant nodes. *)
 let bvh_fold b q k =
   let best = ref 1e30 in
-  let possible exact box =
-    let lb = bbox_lb box q in
-    if exact then lb < !best +. k
-    else lb <= 0. || !best +. k > 0. in
+  let[@inline] bound factor box =
+    let d = bbox_lb box q in
+    if factor = 1. then d
+    else if d > 0. then d *. factor else neg_infinity in
+  let[@inline] node_bound i =
+    let box,_,_,_ = b.nodes.(i) in
+    bound b.bound_factor.(i) box in
+  let[@inline] accept d =
+    if k <= 0. then (if d < !best then best := d)
+    else if !best = 1e30 then best := d
+    else best := Sculpt.smin k !best d in
   let rec visit node =
-    let bb, left, right, count = b.nodes.(node) in
-    if possible b.exact.(node) bb then
-      if count = 0 then (visit left; visit right)
-      else
-        for i = right to right + count - 1 do
-          let j = b.order.(i) in
-          let p = b.prims.(j) in
-          if possible (match p with Ellipsoid _ -> false | _ -> true)
-               b.boxes.(j) then begin
-            let d = prim_sdf p q in
-            best := if k <= 0. then min !best d
-                    else if !best = 1e30 then d
-                    else Sculpt.smin k !best d
-          end
-        done in
+    let _, left, right, count = b.nodes.(node) in
+    if count = 0 then begin
+      let dl = node_bound left and dr = node_bound right in
+      if k <= 0. && dr < dl then begin
+        if dr < !best then visit right;
+        if dl < !best then visit left
+      end else begin
+        if dl < !best +. k then visit left;
+        if dr < !best +. k then visit right
+      end
+    end else
+      for i = right to right + count - 1 do
+        let j = b.order.(i) in
+        match b.prims.(j) with
+        | Sphere (c,r) ->
+            let dx = q.x -. c.x and dy = q.y -. c.y and dz = q.z -. c.z in
+            let d = sqrt (dx*.dx +. dy*.dy +. dz*.dz) -. r in
+            if d < !best +. k then accept d
+        | p ->
+            if bound b.prim_factor.(j) b.boxes.(j) < !best +. k then
+              accept (prim_sdf p q)
+      done in
   if Array.length b.prims > 0 then visit 0;
   !best
 
