@@ -3219,17 +3219,33 @@ type face_params = {
   k : float;
 }
 
+(* Defaults = user-supplied 76-item measurement of the
+   robot-head reference (2026-12-28), head_w = 1:
+   H/W 1.358, D/W 1.244, IPD 0.412, eye 0.181x0.066,
+   brow len 0.311 at +0.117 above pupil, nose w 0.197 /
+   protrusion 0.088, mouth w 0.332, ear 0.290x0.091 with
+   centre 0.194 below pupil (ear top +0.049 / bottom
+   +0.339 rel pupil: measured position, NOT the
+   ear-top=brow rule), bizygomatic 0.855, jaw 0.767,
+   chin h 0.207, neck w 0.637.  z values below convert
+   pupil-relative image y (down) to head-centre z (up):
+   pupil z = +0.018W.  Full table:
+   docs/head-constraints.json measured_2026_12_28. *)
 let face_defaults =
-  let hw = 0.18 and hh = 0.24 and hd = 0.20 in
+  let hw = 0.18 in
+  let hh = 1.358 *. hw and hd = 1.244 *. hw in
   { head_w = hw; head_h = hh; head_d = hd;
-    eye_spacing = 0.40 *. hw; eye_w = 0.20 *. hw;
-    eye_h = 0.09 *. hw; eye_depth = 0.012; eye_z = 0.12 *. hh;
+    eye_spacing = 0.412 *. hw; eye_w = 0.181 *. hw;
+    eye_h = 0.066 *. hw; eye_depth = 0.078 *. hw;
+    eye_z = 0.018 *. hw;
     brow_h = 0.018 *. hh;
-    nose_len = 0.28 *. hh; nose_h = 0.028; nose_w = 0.20 *. hw;
-    mouth_w = 0.38 *. hw; mouth_arc = 0.25;
-    mouth_depth = 0.010; mouth_z = -0.30 *. hh;
-    ear_h = 0.30 *. hh; ear_w = 0.13 *. hw; ear_z = -0.02 *. hh;
-    cheek_w = 0.10 *. hw; chin_h = 0.10 *. hh;
+    nose_len = 0.282 *. hw; nose_h = 0.088 *. hw;
+    nose_w = 0.197 *. hw;
+    mouth_w = 0.332 *. hw; mouth_arc = 0.25;
+    mouth_depth = 0.052 *. hw; mouth_z = -0.404 *. hw;
+    ear_h = 0.290 *. hw; ear_w = 0.091 *. hw;
+    ear_z = -0.176 *. hw;
+    cheek_w = 0.088 *. hw; chin_h = 0.104 *. hw;
     hair_h = 0.; neck_r = 0.; centre = zero;
     k = 0.004 }
 
@@ -3242,8 +3258,9 @@ let face_surf_y p x z =
 (* (is_add, tree) ops in application order *)
 let face_ops p =
   let ops = ref [] in
-  let add t = ops := (true, t) :: !ops in
-  let sub t = ops := (false, t) :: !ops in
+  let add t = ops := (0, t) :: !ops in
+  let sub t = ops := (1, t) :: !ops in
+  let hard_add t = ops := (2, t) :: !ops in
   let prim x = Prim x in
   (* hair cap / neck (opt-in) *)
   if p.hair_h > 0. then
@@ -3280,24 +3297,25 @@ let face_ops p =
   (* brows *)
   List.iter (fun s ->
     let bx = s *. p.eye_spacing *. 0.5 in
-    let bz = p.eye_z +. p.eye_h *. 0.9 in
+    let bz = p.eye_z +. p.eye_w *. 0.646 in
     let by = face_surf_y p bx bz in
     add (prim (Capsule
-      (v3 (bx -. p.eye_w *. 0.55) (by +. 0.004) bz,
+      (v3 (bx -. p.eye_w *. 0.86) (by +. 0.004) bz,
        v3 (bx +. p.eye_w *. 0.55) (by +. 0.004)
           (bz +. p.brow_h *. 0.3), p.brow_h)))) [-1.; 1.];
-  (* eye sockets (subtract) + eyeballs (add) *)
+  (* eye sockets (subtract) only here; eyeballs are
+     hard-added LAST (below) so no subtraction or smin
+     blending can dent them: eyeball = complete convex
+     ellipsoid, surface curvature always positive, never
+     a deflated-ball concavity (hard constraint,
+     user 2026-12-28). *)
   List.iter (fun s ->
     let ex = s *. p.eye_spacing *. 0.5 in
     let sy = face_surf_y p ex p.eye_z in
     sub (prim (Ellipsoid
       (v3 ex (sy +. p.eye_depth *. 0.4) p.eye_z,
        v3 (p.eye_w *. 0.58) (p.eye_depth +. 0.010)
-          (p.eye_h *. 0.62))));
-    add (prim (Ellipsoid
-      (v3 ex (sy +. p.eye_h *. 0.30) p.eye_z,
-       v3 (p.eye_w *. 0.42) (p.eye_h *. 0.55)
-          (p.eye_h *. 0.48))))) [-1.; 1.];
+          (p.eye_h *. 0.62))))) [-1.; 1.];
   (* nose: bridge capsule + tip + alae - nostrils *)
   let nose_base_z = p.eye_z -. p.nose_len in
   let bridge_top_y = face_surf_y p 0. (p.eye_z -. p.nose_len *. 0.15) in
@@ -3340,6 +3358,15 @@ let face_ops p =
          v3 b.x (b.y +. 0.002) b.z, p.mouth_depth *. 0.62))))
       [p.mouth_depth *. 1.15; -. p.mouth_depth *. 1.25]
   done;
+  (* eyeballs last, hard union (mode 2 = plain min):
+     socket subtraction cannot cut into the eyeball body *)
+  List.iter (fun s ->
+    let ex = s *. p.eye_spacing *. 0.5 in
+    let sy = face_surf_y p ex p.eye_z in
+    hard_add (prim (Ellipsoid
+      (v3 ex (sy +. p.eye_h *. 0.30) p.eye_z,
+       v3 (p.eye_w *. 0.42) (p.eye_h *. 0.55)
+          (p.eye_h *. 0.48))))) [-1.; 1.];
   let sh c = v3 (c.x +. p.centre.x) (c.y +. p.centre.y)
                (c.z +. p.centre.z) in
   let shift_prim = function
@@ -3356,9 +3383,11 @@ let face_ops_compiled p =
   List.map (fun (is_add, t) -> (is_add, compile t)) (face_ops p)
 
 let face_eval_ops p ops acc (x, y, z) =
-  List.fold_left (fun acc (is_add, c) ->
-    if is_add then Sculpt.smin p.k acc (eval_c c (v3 x y z))
-    else Sculpt.smax p.k acc (-. eval_c c (v3 x y z)))
+  List.fold_left (fun acc (mode, c) ->
+    match mode with
+    | 2 -> min acc (eval_c c (v3 x y z)) (* eyeball hard union *)
+    | 0 -> Sculpt.smin p.k acc (eval_c c (v3 x y z))
+    | _ -> Sculpt.smax p.k acc (-. eval_c c (v3 x y z)))
     acc ops
 
 let face_sdf base p =
@@ -3374,8 +3403,8 @@ let face_sdf base p =
    low mirror IoU with a skewed half-area ratio.
    ellipse_residual = 1 - IoU(mask, moment-fitted ellipse)
    symmetry = IoU(mask, mirror about centroid vertical)
-   half_face_warn: symmetry < 0.85 or half-area ratio
-   outside [0.80, 1.25] in any near-frontal view
+   half_face_warn: symmetry < 0.90 or half-area ratio
+   outside [0.87, 1.15] (measured half-width tol +-0.035W) in any near-frontal view
    (|sin yaw| < 0.35, i.e. front/back-ish; side views are
    naturally front/back asymmetric and only get the
    ellipse term). *)
@@ -3475,7 +3504,7 @@ let ellipse_symmetry_report views tris =
          | Some (_, s0, _) when s0 <= s -> acc
          | _ -> Some (vi, s, ratio)) None frontal in
   let warn = List.exists (fun (_, _, _, s, ratio, _, _, _, _) ->
-    s < 0.85 || ratio < 0.80 || ratio > 1.25) frontal in
+    s < 0.90 || ratio < 0.87 || ratio > 1.15) frontal in
   let lines = ref [] in
   (match worst_res with
    | Some (vi, r, cx, cy, s1, s2) ->
@@ -3600,7 +3629,9 @@ let face_check_report views tris landmarks =
               | Some (ax, _), Some (bx2, _) ->
                   Some (abs_float (bx2 -. ax) /. bw)
               | _ -> None in
-            let base = if label = "eyes" then "eye" else "ear" in
+            let base = if label = "eyes" then "eye"
+              else if label = "nostrils" then "nostril"
+              else "ear" in
             let size_s = match size_of (base ^ "_l"),
                                size_of (base ^ "_r") with
               | Some a, Some b ->
@@ -3610,9 +3641,9 @@ let face_check_report views tris landmarks =
                                   size_of (base ^ "_r") with
               | Some a, Some b ->
                   a <= 0. || b <= 0.
-                  || max a b /. max 1e-9 (min a b) > 1.4
+                  || max a b /. max 1e-9 (min a b) > 1.25
               | _ -> false in
-            let warn = dy > 0.03 || mid_off > 0.05 || size_warn in
+            let warn = dy > 0.02 || mid_off > 0.035 || size_warn in
             lines := Printf.sprintf
               "mv_score %s: present dy %.3f mid_off %.3f \
                spacing %.3f%s %s_warn=%s"
@@ -3624,6 +3655,58 @@ let face_check_report views tris landmarks =
               label label :: !lines in
       pair_check "eyes" eye_l_names eye_r_names;
       pair_check "ears" ear_l_names ear_r_names;
+      (* nostrils: hard mirror-symmetry constraint
+         (user 2026-12-28): position/size/shape mirrored,
+         same +-0.035W tolerance; single-side missing or
+         asymmetry warns.  Parametric nose already
+         generates alae/nostrils as a mirrored pair. *)
+      pair_check "nostrils"
+        ["nostril_l"; "nostril_left"; "left_nostril"]
+        ["nostril_r"; "nostril_right"; "right_nostril"];
+      (* eyeball convexity: front surface must bulge
+         toward -y at centre vs surrounding annulus;
+         centre recessed = dented/deflated eye, warn.
+         tris is flat float soup, 9 floats per triangle. *)
+      List.iter (fun (label, names) ->
+        match get model_pts names with
+        | None ->
+            lines := Printf.sprintf
+              "mv_score %s_convex: MISSING landmark %s_convex_warn=true"
+              label label :: !lines
+        | Some e ->
+            let inner = ref (0., 0) and ann = ref (0., 0) in
+            let ntr = Array.length tris / 9 in
+            for i = 0 to ntr - 1 do
+              let cx = (tris.(i*9) +. tris.(i*9+3)
+                        +. tris.(i*9+6)) /. 3. in
+              let cy = (tris.(i*9+1) +. tris.(i*9+4)
+                        +. tris.(i*9+7)) /. 3. in
+              let cz = (tris.(i*9+2) +. tris.(i*9+5)
+                        +. tris.(i*9+8)) /. 3. in
+              let dx = cx -. e.x and dz = cz -. e.z in
+              let r = sqrt (dx *. dx +. dz *. dz) in
+              if cy < e.y +. 0.02 then begin
+                if r < 0.006 then
+                  inner := (fst !inner +. cy, snd !inner + 1)
+                else if r >= 0.010 && r < 0.020 then
+                  ann := (fst !ann +. cy, snd !ann + 1)
+              end
+            done;
+            (match !inner, !ann with
+             | (_, 0), _ | _, (_, 0) ->
+                 lines := Printf.sprintf
+                   "mv_score %s_convex: INVALID (no surface samples) %s_convex_warn=true"
+                   label label :: !lines
+             | (si, ni), (sa, na) ->
+                 let yi = si /. float_of_int ni in
+                 let ya = sa /. float_of_int na in
+                 let bulge = ya -. yi in
+                 lines := Printf.sprintf
+                   "mv_score %s_convex: bulge %+.4fm (centre y %.4f annulus y %.4f n %d/%d) %s_convex_warn=%s"
+                   label bulge yi ya ni na label
+                   (if bulge < -0.001 then "true" else "false")
+                   :: !lines))
+        [ ("eye_l", eye_l_names); ("eye_r", eye_r_names) ];
       (* proportions: model vs reference, each normalised by
          its own head bbox *)
       let ratios pts box =
@@ -3665,9 +3748,16 @@ let face_check_report views tris landmarks =
                  | None -> None) ] in
       let mr = ratios model2d model_box in
       let rr = ratios ref2d ref_box in
-      if rr = [] then
-        lines := "mv_score proportions: INVALID (no reference \
-                  landmarks) proportions_warn=false" :: !lines
+      (* no reference landmarks: fall back to the measured
+         76-item reference ratios (head_w=1, H=1.358W;
+         eye_nose/nose_mouth/nose_len normalised by H) *)
+      let rr = if rr <> [] then rr else
+        [ ("eye_spacing", 0.412); ("eye_nose", 0.208);
+          ("nose_mouth", 0.103); ("nose_len", 0.311);
+          ("mouth_width", 0.332) ] in
+      if mr = [] then
+        lines := "mv_score proportions: INVALID (no model \
+                  landmarks) proportions_warn=true" :: !lines
       else begin
         let items = ref [] and warn = ref false in
         List.iter (fun (name, rv) ->
@@ -3679,14 +3769,14 @@ let face_check_report views tris landmarks =
           | Some mv ->
               let dev = if rv = 0. then 0.
                 else (mv -. rv) /. abs_float rv *. 100. in
-              if abs_float dev > 25. then warn := true;
+              if abs_float dev > 20. then warn := true;
               (* constraint-table ranges (docs/head-constraints) *)
               let (lo, hi) = match name with
-                | "eye_spacing" -> (0.22, 0.48)
-                | "eye_nose" -> (0.06, 0.30)
-                | "nose_mouth" -> (0.05, 0.24)
-                | "nose_len" -> (0.16, 0.48)
-                | "mouth_width" -> (0.18, 0.55)
+                | "eye_spacing" -> (0.30, 0.50)
+                | "eye_nose" -> (0.15, 0.27)
+                | "nose_mouth" -> (0.07, 0.14)
+                | "nose_len" -> (0.23, 0.40)
+                | "mouth_width" -> (0.25, 0.42)
                 | _ -> (0., 9.) in
               if mv < lo || mv > hi then warn := true;
               items := Printf.sprintf "%s %.3f vs ref %.3f (%+.0f%%)"

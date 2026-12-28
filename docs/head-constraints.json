@@ -1,15 +1,489 @@
-{"units":"ratios normalised by head width W / height H unless metres",
- "organs":[
-  {"organ":"skull","params":{"head_w_m":0.18,"head_h_m":0.24,"head_d_m":0.20},"ranges":{"H_over_W":[1.15,1.55],"ellipse_residual_max":0.10}},
-  {"organ":"eyes","params":{"eye_spacing_W":0.40,"eye_w_W":0.20,"eye_h_W":0.09,"eye_depth_m":0.012,"eye_z_H":0.12},"ranges":{"eye_spacing_W":[0.22,0.48],"eye_w_W":[0.12,0.28],"dy_H_max":0.03,"mid_off_W_max":0.05},"relation":"centres at +-eye_spacing/2; five-eye rule eye_w=W/5"},
-  {"organ":"brows","params":{"brow_h_H":0.018},"relation":"z=eye_z+0.9*eye_h, length=1.1*eye_w"},
-  {"organ":"nose","params":{"nose_len_H":0.28,"nose_h_m":0.028,"nose_w_W":0.20},"ranges":{"nose_w_W":[0.12,0.30],"eye_nose_H":[0.06,0.30]},"relation":"base at -H/6; alae at +-nose_w/2; nostrils under tip"},
-  {"organ":"mouth","params":{"mouth_w_W":0.38,"mouth_z_H":-0.30,"mouth_arc":0.25,"mouth_depth_m":0.010},"ranges":{"mouth_w_W":[0.18,0.55],"nose_mouth_H":[0.05,0.24]}},
-  {"organ":"ears","params":{"ear_h_H":0.30,"ear_w_W":0.13,"ear_z_H":-0.02},"ranges":{"ear_h_H":[0.18,0.42]},"relation":"x=+-W/2; top near brow, bottom near nose base"},
-  {"organ":"cheekbones","params":{"cheek_w_W":0.10,"z_H":-0.08}},
-  {"organ":"jaw_chin","params":{"chin_h_H":0.10,"chin_z_H":-0.44}},
-  {"organ":"forehead_hair","params":{"hair_h":0},"relation":"hairline z +H/6..+H/2"},
-  {"organ":"neck","params":{"neck_r_W":[0.25,0.45]},"relation":"capsule z=-0.42H down"},
-  {"organ":"symmetry","ranges":{"mirror_iou_warn_below":0.85,"half_area_ratio":[0.80,1.25]}},
-  {"organ":"proportions","ranges":{"eye_spacing":[0.22,0.48],"eye_nose":[0.06,0.30],"nose_mouth":[0.05,0.24],"nose_len":[0.16,0.48],"mouth_width":[0.18,0.55],"ref_deviation_warn_pct":25}}
- ]}
+{
+ "units": "ratios normalised by head width W / height H unless metres",
+ "organs": [
+  {
+   "organ": "skull",
+   "params": {
+    "head_w_m": 0.18,
+    "head_h_m": 0.2444,
+    "head_d_m": 0.2239
+   },
+   "ranges": {
+    "H_over_W": [
+     1.2,
+     1.5
+    ],
+    "D_over_W_measured": 1.244,
+    "ellipse_residual_max": 0.1
+   }
+  },
+  {
+   "organ": "eyes",
+   "params": {
+    "eye_spacing_W": 0.412,
+    "eye_w_W": 0.181,
+    "eye_h_W": 0.066,
+    "eye_depth_W": 0.078,
+    "eye_z_W": 0.018
+   },
+   "ranges": {
+    "eye_spacing_W": [
+     0.3,
+     0.5
+    ],
+    "eye_w_W": [
+     0.13,
+     0.24
+    ],
+    "dy_H_max": 0.02,
+    "mid_off_W_max": 0.035,
+    "eyeball_convex": {
+     "bulge_m_min": -0.001,
+     "hard_union_last": true
+    }
+   },
+   "relation": "centres at +-0.206W; intercanthal 0.254W=1.40 eye_w; five-eye segments 0.104/0.181/0.254/0.181/0.135 sum=bizygomatic 0.855; eyeball complete convex ellipsoid, hard union applied last, socket subtraction never cuts eyeball body, curvature always positive"
+  },
+  {
+   "organ": "brows",
+   "params": {
+    "brow_h_H": 0.018
+   },
+   "relation": "z=eye_z+0.9*eye_h, length=1.1*eye_w"
+  },
+  {
+   "organ": "nose",
+   "params": {
+    "nose_len_eye_to_base_W": 0.282,
+    "nose_len_glabella_to_subnasale_W": 0.389,
+    "nose_h_W": 0.088,
+    "nose_w_W": 0.197
+   },
+   "ranges": {
+    "nose_w_W": [
+     0.14,
+     0.26
+    ],
+    "eye_nose_H": [
+     0.15,
+     0.27
+    ],
+    "nostril_symmetry": {
+     "mid_off_W_max": 0.035,
+     "dy_H_max": 0.02,
+     "size_ratio_max": 1.25,
+     "both_present": true
+    }
+   },
+   "relation": "alae/nostrils generated as mirrored pair; nostrils hard mirror symmetry (position/size/shape), tolerance +-0.035W, single-side missing/asymmetry warns"
+  },
+  {
+   "organ": "mouth",
+   "params": {
+    "mouth_w_W": 0.332,
+    "mouth_z_W": -0.404,
+    "upper_lip_W": 0.052,
+    "lower_lip_W": 0.067
+   },
+   "ranges": {
+    "mouth_w_W": [
+     0.25,
+     0.42
+    ],
+    "nose_mouth_H": [
+     0.07,
+     0.14
+    ]
+   }
+  },
+  {
+   "organ": "ears",
+   "params": {
+    "ear_h_W": 0.29,
+    "ear_w_W": 0.091,
+    "ear_centre_z_W": -0.176,
+    "ear_top_y_rel_pupil": 0.049,
+    "ear_bottom_y_rel_pupil": 0.339
+   },
+   "ranges": {
+    "ear_h_W": [
+     0.21,
+     0.37
+    ]
+   },
+   "relation": "measured position wins: top below pupil line, bottom below nose base; do NOT force ear-top=brow"
+  },
+  {
+   "organ": "cheekbones",
+   "params": {
+    "cheek_w_W": 0.1,
+    "z_H": -0.08
+   }
+  },
+  {
+   "organ": "jaw_chin",
+   "params": {
+    "chin_h_H": 0.1,
+    "chin_z_H": -0.44
+   }
+  },
+  {
+   "organ": "forehead_hair",
+   "params": {
+    "hair_h": 0
+   },
+   "relation": "hairline z +H/6..+H/2"
+  },
+  {
+   "organ": "neck",
+   "params": {
+    "neck_r_W": [
+     0.25,
+     0.45
+    ]
+   },
+   "relation": "capsule z=-0.42H down"
+  },
+  {
+   "organ": "symmetry",
+   "ranges": {
+    "mirror_iou_warn_below": 0.9,
+    "half_area_ratio": [
+     0.87,
+     1.15
+    ],
+    "half_width_tolerance_W": 0.035
+   }
+  },
+  {
+   "organ": "proportions",
+   "ranges": {
+    "eye_spacing": [
+     0.3,
+     0.5
+    ],
+    "eye_nose": [
+     0.15,
+     0.27
+    ],
+    "nose_mouth": [
+     0.07,
+     0.14
+    ],
+    "nose_len": [
+     0.23,
+     0.4
+    ],
+    "mouth_width": [
+     0.25,
+     0.42
+    ],
+    "ref_deviation_warn_pct": 20,
+    "measured_reference": {
+     "eye_spacing": 0.412,
+     "eye_nose": 0.208,
+     "nose_mouth": 0.103,
+     "nose_len": 0.311,
+     "mouth_width": 0.332
+    }
+   }
+  }
+ ],
+ "measured_2026_12_28": {
+  "source": "user-supplied measurement of robot-head reference (front + 90deg left view, 512x512 panels)",
+  "basis": "head_width=1.000 (193.0px); IPD=0.412; head_h/head_w=1.358; mm anchored IPD=62.0mm (0.7796mm/px), estimates only",
+  "origin": "pupil midpoint; +x viewer right (subject left), +y down; R=subject right",
+  "notes": [
+   "left half wider by 0.018-0.039 (yaw 2-3deg or natural asymmetry); half-width tolerance +-0.035",
+   "ear top y=+0.049 below pupil, ear bottom y=+0.339 below nose base: use measured ear position, NOT ear-top=brow rule"
+  ],
+  "items": {
+   "front_ipd": {
+    "rel": 0.412,
+    "mm_est": 62.0
+   },
+   "front_eye_width_R": {
+    "rel": 0.181,
+    "mm_est": 27.3
+   },
+   "front_eye_width_L": {
+    "rel": 0.181,
+    "mm_est": 27.3
+   },
+   "front_eye_height_R": {
+    "rel": 0.067,
+    "mm_est": 10.1
+   },
+   "front_eye_height_L": {
+    "rel": 0.065,
+    "mm_est": 9.7
+   },
+   "front_intercanthal_width": {
+    "rel": 0.254,
+    "mm_est": 38.2
+   },
+   "front_biocular_outer_width": {
+    "rel": 0.617,
+    "mm_est": 92.8
+   },
+   "front_brow_length_R": {
+    "rel": 0.306,
+    "mm_est": 46.0
+   },
+   "front_brow_length_L": {
+    "rel": 0.316,
+    "mm_est": 47.6
+   },
+   "front_brow_height_to_pupil_R": {
+    "rel": 0.117,
+    "mm_est": 17.5
+   },
+   "front_brow_height_to_pupil_L": {
+    "rel": 0.117,
+    "mm_est": 17.5
+   },
+   "front_interbrow_distance": {
+    "rel": 0.124,
+    "mm_est": 18.7
+   },
+   "front_nose_width_alare": {
+    "rel": 0.197,
+    "mm_est": 29.6
+   },
+   "front_nose_length_glabella_to_subnasale": {
+    "rel": 0.389,
+    "mm_est": 58.5
+   },
+   "front_nose_base_to_upper_lip": {
+    "rel": 0.088,
+    "mm_est": 13.3
+   },
+   "front_nose_base_to_mouth_center": {
+    "rel": 0.14,
+    "mm_est": 21.0
+   },
+   "front_mouth_width": {
+    "rel": 0.332,
+    "mm_est": 49.9
+   },
+   "front_upper_lip_height": {
+    "rel": 0.052,
+    "mm_est": 7.8
+   },
+   "front_lower_lip_height": {
+    "rel": 0.067,
+    "mm_est": 10.1
+   },
+   "front_mouth_corner_to_chin_R": {
+    "rel": 0.319,
+    "mm_est": 48.0
+   },
+   "front_mouth_corner_to_chin_L": {
+    "rel": 0.325,
+    "mm_est": 48.9
+   },
+   "front_chin_height": {
+    "rel": 0.207,
+    "mm_est": 31.2
+   },
+   "front_head_width": {
+    "rel": 1.0,
+    "mm_est": 150.5
+   },
+   "front_head_height": {
+    "rel": 1.358,
+    "mm_est": 204.3
+   },
+   "front_forehead_width_temples": {
+    "rel": 0.736,
+    "mm_est": 110.7
+   },
+   "front_forehead_height": {
+    "rel": 0.358,
+    "mm_est": 53.8
+   },
+   "front_bizygomatic_width": {
+    "rel": 0.855,
+    "mm_est": 128.6
+   },
+   "front_jaw_width_bigonial": {
+    "rel": 0.767,
+    "mm_est": 115.4
+   },
+   "front_face_length_trichion_to_menton": {
+    "rel": 1.161,
+    "mm_est": 174.6
+   },
+   "front_three_thirds_upper": {
+    "rel": 0.358,
+    "mm_est": 53.8
+   },
+   "front_three_thirds_middle": {
+    "rel": 0.389,
+    "mm_est": 58.5
+   },
+   "front_three_thirds_lower": {
+    "rel": 0.415,
+    "mm_est": 62.4
+   },
+   "front_five_eyes_1_outer_R": {
+    "rel": 0.104,
+    "mm_est": 15.6
+   },
+   "front_five_eyes_2_eye_R": {
+    "rel": 0.181,
+    "mm_est": 27.3
+   },
+   "front_five_eyes_3_intercanthal": {
+    "rel": 0.254,
+    "mm_est": 38.2
+   },
+   "front_five_eyes_4_eye_L": {
+    "rel": 0.181,
+    "mm_est": 27.3
+   },
+   "front_five_eyes_5_outer_L": {
+    "rel": 0.135,
+    "mm_est": 20.3
+   },
+   "front_ear_length_R": {
+    "rel": 0.29,
+    "mm_est": 43.7
+   },
+   "front_ear_length_L": {
+    "rel": 0.29,
+    "mm_est": 43.7
+   },
+   "front_ear_width_R": {
+    "rel": 0.088,
+    "mm_est": 13.3
+   },
+   "front_ear_width_L": {
+    "rel": 0.093,
+    "mm_est": 14.0
+   },
+   "front_ear_top_y_R": {
+    "rel": 0.049,
+    "mm_est": 7.4
+   },
+   "front_ear_top_y_L": {
+    "rel": 0.049,
+    "mm_est": 7.4
+   },
+   "front_ear_bottom_y_R": {
+    "rel": 0.339,
+    "mm_est": 51.1
+   },
+   "front_ear_bottom_y_L": {
+    "rel": 0.339,
+    "mm_est": 51.1
+   },
+   "front_neck_width": {
+    "rel": 0.637,
+    "mm_est": 95.9
+   },
+   "side_nose_protrusion": {
+    "rel": 0.088,
+    "mm_est": 13.3
+   },
+   "side_nose_length": {
+    "rel": 0.311,
+    "mm_est": 46.7
+   },
+   "side_nasal_tip_angle_deg": {
+    "deg": 105.714
+   },
+   "side_nasolabial_angle_deg": {
+    "deg": 121.961
+   },
+   "side_forehead_tilt_angle_deg": {
+    "deg": 16.22
+   },
+   "side_brow_ridge_protrusion_vs_nasion": {
+    "rel": 0.005,
+    "mm_est": 0.8
+   },
+   "side_eye_socket_depth_brow_to_cornea": {
+    "rel": 0.078,
+    "mm_est": 11.7
+   },
+   "side_upper_lip_to_E_line": {
+    "rel": -0.022,
+    "mm_est": -3.4
+   },
+   "side_lower_lip_to_E_line": {
+    "rel": -0.014,
+    "mm_est": -2.1
+   },
+   "side_chin_protrusion_vs_subnasale": {
+    "rel": -0.041,
+    "mm_est": -6.2
+   },
+   "side_head_depth_glabella_to_occiput": {
+    "rel": 1.244,
+    "mm_est": 187.1
+   },
+   "side_ear_to_occiput_x": {
+    "rel": 0.658,
+    "mm_est": 99.0
+   },
+   "side_ear_to_eye_cornea_x": {
+    "rel": 0.508,
+    "mm_est": 76.4
+   },
+   "side_ear_to_eye_outer_x": {
+    "rel": 0.44,
+    "mm_est": 66.3
+   },
+   "side_ear_width_profile": {
+    "rel": 0.259,
+    "mm_est": 39.0
+   },
+   "front_nose_half_R": {
+    "rel": 0.1
+   },
+   "front_nose_half_L": {
+    "rel": 0.097
+   },
+   "front_mouth_half_R": {
+    "rel": 0.162
+   },
+   "front_mouth_half_L": {
+    "rel": 0.17
+   },
+   "front_forehead_half_R": {
+    "rel": 0.359
+   },
+   "front_forehead_half_L": {
+    "rel": 0.377
+   },
+   "front_bizygomatic_half_R": {
+    "rel": 0.411
+   },
+   "front_bizygomatic_half_L": {
+    "rel": 0.444
+   },
+   "front_jaw_half_R": {
+    "rel": 0.364
+   },
+   "front_jaw_half_L": {
+    "rel": 0.403
+   },
+   "front_neck_half_R": {
+    "rel": 0.281
+   },
+   "front_neck_half_L": {
+    "rel": 0.356
+   },
+   "front_glabella_y_rel_pupil": {
+    "rel": -0.106
+   },
+   "front_subnasale_y_rel_pupil": {
+    "rel": 0.282
+   },
+   "asymmetry_half_width_tolerance": {
+    "rel": 0.035
+   }
+  }
+ }
+}

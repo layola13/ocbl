@@ -108,3 +108,50 @@ Hull+multiview is close to CSG on IoU but far on gradient.
 **Keep CSG mainline**; visual hull as initialisation only;
 parametric face for local feature repair at matched scale, not
 whole-head fusion. None reaches 95.
+
+## Measured 76-item reference wired in (2026-12-28)
+
+User-supplied measurement (head_w=1, IPD 0.412, H/W
+1.358, D/W 1.244, three-thirds 0.358/0.389/0.415,
+five-eye 0.104/0.181/0.254/0.181/0.135, ear top/bottom
+y +0.049/+0.339 rel pupil, asymmetry tol +-0.035) now in
+docs/head-constraints.json `measured_2026_12_28` (all 76
+items) + docs/head-constraints.md measured section.
+face_defaults updated to measured values (eye_spacing
+0.412W, eye 0.181x0.066W, nose_w 0.197W/protrusion
+0.088W, mouth_w 0.332W, ear 0.290x0.091W centre
+-0.176W, brow len 0.311W at +0.117W above pupil);
+ear position follows measurement, not ear-top=brow.
+Detection thresholds tightened: symmetry warn <0.90 /
+half-area outside [0.87,1.15], pair dy>0.02H /
+mid_off>0.035W / size ratio>1.25, proportions deviation
+>20% with measured reference fallback when no reference
+landmarks. Nostrils: hard mirror symmetry (position/
+size/shape, +-0.035W), parametric pair generation,
+`nostrils_warn` on missing/asymmetric. Function list +
+hard/soft constraint split: docs/head-functions.md.
+
+Robot head iter17 vs measured (mv_score, views_aligned,
+lm.json): train/holdout IoU 0.8980/0.8715 unchanged;
+ellipse_residual mean 0.2694; symmetry min 0.9483
+half-area 0.993 no half-face warn; eyes present
+dy 0.000 mid_off 0.012 no warn; ears MISSING both
+(no ear landmarks - annotation gap); proportions vs
+measured eye_spacing -63%, eye_nose -53%, nose_mouth
++25%, nose_len -27%, mouth_width MISSING (no mouth
+corner landmarks), warn=true. Calibre caveat: model
+ratios normalise by full silhouette bbox (hair/
+shoulders) while measured ratios normalise by head
+width, so deviations are inflated, not pure organ
+error; landmark reproj RMSE 18.98px.
+Parametric face smoke (iellipsoid + face() defaults,
+cell 0.003): completes 36.8s, F=52318, WT=NO g=7 NM=13
+(residual, not watertight). Build rc=0.
+Nostril/eyeball hard constraints added after: nostrils
+MISSING both on iter17 (no nostril landmarks);
+eye_l_convex bulge -0.0148m, eye_r_convex -0.0173m,
+both warn=true - iter17 eye centres are recessed vs
+annulus (dented socket, exactly the deflated-eye
+failure). Parametric face now hard-unions complete
+convex eyeballs last. Measured JSON also at
+demos/head/measured-76.json (with reference images).
