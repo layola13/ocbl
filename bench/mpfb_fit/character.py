@@ -89,14 +89,23 @@ def hairline_z(d):
     # hairline in render; 0.009, ~0.30W), temples still
     # descend to wrap (-0.024 -> -0.018) so the forehead is
     # fully exposed and the edge arcs back at the sides
+    # night 23: front edge read as a straight black fringe --
+    # centre/recession z were within 2mm across the forehead.
+    # Natural arc: centre slightly high, shallow dip either
+    # side, recession arcs back, temples/sideburns descend;
+    # plus a small per-azimuth wave so no straight cut edge.
+    az = np.arctan2(d[1], d[0])
     return 0.0435 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-        + 0.018 * f * (1 - x) \
+        + 0.030 * f * (1 - x) \
         + 0.012 * x * f \
         - 0.108 * x ** 2.5 * (1 - abs(yd)) \
         + 0.045 * x ** 2.5 * np.exp(-(yd / 0.30) ** 2) \
-        - 0.004 * np.exp(-(x / 0.15) ** 2) * f \
-        + 0.009 * np.exp(-((x - 0.46) / 0.23) ** 2) * f \
-        - 0.018 * np.exp(-((x - 0.84) / 0.19) ** 2) * f
+        - 0.002 * np.exp(-(x / 0.15) ** 2) * f \
+        - 0.007 * np.exp(-((x - 0.26) / 0.16) ** 2) * f \
+        + 0.010 * np.exp(-((x - 0.50) / 0.20) ** 2) * f \
+        - 0.022 * np.exp(-((x - 0.84) / 0.19) ** 2) * f \
+        + f * (0.0008 * np.sin(9 * az + 1.1)  # first wave read scalloped
+               + 0.0005 * np.sin(17 * az + 0.3))
 
 def cap_point(d, lift=0.0):
     p = CAP_C + CAP_R * d * (1 + lift)
@@ -171,7 +180,9 @@ def hair_cap():
     for j, phi in enumerate(np.linspace(0, np.pi, 65)):       # phi from top
         for i, th in enumerate(np.linspace(0, 2 * np.pi, 97)[:-1]):
             d = np.array([np.sin(phi) * np.cos(th), np.sin(phi) * np.sin(th), np.cos(phi)])
-            p = cap_point(d, lift=0.008)  # night22: ring-only strands exposed scalp specks at top corners; +~0.8mm cap lift covers
+            corner = np.exp(-((abs(d[0]) - 0.68) / 0.30) ** 2) \
+                * np.clip((d[2] - 0.25) / 0.5, 0, 1)
+            p = cap_point(d, lift=0.008 + 0.012 * corner)  # night23: extra lift only at top corners, kills scalp specks without crown volume
             zmin = hairline_z(d)
             if p[2] > zmin:
                 grid[(j, i)] = len(V); V.append(p)
@@ -195,7 +206,7 @@ def pony_centre(t):
                      np.interp(t, tt, PONY_CTRL[:, 2])]), \
         float(np.interp(t, tt, PONY_RAD))
 
-def hair_strands(xf, sc, n=900, seed=20261229):
+def hair_strands(xf, sc, n=1100, seed=20261229):
     """Strand-bundle assembly, hairline ring only (night 22):
     900 fine tapered tubes all rooted at the hairline; the
     crown is the dark strand-textured cap base alone, so no
@@ -218,8 +229,8 @@ def hair_strands(xf, sc, n=900, seed=20261229):
                 phi_h[k] = phi; break
     G = np.array([0, 0.058, 0.088])           # gather, base frame
     dg = (G - CAP_C) / CAP_R; dg /= np.linalg.norm(dg)
-    shades = [(0.120, 0.092, 0.072), (0.134, 0.103, 0.081),
-              (0.148, 0.115, 0.091), (0.162, 0.127, 0.101)]  # night22: ~20% darker
+    shades = [(0.165, 0.118, 0.082), (0.185, 0.134, 0.094),
+              (0.205, 0.150, 0.106), (0.228, 0.168, 0.120)]  # night23: deep brown, was near-black helmet
     buckets = [([], []) for _ in shades]
     for _ in range(n):
         # bias roots to front/sides (visible hairline); uniform
@@ -243,7 +254,7 @@ def hair_strands(xf, sc, n=900, seed=20261229):
             # the forehead reads as fringe; roots start just
             # behind the edge and sweep back
             phi0 = ph + float(np.clip(
-                wave * 0.6 + rng.normal(-0.020, 0.018), -0.070, 0.0))
+                wave * 0.6 + rng.normal(-0.006, 0.016), -0.060, 0.016))  # night23: wispy irregular tips just past edge, no straight cut
         else:                     # crown/side interior roots
             phi0 = ph * rng.uniform(0.12, 0.92)
         d0 = np.array([np.sin(phi0) * np.cos(th),
@@ -261,7 +272,9 @@ def hair_strands(xf, sc, n=900, seed=20261229):
         # slicking straight back; roots stay behind the
         # hairline (clip above) so no fringe drape.  Back/side
         # roots run straight to the gather.
-        sweep = 0.42 * float(np.clip((0.25 - d0[1]) / 0.9, 0, 1)) \
+        # night23: all swept back, expose forehead (was 0.42
+        # side-part diagonal drift)
+        sweep = 0.10 * float(np.clip((0.25 - d0[1]) / 0.9, 0, 1)) \
             * float(np.clip(d0[2] / 0.55, 0, 1))
         perp = np.cross(d0, dg)
         perp = perp / np.linalg.norm(perp) if np.linalg.norm(perp) > 0.05 \
@@ -597,17 +610,17 @@ def main():
             for _i in range(12):
                 _pf.append([_j * 13 + _i, _j * 13 + _i + 1,
                             (_j + 1) * 13 + _i + 1, (_j + 1) * 13 + _i])
-        parts.append(("hair", np.array(_pv), _pf, (0.085, 0.066, 0.052)))
+        parts.append(("hair", np.array(_pv), _pf, (0.155, 0.110, 0.076)))
     # cap shell (strand texture in renderer) + hairline strand
     # ring breaking the smooth edge; ponytail core near-full
     # radius, textured like the cap
     hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv])
-    parts.append(("hair", hv, hf, (0.085, 0.066, 0.052)))  # night22: dark strand base
+    parts.append(("hair", hv, hf, (0.155, 0.110, 0.076)))  # night22: dark strand base
     _tt = np.linspace(0, 1, 17)
     pts = [pony_centre(t)[0] for t in _tt]
     _rad = [pony_centre(t)[1] * 0.95 for t in _tt]
     tv, tf = tube([xf(q) for q in pts], [r * sc for r in _rad], seg=20)
-    parts.append(("hair", tv, tf, (0.110, 0.086, 0.068)))
+    parts.append(("hair", tv, tf, (0.175, 0.126, 0.088)))
     parts.extend(hair_strands(xf, sc))
     # no fringe / no side locks / no shoulder strand (read as a
     # straight slab from the front); ponytail hangs at the back

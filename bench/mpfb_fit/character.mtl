@@ -21,21 +21,21 @@ Kd 0.8 0.58 0.47
 newmtl collar
 Kd 0.16 0.22 0.28
 newmtl hair
-Kd 0.085 0.066 0.052
+Kd 0.155 0.11 0.076
 newmtl hair
-Kd 0.085 0.066 0.052
+Kd 0.155 0.11 0.076
 newmtl hair
-Kd 0.085 0.066 0.052
+Kd 0.155 0.11 0.076
 newmtl hair
-Kd 0.11 0.086 0.068
+Kd 0.175 0.126 0.088
 newmtl hair_s1
-Kd 0.12 0.092 0.072
+Kd 0.165 0.118 0.082
 newmtl hair_s2
-Kd 0.134 0.103 0.081
+Kd 0.185 0.134 0.094
 newmtl hair_s3
-Kd 0.148 0.115 0.091
+Kd 0.205 0.15 0.106
 newmtl hair_s4
-Kd 0.162 0.127 0.101
+Kd 0.228 0.168 0.12
 newmtl skin_diffuse
 Kd 1 1 1
 map_Kd diffuse.jpg

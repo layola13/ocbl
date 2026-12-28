@@ -659,3 +659,35 @@ skin IoU, eye/brow measured errors, plaster sheet.
   76 thirds (chin 0.783 vs 0.698W), ponytail slab,
   nape/jaw skin flap spikes, side panel disc in side
   plaster; not at 95 gate, not complete.
+
+## 2026-12-29 night 23: natural hairline arc, deep brown hair
+- Measured first: front hairline z centre 0.086 / recession
+  0.088 / temple 0.025 -- centre and sides within 2mm across
+  the forehead, projecting as a straight black fringe.
+- Hairline arc (assembly only): centre raised (0.098),
+  shallow dip either side (0.092 at x 0.23), recession arcs
+  back (0.093 at x 0.46), temples/sideburns descend
+  (0.067 at x 0.65, 0.025 at x 0.84); small per-azimuth wave
+  breaks the cut edge (first wave 2.2mm read scalloped in
+  render, backed off to 0.8mm). Strand roots wispy: tips
+  irregularly just past the edge (clip max +0.016 rad, mean
+  -0.006), 1100 ring bundles, all swept back (side-part
+  drift 0.42 -> 0.10), forehead exposed.
+- Colour: near-black helmet -> deep brown. Cap/panel base
+  0.085/0.066/0.052 -> 0.155/0.110/0.076, strand shades up
+  to 0.165..0.228, ponytail core 0.175/0.126/0.088.
+  Renderer: base no longer darkened x0.92, flow stripes
+  coarser (185 rad^-1) and stronger (0.76+-0.24), warm
+  highlight band 0.18 -> 0.30; strand direction readable.
+- Top-corner scalp specks: cap lift +0.012 only at top
+  corners (|dx|~0.68, upper), no crown volume added;
+  specks gone in diffuse.
+- Validator 0 warn at anchor W 0.1504. IoU train 0.7969 /
+  holdout 0.8037 (skin params untouched). Plaster four
+  views + diffuse personally viewed: arced hairline, brown
+  strand texture, no scalp specks, ponytail side/back.
+- Residuals: crown silhouette still somewhat beanie-like,
+  hairline edge still fairly straight across the forehead,
+  face still longish vs 76 thirds (chin 0.783 vs 0.698W),
+  ponytail slab, nape/jaw skin flap spikes, side panel disc
+  in side plaster; not at 95 gate, not complete.

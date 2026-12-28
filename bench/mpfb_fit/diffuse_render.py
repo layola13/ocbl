@@ -78,9 +78,9 @@ def uv_of(V):
     return np.stack([np.clip(u, 0, 1), np.clip(v, 0, 1)], 1)
 
 COL = dict(eye_white=(0.96, 0.95, 0.93), iris=(0.16, 0.10, 0.06),
-           brow=(0.16, 0.11, 0.08), hair=(0.085, 0.066, 0.052),
-           hair_s1=(0.120, 0.092, 0.072), hair_s2=(0.134, 0.103, 0.081),
-           hair_s3=(0.148, 0.115, 0.091), hair_s4=(0.162, 0.127, 0.101),
+           brow=(0.16, 0.11, 0.08), hair=(0.155, 0.110, 0.076),
+           hair_s1=(0.165, 0.118, 0.082), hair_s2=(0.185, 0.134, 0.094),
+           hair_s3=(0.205, 0.150, 0.106), hair_s4=(0.228, 0.168, 0.120),
            lid=(0.80, 0.58, 0.47), neck=(0.80, 0.58, 0.47), collar=(0.16, 0.22, 0.28),  # diffuse skin median, no white band
            skin=(0.93, 0.76, 0.66))
 
@@ -190,17 +190,18 @@ def render(parts, yaw, W=480, H=600, textured=True):
                     # lines swept back, phase drifting with height
                     # and a low-freq wave so lines are not ruler-
                     # straight); two octaves + per-strand jitter
-                    ph = az * 260 + pos[..., 2] * 190 \
+                    # night23: coarser flow stripes, visible
+                    ph = az * 185 + pos[..., 2] * 150 \
                         + 3.0 * np.sin(az * 23 + pos[..., 2] * 55) \
                         + 1.2 * np.sin(az * 61 - pos[..., 2] * 90)
-                    stripe = 0.84 + 0.16 * np.sin(ph)  # night22: strand contrast
+                    stripe = 0.76 + 0.24 * np.sin(ph)  # night23: strand direction readable
                     fine = 0.94 + 0.06 * np.sin(ph * 2.7 + 1.3)
                     # anisotropic highlight band across the crown
                     band = np.exp(-((pos[..., 2] - 0.095) / 0.045) ** 2) \
-                        * (0.18 + 0.08 * np.sin(ph))
-                    base = np.array(COL["hair"]) * 0.92  # night22: dark base, no beanie volume
+                        * (0.30 + 0.12 * np.sin(ph))  # night23: stronger warm highlight band
+                    base = np.array(COL["hair"])  # night23: deep brown base, was near-black
                     col = base * (stripe * fine)[..., None] + band[..., None] * \
-                        np.array([0.16, 0.12, 0.09])
+                        np.array([0.20, 0.14, 0.09])
                 elif textured:
                     col = np.full(gx.shape + (3,), COL.get(name, (0.8, 0.8, 0.8)))
                 else:
