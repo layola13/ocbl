@@ -287,3 +287,126 @@ let measure ?surface ?anchor vs tris packed faces v =
   {contour;depth_n= !nd;depth_rmse=sqrt (mean !dz2 !nd);
    normal_n= !nn;normal_deg=mean !angles !nn *. 180. /. pi;
    landmark_n;landmark_rmse=sqrt (mean lm2 landmark_n)}
+
+(* Scatter a visible hit to the three original vertices. The weights
+   are world-space barycentrics at the unprojected pixel, including
+   foreshortening. Smooth updates, never the mesh itself. *)
+let displacement vs tris =
+  let n = Array.length vs in
+  let delta = Array.make n zero and weights = Array.make n 0. in
+  let accumulate i d w =
+    delta.(i) <- add delta.(i) (mul d w);
+    weights.(i) <- weights.(i) +. w in
+  let surface (a,b,c) p d weight =
+    let ab = sub vs.(b) vs.(a) and ac = sub vs.(c) vs.(a)
+    and ap = sub p vs.(a) in
+    let normal = cross ab ac in
+    let den = len2 normal in
+    if den>0. then begin
+      let w1 = dot normal (cross ap ac) /. den
+      and w2 = dot normal (cross ab ap) /. den in
+      let push i w = accumulate i d (weight *. max 0. (min 1. w)) in
+      push a (1. -. w1 -. w2); push b w1; push c w2
+    end in
+  let anchor i d = accumulate i d 32. in
+  let finish () =
+    let direct = Array.mapi (fun i d ->
+      if weights.(i)=0. then zero else mul d (1. /. weights.(i))) delta in
+    let rec spread left current =
+      if left=0 then current else begin
+        let sums = Array.make n zero and counts = Array.make n 0 in
+        let share a b c =
+          sums.(a) <- add sums.(a) (add current.(b) current.(c));
+          counts.(a) <- counts.(a)+2 in
+        Array.iter (fun (a,b,c) -> share a b c; share b a c; share c a b) tris;
+        spread (left-1) (Array.mapi (fun i d ->
+          if counts.(i)=0 then direct.(i) else
+          let avg = mul d (1. /. float counts.(i)) in
+          if weights.(i)>0. then lerp direct.(i) avg 0.35 else avg) sums)
+      end in
+    spread 3 direct in
+  surface,anchor,finish
+
+let mean f xs =
+  List.fold_left (fun s x -> s +. f x) 0. xs /. float (List.length xs)
+
+let loss diag (v,m) =
+  let pixels = Float.hypot (float v.width) (float v.height) in
+  let c = m.contour in
+  1. -. c.iou +. (c.chamfer_px +. m.landmark_rmse) /. pixels
+  +. m.depth_rmse /. diag
+
+let fit ~steps ~strength (m:Mesh.mesh) views =
+  if steps<0 || steps>100 then fail "steps must be in 0..100";
+  if not (strength>0. && strength<=1.) then fail "strength must be in (0,1]";
+  let train = List.filter (fun v -> not v.holdout) views in
+  if train=[] then fail "need at least one training view";
+  let lo,hi = Mesh.bbox m in
+  let diag = len (sub hi lo) in
+  let tris = Gaussian.tris_of_mesh m in
+  if Array.length tris=0 || not (diag>0. && Float.is_finite diag)
+  then fail "need a nonempty mesh with finite extent";
+  let faces = Gaussian.raster_faces tris in
+  let visible vs v =
+    Array.for_all (fun p ->
+      let z = dot v.cam.fwd (sub p v.cam.pos) in
+      z>1e-6 && Float.is_finite z) vs in
+  let measure_all ?surface ?anchor vs cameras =
+    let packed = Gaussian.raster_vertices vs in
+    List.map (fun v ->
+      if not (visible vs v) then fail "view %s: mesh crosses camera plane" v.name;
+      v, measure ?surface ?anchor vs tris packed faces v) cameras in
+  let training results = List.filter (fun (v,_) -> not v.holdout) results in
+  let objective ms = mean (loss diag) ms in
+  let usable (v,ms) =
+    Float.is_finite (loss diag (v,ms)) && (v.depth=None || ms.depth_n>0) in
+  let before = measure_all m.verts views in
+  let initial = training before in
+  List.iter (fun (v,ms) ->
+    if not (usable (v,ms)) then
+      fail "view %s: no visible mesh or no valid overlapping depth" v.name) initial;
+  let original = Array.map (face_vector m.verts) tris in
+  let valid vs =
+    Array.for_all (fun p ->
+      Float.is_finite p.x && Float.is_finite p.y && Float.is_finite p.z) vs
+    && List.for_all (visible vs) train
+    && Array.for_all2 (fun old tri ->
+      let n = face_vector vs tri in
+      len2 old = 0. || dot old n > 0.01 *. len2 old) original tris in
+  let rec loop step vs score history =
+    if step=steps || score<=1e-12 then vs,step,history else
+    let surface,anchor,finish = displacement vs tris in
+    ignore (measure_all ~surface ~anchor vs train);
+    let delta = finish () in
+    let rec try_step attempt amount =
+      if attempt=5 then vs,step,history else
+      let trial = Array.mapi (fun i p ->
+        let d = delta.(i) in
+        let cap = 0.025 *. diag in
+        add p (mul d (amount *. cap /. max cap (len d)))) vs in
+      let next =
+        if not (valid trial) then infinity else
+        let ms = measure_all trial train in
+        if List.for_all usable ms then objective ms else infinity in
+      if next < score -. 1e-12 then
+        loop (step+1) trial next (next::history)
+      else try_step (attempt+1) (amount *. 0.5)
+    in try_step 0 strength in
+  let start = objective initial in
+  let verts,accepted,history = loop 0 m.verts start [start] in
+  let after = if accepted=0 then before else measure_all verts views in
+  let summary results =
+    let all = training results in
+    mean (fun (_,ms) -> ms.contour.iou) all in
+  let rows results = J.Array (List.map (fun (v,ms) -> measurement_json v ms) results) in
+  let a = summary before and b = summary after in
+  let report = J.Object [
+    "train",count (List.length train); "holdout",count (List.length views - List.length train);
+    "accepted_steps",count accepted; "loss",J.Array (List.rev_map number history);
+    "train_iou_before",number a; "train_iou_after",number b;
+    "before",rows before; "after",rows after] in
+  let msg = Printf.sprintf
+      "multiview: train=%d holdout=%d accepted=%d/%d IoU=%.6f->%.6f loss=%.6g->%.6g"
+      (List.length train) (List.length views - List.length train)
+      accepted steps a b start (List.hd history) in
+  (if accepted=0 then m else {m with verts}), report, msg

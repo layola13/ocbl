@@ -1978,6 +1978,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("gaussian_optimize", [s "path"],
      ["path"; "rounds"; "lr"; "threads"]);
     ("load_gaussian", [s "path"], ["path"]);
+    ("multiview", [s "path"], ["path"; "steps"; "strength"; "report"; "cell"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
       "scale"]);
@@ -2232,7 +2233,7 @@ let validate_args ~pipe name (args, kwargs) =
         if not pipe
            && List.mem name ["bevel"; "fillet"; "smooth"; "flat";
                              "sculpt"; "carve"; "clay";
-                             "heightmap"; "texture";
+                             "heightmap"; "texture"; "multiview";
                              "gaussian"; "gaussian_save";
                              "gaussian_preview"; "gaussian_lowpoly";
                              "gaussian_follow";
@@ -3587,6 +3588,53 @@ and gauss_apply op p args kwargs =
     | _ -> failwith ("gaussian: unknown op " ^ op)
   with Invalid_argument msg ->
     failwith (pos_str !call_at ^ ": " ^ msg)
+(* Fit before rigging. Keep face indices and the corner UVs. Rebuild
+   only the clay cache, never extract a second mesh from that field. *)
+and multiview_apply p args kwargs =
+  try
+    let path = match args, kw kwargs "path" VNone with
+      | VStr s :: _, _ | _, VStr s -> s
+      | _ -> failwith "expected a JSON manifest path" in
+    let report_path = match kw kwargs "report" VNone with
+      | VNone -> None
+      | VStr name when name<>"" && name<>path -> Some name
+      | _ -> failwith "report must name a separate output file" in
+    let steps = kwnum kwargs "steps" 0. in
+    if not (Float.is_integer steps && steps>=0. && steps<=100.) then
+      failwith "steps must be an integer in 0..100";
+    let p = settle_part p in
+    let m = match p.mesh with
+      | Some m when m.Mesh.faces <> [] -> m
+      | _ -> failwith "needs a mesh (use gaussian_lowpoly for a splat layer)" in
+    if steps>0. && (p.skin<>[] || p.skin_bind<>None) then
+      failwith "fit the mesh before binding a rig";
+    let views = Multiview.load_views ~decode:load_png
+        ~nv:(Array.length m.Mesh.verts) path in
+    let fitted, report, msg = Multiview.fit ~steps:(int_of_float steps)
+        ~strength:(kwnum kwargs "strength" 0.65) m views in
+    let result =
+      if fitted == m then p else begin
+        let soup = Option.map (fun s -> Mesh.uv_soup_xform m s fitted)
+            (soup_of_part p) in
+        let updated = part_with_mesh_soup {p with inst_src=None} fitted soup in
+        let field_args = match List.assoc_opt "cell" kwargs,
+            List.find_opt (fun (m0,_) -> m0==m) !clay_field_cache with
+          | None, Some (_,old) -> ("cell",VNum old.Sculpt.cell)::kwargs
+          | _ -> kwargs in
+        let f = clay_field_of_part "multiview" updated field_args in
+        clay_field_cache := (fitted,f) ::
+            List.filteri (fun i _ -> i<63) !clay_field_cache;
+        {updated with sdf = Sculpt.sample f}
+      end in
+    Option.iter (fun file ->
+      let oc = open_out_bin file in
+      Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () ->
+        output_string oc (Json.to_string_pretty report); output_char oc '\n';
+        close_out oc)) report_path;
+    scene.log <- scene.log @ [msg];
+    VPart result
+  with Failure msg | Invalid_argument msg | Sys_error msg ->
+    failwith (pos_str !call_at ^ ": multiview: " ^ msg)
 (* ---- head unwrap maps: heightmap() / texture() ----
    True cylindrical unwrap around the head axis (face -y,
    z up), not front projection: azimuth theta = atan2(x,-y)
@@ -5520,7 +5568,7 @@ and call name (args, kwargs) : value =
   | "clay", (VPart _ as part) :: rest ->
       apply_pipe "clay" part (rest, kwargs)
   | "clay", _ -> shape (clay_primitive args kwargs)
-  | ("sculpt" | "carve" | "heightmap" | "texture" as op),
+  | ("sculpt" | "carve" | "heightmap" | "texture" | "multiview" as op),
       (VPart _ as part) :: rest ->
       apply_pipe op part (rest, kwargs)
   | ("gaussian" | "gaussian_save" | "gaussian_preview"
@@ -5543,7 +5591,7 @@ and call name (args, kwargs) : value =
            (match mk_part (fun _ -> 1e9) with
             | VPart p -> VPart { p with gauss = Some g }
             | v -> v))
-  | ("sculpt" | "carve" | "heightmap" | "texture" as op), _ ->
+  | ("sculpt" | "carve" | "heightmap" | "texture" | "multiview" as op), _ ->
       failwith (Printf.sprintf
         "%s: %s: missing mesh argument 'part' (use part | %s(...))"
         (pos_str !call_at) op op)
@@ -8684,6 +8732,7 @@ and apply_pipe op v (args, kwargs) : value =
      | "gaussian_lowpoly" | "gaussian_follow"
      | "gaussian_optimize" as op), _ ->
       gauss_apply op p args kwargs
+  | "multiview", _ -> multiview_apply p args kwargs
   | "heightmap", _ -> heightmap_apply p args kwargs
   | "texture", _ -> texture_apply p args kwargs
   | "clay", _ ->
