@@ -412,7 +412,26 @@ let fit_parameters ~objective ~params ~step ~lo ~hi
     end in
   loop ();
   sort_simplex ();
-  let (p, s) = simplex.(0) in
+  (* Projected masks are piecewise constant. The entire simplex can
+     land on the same pixel plateau far from the optimum. Use the
+     remaining budget to try progressively smaller coordinate steps. *)
+  let current = ref simplex.(0) in
+  if snd simplex.(0) = snd simplex.(n) && snd !current > tol then
+    for level = 1 to 5 do
+      for i = 0 to n-1 do
+        let p,_ = !current in
+        let d = Float.ldexp step.(i) (-level) in
+        let probe offset =
+          if !evals < max_evals then begin
+            let q = Array.copy p in
+            q.(i) <- q.(i) +. offset;
+            let trial = eval q in
+            if snd trial < snd !current then current := trial
+          end in
+        probe d; probe (-.d)
+      done
+    done;
+  let p,s = !current in
   { params = p; score = s; evaluations = !evals;
     history = List.rev !history }
 

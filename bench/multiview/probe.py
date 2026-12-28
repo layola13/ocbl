@@ -101,7 +101,34 @@ def geometry(d):
     print("PASS fixed topology, identity, descending loss, independent holdout, invalid data")
 
 
+def channels_and_follow(d):
+    # A 2x2 unit box, front face Z=3. Its mask already matches, so
+    # reducing error requires depth-driven movement along the camera ray.
+    mask, depth, normal = d/"box.png", d/"z.png", d/"normal.png"
+    png(mask, 64, 64, lambda x, y: bytes([255 if 16 <= x < 48 and 16 <= y < 48 else 0]))
+    png(depth, 64, 64, lambda x, y: struct.pack(">H", 3050 if x > 16 else 0), bits=16)
+    png(normal, 64, 64, lambda x, y: bytes([128, 128, 255]), color=2)
+    view = dict(mask=mask.name, depth=depth.name, depth_scale=0.001,
+                normal=normal.name, pos=[0, -4, 0], look=[0, 0, 0], ortho_h=4)
+    manifest, report = d/"box.json", d/"box-score.json"
+    manifest.write_text(json.dumps(dict(views=[view])))
+    path = d/"chain.pipe"
+    path.write_text(f'a=box(2) | gaussian(spacing=0.2)\n'
+                    f' | multiview("{manifest}",steps=3,report="{report}")\n'
+                    ' | sculpt("smooth",at=(0,-1,0),r=0.1,strength=0)\n'
+                    f' | gaussian_follow() | gaussian_save("{d}/result.ply")\n')
+    log = run("eval", path)
+    assert "gaussian_follow: bound=" in log and (d/"result.ply").exists()
+    r = json.loads(report.read_text())
+    b, a = r["before"][0], r["after"][0]
+    assert b["iou"] == 1 and b["depth_n"] == 31*32
+    assert math.isclose(b["depth_rmse"], 0.05) and a["depth_rmse"] < 0.05
+    assert b["normal_n"] == 1024 and b["normal_deg"] < 0.4
+    print("PASS PNG16 depth-only correction, normals, sculpt → gaussian_follow")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         sheets(Path(tmp))
         geometry(Path(tmp))
+        channels_and_follow(Path(tmp))
