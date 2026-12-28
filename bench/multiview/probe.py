@@ -54,6 +54,54 @@ def sheets(d):
     print("PASS sheet thresholds, grid, ROI, exact and nested contours")
 
 
+def geometry(d):
+    png(d/"disk.png", 96, 96, lambda x, y: bytes([
+        255 if (x-47.5)**2 + (y-47.5)**2 < 32**2 else 0]))
+    manifest, report = d/"views.json", d/"report.json"
+    views = [dict(name=name, pos=pos, look=[0, 0, 0], mask="disk.png",
+                  ortho_h=3, holdout=name == "diagonal")
+             for name, pos in [("front", [0, -4, 0]), ("side", [4, 0, 0]),
+                               ("diagonal", [3, -3, 1])]]
+    part = 'sphere(0.82,segs=32,rings=20)'
+
+    def evaluate(label, script, error=None):
+        path = d/(label+".pipe")
+        path.write_text("a="+script+"\n")
+        run("eval", "--scene", "--out", d/(label+".obj"), path, error=error)
+        if error is None:
+            return (d/(label+".obj")).read_bytes()
+
+    def fit(steps):
+        return part + f' | multiview("{manifest}",steps={steps},report="{report}")'
+
+    manifest.write_text(json.dumps(dict(views=views)))
+    base = evaluate("original", part)
+    assert evaluate("measure", fit(0)) == base
+    fitted = evaluate("fit", fit(12))
+    r = json.loads(report.read_text())
+    assert r["train"] == 2 and r["holdout"] == 1
+    assert r["accepted_steps"] > 0 and r["train_iou_after"] > 0.95
+    assert r["after"][2]["iou"] > r["before"][2]["iou"]
+    assert all(a > b for a, b in zip(r["loss"], r["loss"][1:]))
+    assert r["after"][0]["normal_deg"] is None
+    assert fitted != base
+
+    def faces(blob):
+        return [line for line in blob.splitlines() if line.startswith(b"f ")]
+    assert faces(fitted) == faces(base)
+    manifest.write_text(json.dumps(dict(views=views[:2])))
+    assert evaluate("train_only", fit(12)) == fitted
+    manifest.write_text(json.dumps(dict(views=views[2:])))
+    evaluate("held_out", fit(1), error="training view")
+    manifest.write_text(json.dumps(dict(views=[dict(views[0], depth="disk.png",
+                                                       depth_scale=0.001)])))
+    evaluate("fake_depth", fit(1), error="PNG16")
+    manifest.write_text(json.dumps(dict(views=[dict(views[0], landmarks=[[99999, 1, 1]])])))
+    evaluate("bad_index", fit(1), error="landmark outside mesh")
+    print("PASS fixed topology, identity, descending loss, independent holdout, invalid data")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         sheets(Path(tmp))
+        geometry(Path(tmp))

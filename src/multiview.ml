@@ -288,6 +288,37 @@ let measure ?surface ?anchor vs tris packed faces v =
    normal_n= !nn;normal_deg=mean !angles !nn *. 180. /. pi;
    landmark_n;landmark_rmse=sqrt (mean lm2 landmark_n)}
 
+(* Adjacent vertices in dense meshes can be much closer than a pixel,
+   especially at poles. Interpolate a continuous displacement field
+   instead of assigning conflicting pixel residuals to those vertices.
+   The lattice covers the current mesh, independent of model units. *)
+let coherent_updates vs delta =
+  let lo = Array.fold_left vmin vs.(0) vs and hi = Array.fold_left vmax vs.(0) vs in
+  let cells = 32 in
+  let scale = float cells /. len (sub hi lo) and side = cells+2 in
+  let weights = Array.make (side*side*side) 0. in
+  let sums = Array.make (Array.length weights) zero in
+  let scatter p f =
+    let q = mul (sub p lo) scale in
+    let axis x =
+      let i = min cells (max 0 (int_of_float x)) in
+      i,max 0. (min 1. (x -. float i)) in
+    let x,u = axis q.x and y,v = axis q.y and z,w = axis q.z in
+    let mix a i = if i=0 then 1.-.a else a in
+    for k=0 to 1 do for j=0 to 1 do for i=0 to 1 do
+      let index = x+i + side * (y+j + side * (z+k)) in
+      f index (mix u i *. mix v j *. mix w k)
+    done done done in
+  Array.iteri (fun i p ->
+    scatter p (fun j w ->
+      weights.(j) <- weights.(j) +. w;
+      sums.(j) <- add sums.(j) (mul delta.(i) w))) vs;
+  Array.iteri (fun j w -> if w>0. then sums.(j) <- mul sums.(j) (1. /. w)) weights;
+  Array.map (fun p ->
+    let result = ref zero in
+    scatter p (fun j w -> result := add !result (mul sums.(j) w));
+    !result) vs
+
 (* Scatter a visible hit to the three original vertices. The weights
    are world-space barycentrics at the unprojected pixel, including
    foreshortening. Smooth updates, never the mesh itself. *)
@@ -324,7 +355,7 @@ let displacement vs tris =
           let avg = mul d (1. /. float counts.(i)) in
           if weights.(i)>0. then lerp direct.(i) avg 0.35 else avg) sums)
       end in
-    spread 3 direct in
+    coherent_updates vs (spread 3 direct) in
   surface,anchor,finish
 
 let mean f xs =
