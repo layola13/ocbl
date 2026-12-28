@@ -41,13 +41,11 @@ are loud errors. See `examples/mpfb_character.json`.
 
 ## Honest residuals
 
-- Shipped CC0 subset carries young race targets only
-  (asian/african/caucasian female, asian male) plus 6
-  universal macro targets. Presets needing baby/child/old
-  race targets fail loudly; `mpfb_catalog()` lists
-  `supported_presets` vs all 30 names. Completing age
-  coverage needs the upstream CC0 macro target pack added
-  to `demos/assets/mpfb/targets`.
+- Age coverage complete: race + universal macro targets
+  for baby/child/young/old (middleage interpolates) are
+  shipped in `demos/assets/mpfb/targets`, converted from
+  the upstream MakeHuman CC0 macro pack to head-subset
+  indices; all 30 presets resolve.
 - Breast/height/proportions macro families are not in the
   shipped subset: those sliders are skipped with a named
   warning (they act below the head cut / on body

@@ -300,7 +300,7 @@ let macro_offsets (p : Mpfb_macro.params) =
            (List.map (fun (fam, n, w) ->
               Printf.sprintf "%s/%s=%.3f"
                 (Mpfb_macro.family_name fam) n w) fatal)
-       ^ "); shipped subset covers young presets only");
+       ^ "); check demos/assets/mpfb/targets");
   let warnings =
     if soft = [] then []
     else [ "macro families skipped (targets not shipped): "

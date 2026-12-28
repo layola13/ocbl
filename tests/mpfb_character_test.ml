@@ -23,8 +23,8 @@ let () =
   check "30 presets named" (List.length Mpfb.all_presets = 30);
   check "young_asian_female supported"
     (List.mem "young_asian_female" sup);
-  check "old_caucasian_male not silently supported"
-    (not (List.mem "old_caucasian_male" sup));
+  check "all 30 presets supported (age macro pack shipped)"
+    (List.length sup = 30);
 
   (* white model + assemblies build *)
   let c = { default with preset = Some "young_asian_female";
@@ -52,9 +52,12 @@ let () =
   check "unknown preset loud"
     (raises (fun () -> build { default with
                                 preset = Some "young_martian_female" }));
-  check "unsupported-age preset loud"
-    (raises (fun () -> build { default with
-                                preset = Some "old_caucasian_male" }));
+  List.iter (fun preset ->
+    let (mp, _) = build { default with preset = Some preset } in
+    check ("age preset builds: " ^ preset)
+      (Array.length mp.Mesh.verts = 4497))
+    [ "baby_asian_female"; "child_african_male";
+      "middleage_caucasian_female"; "old_caucasian_male" ];
   check "unknown face param loud"
     (raises (fun () -> build { c with
                                 face = [ ("nose.widht", 0.2) ] }));
