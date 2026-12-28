@@ -71,7 +71,7 @@ def tube(points, radii, seg=14, squash_y=0.7):
 CAP_C = np.array([0, -0.042, 0.062])
 # R x/y enlarged ~2% so the harder crown/side taper below
 # keeps the same silhouette without scalp poking through
-CAP_R = np.array([0.0905, 0.1015, 0.104])
+CAP_R = np.array([0.0905, 0.1035, 0.104])
 
 def hairline_z(d):
     # hairline by azimuth: front high, sides above ear, back low.
@@ -93,6 +93,7 @@ def hairline_z(d):
         + 0.018 * f * (1 - x) \
         + 0.012 * x * f \
         - 0.108 * x ** 2.5 * (1 - abs(yd)) \
+        + 0.045 * x ** 2.5 * np.exp(-(yd / 0.30) ** 2) \
         - 0.004 * np.exp(-(x / 0.15) ** 2) * f \
         + 0.009 * np.exp(-((x - 0.46) / 0.23) ** 2) * f \
         - 0.018 * np.exp(-((x - 0.84) / 0.19) ** 2) * f
@@ -125,7 +126,7 @@ def cap_point(d, lift=0.0):
     p[0] *= 1 - 0.11 * np.clip((p[2] - 0.020) / 0.050, 0, 1) * abs(d[0])
     taper = np.clip((p[2] - 0.08) / 0.085, 0, 1)
     p[0] *= 1 - 0.050 * taper
-    p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.035 * taper)
+    p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.015 * taper)
     if p[2] > 0.12:
         p[2] = 0.12 + (p[2] - 0.12) * 0.985
     return p
@@ -380,14 +381,14 @@ def main():
     setp("mouth-upperlip-height", -0.5)
     setp("eyebrows-trans", 0.6)   # brow ridge forward: socket depth
     setp("forehead-trans", 0.1)
-    setp("cheek-bones", -0.50); setp("cheek-volume", -0.25)  # bizyg 0.44W->76 0.428 half
+    setp("cheek-bones", -0.65); setp("cheek-volume", -0.25)  # bizyg 0.44W->76 0.428 half
     setp("chin-width", -0.35); setp("chin-triangle", 0.0)  # rounder chin tip (was pointed: 0.079W wide within 10mm)
-    setp("chin-prominent", -0.15); setp("chin-height", -0.35); setp("forehead-temple", -0.2)  # chin-height was +0.15 lengthening lower third
+    setp("chin-prominent", -0.30); setp("chin-height", -0.35); setp("forehead-temple", -0.2)  # chin-height was +0.15 lengthening lower third
     setp("head-oval", 0.38); setp("neck-scale-horiz", -0.35)  # neck slimmer
     setp("head-scale-vert", 0.10); setp("head-scale-horiz", -0.30)  # H/W vs 76 1.358
-    setp("head-round", 0.05); setp("head-fat", -0.05)  # jaw soften: round/fat widened jaw band
-    setp("chin-bones", -0.5)  # narrower jaw
-    setp("chin-jaw-drop", -0.35); setp("forehead-scale-vert", -0.15)
+    setp("head-round", 0.05); setp("head-fat", -0.20)  # jaw soften: round/fat widened jaw band
+    setp("chin-bones", -0.75)  # narrower jaw
+    setp("chin-jaw-drop", -0.55); setp("forehead-scale-vert", -0.15)
     setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)  # fuller lips, heights stay 76
     setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)
     setp("mouth-lowerlip-height", -0.30)  # lower lip height 76 0.067W, DIFF had +0.375  # fuller lips, heights stay 76
@@ -531,12 +532,12 @@ def main():
                 # bottom edge likewise rises at front so the panel
                 # tapers into the temple instead of a dark block
                 _ztop = 0.080 - 0.048 * ((_y + 0.098) / 0.104) ** 2
-                _zbot = 0.014 + 0.034 * max(0.0, (-0.045 - _y) / 0.053) ** 2
+                _zbot = 0.024 + 0.034 * max(0.0, (-0.045 - _y) / 0.053) ** 2
                 _z = _ztop + (_zbot - _ztop) * _j / 8
                 # hug the head ellipsoid: x falls toward front/
                 # top (steep fall + floor clamp made a flat sheet
                 # reading as a white rectangle from the side)
-                _x = 0.0882 - 0.055 * ((_y + 0.049) / 0.070) ** 2 \
+                _x = 0.0895 - 0.055 * ((_y + 0.049) / 0.070) ** 2 \
                     - 0.030 * ((_z - 0.038) / 0.060) ** 2
                 _pv.append(xf([_side * max(_x, 0.052), _y, _z]))
         for _j in range(8):

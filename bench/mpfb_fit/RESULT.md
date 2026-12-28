@@ -451,3 +451,39 @@ skin IoU, eye/brow measured errors, plaster sheet.
   through side panel in side/3-4 plaster, face still longish
   vs 76 thirds, ponytail slab, nape/jaw skin flap spikes;
   not at 95 gate, not complete.
+
+## 2026-12-29 night 17: ears exposed, jaw softened, crown poke reduced
+- Measured first: cap side edge fitted z ~-0.022 covered the
+  whole ear (ear fitted z -0.028..0.060); chin 0.788W below
+  pupil vs 76 thirds 0.698W; cap shell 9mm off skin at
+  temple/crown bands.
+- Hair assembly only: hairline lifted near the ear azimuth
+  only (+0.045 x^2.5 gaussian in yd, temple wrap in front
+  stays low), side panel bottom raised (zbot 0.014 -> 0.024)
+  and panel x 0.0882 -> 0.0895, so the ear lower third shows
+  in front/side/3-4. First attempt lift 0.070 exposed the
+  flat panel as a white disc in side plaster; backed off.
+  Extra side/crown taper (-14%/-6.5%) poked scalp through
+  the crown in diffuse; reverted. Pre-existing night-16
+  back-crown scalp patches reduced: CAP_R y 0.1015 -> 0.1035,
+  crown y taper -3.5% -> -1.5% (patches much smaller, still
+  residual at side/back crown).
+- White-model params only (no sculpt/CSG), bisected one by
+  one, frozen out of DIFF: cheek-bones -0.50 -> -0.65,
+  chin-prominent -0.15 -> -0.30, head-fat -0.05 -> -0.20,
+  chin-bones -0.5 -> -0.75, chin-jaw-drop -0.35 -> -0.55.
+  Reverted after validator breakage, recorded not hidden:
+  chin-height -0.45/-0.55 (lip detection), head-round -0.10
+  (lip + E-line), chin-width -0.20 (lip), head-scale-vert
+  0.07 (lip x3). Chin still 0.788W below pupil: every
+  lower-third shortening lever breaks the lip estimator.
+- Validator 0 warn at anchor W 0.1504; auto W still 1 warn
+  (lip_closure_recess, pre-existing). IoU train 0.8011 /
+  holdout 0.8129 (cropped head+neck). Plaster four views +
+  diffuse personally viewed: ear lower third exposed, jaw
+  softer, no fringe.
+- Residuals: crown still somewhat beanie-like, side panel
+  disc in side/3-4 plaster, small scalp patches side/back
+  crown in diffuse, face still longish vs 76 thirds,
+  ponytail slab, nape/jaw skin flap spikes; not at 95 gate,
+  not complete.
