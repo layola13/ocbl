@@ -107,6 +107,13 @@ def geometry(d):
     assert faces(fitted) == faces(base)
     manifest.write_text(json.dumps(dict(views=views[:2])))
     assert evaluate("train_only", fit(12)) == fitted
+    # Deferred voxelisation must still honour the fitted part's pitch.
+    brush = ' | sculpt("subtract",at=(0,-0.96,0),r=0.12,strength=0.7'
+    block = fit(3)[:-1] + ',cell=0.05)'
+    edit = evaluate("inherited", block + brush + ')')
+    assert edit == evaluate("explicit", block + brush + ',cell=0.05)')
+    assert edit != evaluate("unedited", block)
+    evaluate("grid_budget", fit(1)[:-1] + ',cell=0.00000001)', error="too large")
     manifest.write_text(json.dumps(dict(views=views[2:])))
     evaluate("held_out", fit(1), error="training view")
     manifest.write_text(json.dumps(dict(views=[dict(views[0], depth="disk.png",

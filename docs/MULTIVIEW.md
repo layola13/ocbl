@@ -105,8 +105,9 @@ against the starting triangle normals. This does not test global
 self-intersections. Inspect the held-out cameras as well as the mean.
 
 The fit preserves mesh indices and carries UVs across the edit. Use
-before rig binding. A successful edit refreshes the clay field using
-the inherited cell size or an explicit `cell=`. The field assumes a
+before rig binding. A successful edit checks the grid budget immediately and keeps the
+inherited cell size or an explicit `cell=`. The first clay edit or SDF
+query builds the field. Mesh export alone skips that work. The field assumes a
 closed outward-wound mesh. On a Gaussian layer use
 `gaussian_lowpoly()` first if there is no mesh, then `multiview(...)`,
 then `gaussian_follow()` to rebind splats after editing. The phase-3

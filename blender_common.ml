@@ -1184,8 +1184,20 @@ let mirror_cache : (Mesh.mesh * string * Mesh.mesh) list ref =
    the SDF field instead of re-voxelising the mesh every
    step (that round trip was seconds per step and eroded
    thin relief a fraction of a cell each time) *)
-let clay_field_cache : (Mesh.mesh * Sculpt.field) list ref =
-  ref []
+type clay_cache_entry = {
+  pitch : float;
+  bounds : vec * vec;
+  field : Sculpt.field Lazy.t;
+}
+let clay_field_cache : (Mesh.mesh * clay_cache_entry) list ref = ref []
+let remember_clay m pitch ((x,y,z) as origin) (nx,ny,nz) field =
+  let last a n = a +. float (n-1) *. pitch in
+  let bounds = origin,(last x nx, last y ny, last z nz) in
+  let previous = List.filter (fun (m0,_) -> m0 != m) !clay_field_cache in
+  clay_field_cache := (m,{pitch; bounds; field}) ::
+    List.filteri (fun i _ -> i<63) previous
+let remember_ready m (f:Sculpt.field) =
+  remember_clay m f.cell f.origin (f.nx,f.ny,f.nz) (Lazy.from_val f)
 (* sheet() mesh memo by rows identity + thickness + wrap:
    sheet(rows=_leaf) likewise rebuilds the same mesh per
    frame (its input list identity is stable via the static
@@ -3095,12 +3107,7 @@ and clay_part_of_field p f =
   if m.Mesh.faces = [] then
     failwith (pos_str !call_at
               ^ ": clay: the tool removed the whole part");
-  clay_field_cache := (m, f)
-    :: List.filter (fun (m0, _) -> not (m0 == m))
-         !clay_field_cache;
-  if List.length !clay_field_cache > 64 then
-    clay_field_cache := List.filteri (fun i _ -> i < 64)
-      !clay_field_cache;
+  remember_ready m f;
   part_with_mesh_soup
     { p with sdf = (fun pt -> Sculpt.sample f pt);
              inst_src = None; skin = []; skin_bind = None }
@@ -3119,26 +3126,20 @@ and clay_field_of_part ?expand op p kwargs =
       let prior = List.find_opt
           (fun (m0, _) -> m0 == m) !clay_field_cache in
       let default_cell = match op, prior with
-        | ("sculpt" | "carve"), Some (_, f) -> f.Sculpt.cell
+        | ("sculpt" | "carve"), Some (_, entry) -> entry.pitch
         | _ -> diag /. 72. in
       let cell = kwnum kwargs "cell" default_cell in
       if not (cell > 0. && Float.is_finite cell) then
         failwith (Printf.sprintf
           "%s: %s: cell must be above 0" (pos_str !call_at) op);
       let cached = match prior with
-        | Some (_, f) when abs_float (f.Sculpt.cell -. cell)
-                           < cell *. 0.001 ->
-            let (ox, oy, oz) = f.Sculpt.origin in
-            let hi = (ox +. float_of_int (f.Sculpt.nx - 1) *. cell,
-                      oy +. float_of_int (f.Sculpt.ny - 1) *. cell,
-                      oz +. float_of_int (f.Sculpt.nz - 1) *. cell) in
+        | Some (_, entry) when abs_float (entry.pitch -. cell) < cell *. 0.001 ->
+            let (ox,oy,oz),(hx,hy,hz) = entry.bounds in
             (match expand with
-             | None -> Some f
-             | Some ((ax, ay, az), (bx, by, bz)) ->
-                 let (hx, hy, hz) = hi in
-                 if ax >= ox && ay >= oy && az >= oz
-                    && bx <= hx && by <= hy && bz <= hz
-                 then Some f else None)
+             | Some ((ax,ay,az),(bx,by,bz))
+               when ax < ox || ay < oy || az < oz ||
+                    bx > hx || by > hy || bz > hz -> None
+             | _ -> Some (Lazy.force entry.field))
         | _ -> None in
       (match cached with
        | Some f -> Sculpt.copy f
@@ -3238,8 +3239,8 @@ and clay_apply op p args kwargs =
              | Some m ->
                  (match List.find_opt
                     (fun (m0, _) -> m0 == m) !clay_field_cache with
-                  | Some (_, f) ->
-                      abs_float (f.Sculpt.cell -. c) < c *. 0.001
+                  | Some (_, entry) ->
+                      abs_float (entry.pitch -. c) < c *. 0.001
                   | None -> false)
              | None -> false)
         | _ -> failwith (Printf.sprintf
@@ -3577,9 +3578,7 @@ and gauss_apply op p args kwargs =
           (Gaussian.check_string chk)];
         (* register the clay field so sculpt inherits this
            cell (P0-A) and zero-strength stays identity *)
-        clay_field_cache := (m, f)
-          :: List.filter (fun (m0, _) -> not (m0 == m))
-               !clay_field_cache;
+        remember_ready m f;
         VPart (part_with_mesh_soup
                  { p with sdf = (fun pt -> Sculpt.sample f pt);
                           inst_src = None; skin = [];
@@ -3617,14 +3616,23 @@ and multiview_apply p args kwargs =
         let soup = Option.map (fun s -> Mesh.uv_soup_xform m s fitted)
             (soup_of_part p) in
         let updated = part_with_mesh_soup {p with inst_src=None} fitted soup in
-        let field_args = match List.assoc_opt "cell" kwargs,
-            List.find_opt (fun (m0,_) -> m0==m) !clay_field_cache with
-          | None, Some (_,old) -> ("cell",VNum old.Sculpt.cell)::kwargs
-          | _ -> kwargs in
-        let f = clay_field_of_part "multiview" updated field_args in
-        clay_field_cache := (fitted,f) ::
-            List.filteri (fun i _ -> i<63) !clay_field_cache;
-        {updated with sdf = Sculpt.sample f}
+        (* Keep the fitted mesh authoritative. Mesh export and Gaussian
+           rebind never sample clay. Check the resolution now, and share
+           one voxelisation between later SDF queries and brush edits. *)
+        let lo,hi = Mesh.bbox fitted in
+        let default_cell =
+          match List.find_opt (fun (m0,_) -> m0==m) !clay_field_cache with
+          | Some (_,entry) -> entry.pitch
+          | None -> Math.len (Math.sub hi lo) /. 72. in
+        let cell = kwnum kwargs "cell" default_cell in
+        let pad = 3. *. cell in
+        let xyz (q:Math.v3) = q.x,q.y,q.z in
+        let dims = Sculpt.grid_dimensions ~lo:(xyz lo) ~hi:(xyz hi) ~cell ~pad in
+        let origin = lo.x -. pad,lo.y -. pad,lo.z -. pad in
+        let field = lazy (Sculpt.field_of_tris (clay_tris_of_mesh fitted)
+                            ~cell ~pad ()) in
+        remember_clay fitted cell origin dims field;
+        {updated with sdf = (fun pt -> Sculpt.sample (Lazy.force field) pt)}
       end in
     Option.iter (fun file ->
       let oc = open_out_bin file in

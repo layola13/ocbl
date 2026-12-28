@@ -403,6 +403,24 @@ let sample f (x, y, z) =
   and dz = (gz -. cz) *. f.cell in
   v +. sqrt (dx *. dx +. dy *. dy +. dz *. dz)
 
+(* Check the grid before allocating it, including when a fitted mesh
+   defers voxelisation until its first SDF query. Reject giant ratios
+   before any float-to-int conversion or dimension product can wrap. *)
+let grid_dimensions ~lo:(ax,ay,az) ~hi:(bx,by,bz) ~cell ~pad =
+  if not (cell > 0. && Float.is_finite cell) then
+    invalid_arg "Sculpt.field_of_tris: cell must be above 0";
+  let limit = 2_000_000 in
+  let dim a b =
+    let x = ceil ((b -. a +. 2. *. pad) /. cell) in
+    if not (x >= 0. && x < float limit) then
+      invalid_arg "Sculpt.field_of_tris: grid too large, raise cell";
+    int_of_float x + 1 in
+  let nx = dim ax bx and ny = dim ay by and nz = dim az bz in
+  if nx > limit / ny / nz then
+    invalid_arg (Printf.sprintf
+      "Sculpt.field_of_tris: grid %dx%dx%d too large, raise cell" nx ny nz);
+  nx,ny,nz
+
 (* Voxelise a triangle soup into a clay field: signed
    distance to the closest triangle, sign from that
    triangle's outward normal (watertight, outward-wound
@@ -429,14 +447,9 @@ let field_of_tris tris ~cell ~pad ?expand () =
     | Some ((ax, ay, az), (bx, by, bz)) ->
         ([| min lo.(0) ax; min lo.(1) ay; min lo.(2) az |],
          [| max hi.(0) bx; max hi.(1) by; max hi.(2) bz |]) in
-  let dims = Array.init 3 (fun a ->
-    int_of_float (ceil ((ehi.(a) -. elo.(a) +. 2. *. pad) /. cell)) + 1) in
-  let total = dims.(0) * dims.(1) * dims.(2) in
-  if total > 2_000_000 then
-    invalid_arg (Printf.sprintf
-      "Sculpt.field_of_tris: grid %dx%dx%d too large, raise cell"
-      dims.(0) dims.(1) dims.(2));
-  let f = make ~nx:dims.(0) ~ny:dims.(1) ~nz:dims.(2)
+  let nx,ny,nz = grid_dimensions ~lo:(elo.(0),elo.(1),elo.(2))
+      ~hi:(ehi.(0),ehi.(1),ehi.(2)) ~cell ~pad in
+  let f = make ~nx ~ny ~nz
       ~origin:(elo.(0) -. pad, elo.(1) -. pad, elo.(2) -. pad) ~cell in
   (* closest point on triangle (Ericson); triangles are
      searched through a BVH (branch and bound on node
