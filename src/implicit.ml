@@ -1144,7 +1144,7 @@ let visual_hull ?(misses=0) views ~cell =
 
 (* Fit only against training occupancy. Keep the final edit order:
    a later addition can legitimately refill a previous cut. *)
-let fit_hull views vh ~max_spheres ~min_radius =
+let fit_hull ?(mixed=false) views vh ~max_spheres ~min_radius =
   if max_spheres <= 0 || not (Float.is_finite min_radius && min_radius > 0.)
   then invalid_arg "csg_fit: spheres and min_radius must be positive";
   let train = List.filter (fun v -> not v.holdout) views.list in
@@ -1265,6 +1265,48 @@ let fit_hull views vh ~max_spheres ~min_radius =
       done
     done;
     cur := iou_of !inter !occ_count in
+  (* Extra candidates use contiguous X spans, with the same iterator
+     for scoring and replay. Capsules here are axis-aligned. *)
+  let iter_extra prim visit =
+    let lo,hi = prim_bbox prim in
+    let a,b,r = match prim with
+      | Ellipsoid (c,r) -> c,c,r
+      | Capsule (a,b,r) -> a,b,v3 r r r
+      | _ -> invalid_arg "expected ellipsoid or axial capsule" in
+    let gap v lo hi = max 0. (max (lo -. v) (v -. hi)) in
+    let first v c = max 0 (to_cell (v -. c)) in
+    let last v c = min (n-1) (to_cell (v -. c)) in
+    for z = first lo.z views.center.z to last hi.z views.center.z do
+      let dz = gap (wz z) a.z b.z /. r.z in
+      for y = first lo.y views.center.y to last hi.y views.center.y do
+        let dy = gap (wy y) a.y b.y /. r.y in
+        let rr = 1. -. dz*.dz -. dy*.dy in
+        if rr >= 0. then begin
+          let dx = r.x *. sqrt rr in
+          let x0 = max 0 (int_of_float (ceil ((a.x -. dx -. views.center.x +. half) /. cell -. 0.5))) in
+          let x1 = min (n-1) (int_of_float (floor ((b.x +. dx -. views.center.x +. half) /. cell -. 0.5))) in
+          for x = x0 to x1 do
+            let i = idx x y z in
+            if not occ.(i) then visit i
+          done
+        end
+      done
+    done in
+  let extra_score prim =
+    let di = ref 0 and count = ref 0 in
+    iter_extra prim (fun i -> incr count; if hull.(i) then incr di);
+    iou_of (!inter + !di) (!occ_count + !count) in
+  let apply_extra prim =
+    iter_extra prim (fun i ->
+      occ.(i) <- true;
+      incr occ_count;
+      add_to occ_list occ_pos occ_n i;
+      if hull.(i) then begin
+        incr inter;
+        remove_from unc unc_pos unc_n i
+      end);
+    cur := iou_of !inter !occ_count in
+  let n_ell = ref 0 and n_cap = ref 0 in
   let eval_sub_sphere c r =
     let (x0, x1, y0, y1, z0, z1) = sphere_ranges c r in
     let di = ref 0 and do_ = ref 0 in
@@ -1350,22 +1392,68 @@ let fit_hull views vh ~max_spheres ~min_radius =
       end
     done;
     let best_gain = ref 0. and best_op = ref None in
-    List.iter (fun i ->
+    let consider op score =
+      if score -. !cur > !best_gain then begin
+        best_gain := score -. !cur;
+        best_op := Some op
+      end in
+    let sphere c r = consider (Sphere (c,r)) (eval_add c r) in
+    let extra p = consider p (extra_score p) in
+    let propose c r =
+      extra (Ellipsoid (c,r));
+      let ax,rx,ry,rz =
+        if r.x >= r.y && r.x >= r.z then v3 1. 0. 0.,r.x,r.y,r.z
+        else if r.y >= r.z then v3 0. 1. 0.,r.y,r.x,r.z
+        else v3 0. 0. 1.,r.z,r.x,r.y in
+      let rad = max min_radius (sqrt (ry *. rz)) in
+      if rx > rad +. cell then begin
+        let delta = mul ax (rx -. rad) in
+        extra (Capsule (sub c delta, add c delta, rad))
+      end in
+    if mixed && !added = 0 then begin
+      (* The first fit can span the whole hull. A centred proposal also
+         covers the case where the object is already a single primitive. *)
+      let lo = ref (v3 infinity infinity infinity)
+      and hi = ref (v3 neg_infinity neg_infinity neg_infinity) in
+      Array.iter (fun i ->
+        let p = world (i mod n) ((i/n) mod n) (i/(n*n)) in
+        lo := vmin !lo p; hi := vmax !hi p) hull_list;
+      let c = mul (add !lo !hi) 0.5 in
+      let r = mul (add (sub !hi !lo) (v3 cell cell cell)) 0.5 in
+      let radius = max min_radius (min r.x (min r.y r.z)) in
+      sphere c radius;
+      propose c (vmax r (v3 min_radius min_radius min_radius))
+    end;
+    List.iteri (fun rank i ->
       let x = i mod n and y = (i / n) mod n and z = i / (n * n) in
       let c = world x y z in
       let d = dist.(i) *. cell in
-      List.iter (fun f ->
-        let r = max min_radius (d *. f) in
-        let s = eval_add c r in
-        if s -. !cur > !best_gain then begin
-          best_gain := s -. !cur;
-          best_op := Some (c, r)
-        end) [0.7; 0.9; 1.0; 1.2]) !cands;
+      List.iter (fun f -> sphere c (max min_radius (d *. f)))
+        [0.7; 0.9; 1.0; 1.2];
+      if mixed && rank < 6 then begin
+        (* Axial runs through an uncovered voxel give local aspect ratios.
+           Bound the run length to avoid reaching unrelated anatomy. *)
+        let limit = max 3 (int_of_float (3. *. dist.(i))) in
+        let extent coord stride =
+          let run dir bound =
+            let count = ref 0 in
+            while !count < min bound limit &&
+                  hull.(i + (!count+1)*stride*dir) do incr count done;
+            float !count in
+          let l = run (-1) coord and h = run 1 (n-1-coord) in
+          ((h -. l) *. cell *. 0.5, max min_radius ((l+.h+.1.) *. cell *. 0.5)) in
+        let dx,rx = extent x 1 and dy,ry = extent y n and dz,rz = extent z (n*n) in
+        propose (add c (v3 dx dy dz)) (v3 rx ry rz)
+      end) !cands;
     match !best_op with
     | None -> incr stall
-    | Some (c, r) ->
-        apply_add c r;
-        pending := Prim (Sphere (c, r)) :: !pending;
+    | Some p ->
+        (match p with
+         | Sphere (c,r) -> apply_add c r
+         | Ellipsoid _ -> incr n_ell; apply_extra p
+         | Capsule _ -> incr n_cap; apply_extra p
+         | Box _ -> assert false);
+        pending := Prim p :: !pending;
         incr added; stall := 0;
         (* every 10: try subtracting a box over the excess
            bbox (scanned from the occupied set, not the grid) *)
@@ -1456,10 +1544,14 @@ let fit_hull views vh ~max_spheres ~min_radius =
          /. float_of_int (List.length vs) in
   let tr = mean train in
   let ho = mean (List.filter (fun v -> v.holdout) views.list) in
+  let kinds =
+    if mixed then Printf.sprintf "%d spheres, %d ellipsoids, %d capsules"
+      (!added - !n_ell - !n_cap) !n_ell !n_cap
+    else Printf.sprintf "%d spheres" !added in
   (tree, occ, Printf.sprintf
-     "csg_fit: %d spheres, %d subtractive, hull %d voxels, \
+     "csg_fit: %s, %d subtractive, hull %d voxels, \
       voxel IoU %.4f, voxel silhouette train %.4f holdout %.4f"
-     !added !cuts hull_count !cur tr ho)
+     kinds !cuts hull_count !cur tr ho)
 
 let csg_fit views ~cell ~max_spheres ~min_radius =
   let tree, _, report =
@@ -1596,8 +1688,37 @@ let redistance (f : Sculpt.field) =
   Array.iteri (fun i v ->
     d.(i) <- (if v < 0. then -.f.cell else f.cell) *. dist.(i)) d
 
-let finish_hull f =
+(* Optional for single-piece clay jobs. Keep separate pieces by default. *)
+let keep_largest (f : Sculpt.field) =
+  let m = f.nx and d = f.d in
+  let labels = Array.make (Array.length d) 0 in
+  let q = Queue.create () in
+  let label = ref 0 and winner = ref 0 and largest = ref 0 in
+  let enqueue j =
+    if d.(j) < 0. && labels.(j) = 0 then begin
+      labels.(j) <- !label;
+      Queue.add j q
+    end in
+  Array.iteri (fun i v ->
+    if v < 0. && labels.(i) = 0 then begin
+      incr label;
+      enqueue i;
+      let count = ref 0 in
+      while not (Queue.is_empty q) do
+        let j = Queue.take q in
+        incr count;
+        (* hull_field guarantees a positive border on the six sides *)
+        enqueue (j-1); enqueue (j+1); enqueue (j-m); enqueue (j+m);
+        enqueue (j-m*m); enqueue (j+m*m)
+      done;
+      if !count > !largest then (largest := !count; winner := !label)
+    end) d;
+  Array.iteri (fun i l -> if l <> 0 && l <> !winner then d.(i) <- 1.) labels;
+  max 0 (!label - 1)
+
+let finish_hull ?(largest=false) f =
   let fixed = resolve_diagonals f in
+  if largest then ignore (keep_largest f);
   if not (Array.exists (fun v -> v < 0.) f.Sculpt.d) then
     invalid_arg "csg_fit: empty surface after smoothing, reduce smooth";
   redistance f;

@@ -85,3 +85,36 @@ let () =
   assert (resolve_diagonals g = 1);
   assert (resolve_diagonals g = 0);
   Printf.printf "PASS training-only hull, hybrid endpoints, CSG replay, distance and topology (IoU %.4f)\n" tr
+
+let () =
+  let cell = 0.01 in
+  let target capsule =
+    let mask = Array.init 1600 (fun i ->
+      let x = float (i mod 40) -. 19.5 and z = abs_float (float (i/40) -. 19.5) in
+      if capsule then x*.x +. (max 0. (z-.9.)) ** 2. <= 36.
+      else (x/.6.) ** 2. +. (z/.15.) ** 2. <= 1.) in
+    { views with list = List.init 8 (fun i -> camera (float i *. 22.5) false mask) } in
+  List.iter (fun capsule ->
+    let v = target capsule in
+    let vh = visual_hull v ~cell in
+    let tree,occ,report = fit_hull ~mixed:true v vh ~max_spheres:1 ~min_radius:0.01 in
+    print_endline report;
+    let rec first = function
+      | Sub (t,_) -> first t
+      | Union (h::_) -> first h
+      | Prim p -> p
+      | _ -> failwith "missing fitted solid" in
+    (match first tree, capsule with
+     | Capsule _, true | Ellipsoid _, false -> ()
+     | _ -> failwith "unexpected seed primitive");
+    let c = compile tree in
+    let xyz i = (float i +. 0.5) *. cell -. 0.2 in
+    Array.iteri (fun i yes ->
+      let d = eval_c c (v3 (xyz (i mod 40)) (xyz (i/40 mod 40)) (xyz (i/1600))) in
+      if abs_float d > 1e-10 then assert ((d < 0.) = yes)) occ
+  ) [false;true];
+  let f = Sculpt.make ~nx:8 ~ny:8 ~nz:8 ~cell ~origin:(0.,0.,0.) in
+  List.iter (fun i -> f.d.(Sculpt.index f i 3 3) <- -1.) [1;2;3;6];
+  assert (keep_largest f = 1);
+  assert (Sculpt.get f 6 3 3 > 0. && Sculpt.get f 2 3 3 < 0.);
+  print_endline "PASS mixed primitive selection, occupancy replay and optional fragment removal"
