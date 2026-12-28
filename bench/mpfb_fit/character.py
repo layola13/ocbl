@@ -135,12 +135,24 @@ def cap_point(d, lift=0.0):
     p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.020 * taper)
     if p[2] > 0.115:
         p[2] = 0.115 + (p[2] - 0.115) * 0.97
+    # round the top corners (night 21): front silhouette had
+    # square corners -- cap half-width sat 5-10mm off the skin
+    # at fitted z 0.04-0.14, staying wide high then dropping.
+    # Progressive superellipse-style taper: x pulled in with a
+    # power curve in height (ear level untouched), and the
+    # side crown dropped a few mm so the dome arcs instead of
+    # a flat top with corners.  Centre top unchanged.
+    rnd = np.clip((p[2] - 0.020) / 0.100, 0, 1)
+    # first attempt 0.090 / drop 0.004 poked scalp patches
+    # through both top corners (diffuse); backed off below
+    p[0] *= 1 - 0.035 * rnd ** 1.2 * abs(d[0])  # 0.055 still poked top corners
+    p[2] -= 0.001 * np.clip((p[2] - 0.08) / 0.06, 0, 1) ** 2 * d[0] ** 2
     # azimuthal lump noise: a perfect ellipsoid outline reads
     # as a beanie in every view; radius waves (strands use
     # cap_point too, so they follow the lumps).  Amplitude
     # halved night 19: the outward bias was adding crown volume.
     az = np.arctan2(d[1], d[0])
-    lump = 1.006 + 0.009 * np.sin(11 * az + 2.0 * np.sin(5 * d[2] + 1.3)) \
+    lump = 1.011 + 0.009 * np.sin(11 * az + 2.0 * np.sin(5 * d[2] + 1.3)) \
         + 0.006 * np.sin(23 * az - 3.0 * d[2])  # mostly outward: inward poked scalp spots
     p = CAP_C + (p - CAP_C) * lump
     return p
@@ -275,6 +287,8 @@ def hair_strands(xf, sc, n=1200, seed=20261229):
         V, F = tube([xf(p) for p in pts], [r * sc for r in radii],
                     seg=5, squash_y=0.75)
         si = int(rng.choice(4, p=[0.30, 0.35, 0.25, 0.10]))
+        if d0[0] < -0.25 and d0[2] > 0.45:
+            si = 0  # part zone (-x crown): darkest, reads as the parting line
         bv, bf = buckets[si]; off = len(bv)
         bv.extend(V); bf.extend([[i + off for i in f] for f in F])
     return [(f"hair_s{k + 1}", np.array(bv), bf, shades[k])
@@ -404,7 +418,7 @@ def main():
     setp("forehead-trans", 0.1)
     setp("cheek-bones", -0.65); setp("cheek-volume", -0.25)  # bizyg 0.44W->76 0.428 half
     setp("chin-width", -0.35); setp("chin-triangle", 0.0)  # rounder chin tip (was pointed: 0.079W wide within 10mm)
-    setp("chin-prominent", -0.30); setp("chin-height", -0.45); setp("forehead-temple", -0.2)  # was +0.15 lengthening lower third; -0.45 unblocked by robust lip estimator night 20 (-0.55 truly opens upper lip)
+    setp("chin-prominent", -0.30); setp("chin-height", -0.475); setp("forehead-temple", -0.2)  # was +0.15 lengthening lower third; night 21 -0.475 chin 0.785->0.783W 0 warn (-0.50 lip peaks not found, -0.55 opens upper lip)
     setp("head-oval", 0.38); setp("neck-scale-horiz", -0.35)  # neck slimmer
     setp("head-scale-vert", 0.10); setp("head-scale-horiz", -0.30)  # H/W vs 76 1.358
     setp("head-round", 0.05); setp("head-fat", -0.20)  # jaw soften: round/fat widened jaw band
@@ -567,12 +581,14 @@ def main():
                 # bottom edge likewise rises at front so the panel
                 # tapers into the temple instead of a dark block
                 _ztop = 0.080 - 0.048 * ((_y + 0.098) / 0.104) ** 2
-                _zbot = 0.024 + 0.034 * max(0.0, (-0.045 - _y) / 0.053) ** 2
+                _zbot = 0.028 + 0.034 * max(0.0, (-0.045 - _y) / 0.053) ** 2
                 _z = _ztop + (_zbot - _ztop) * _j / 8
                 # hug the head ellipsoid: x falls toward front/
                 # top (steep fall + floor clamp made a flat sheet
-                # reading as a white rectangle from the side)
-                _x = 0.0880 - 0.055 * ((_y + 0.049) / 0.070) ** 2 \
+                # reading as a white rectangle from the side);
+                # night 21: pulled to the temple (0.0880 -> 0.0862)
+                # and bottom raised so more of the ear shows
+                _x = 0.0862 - 0.055 * ((_y + 0.049) / 0.070) ** 2 \
                     - 0.030 * ((_z - 0.038) / 0.060) ** 2
                 _pv.append(xf([_side * max(_x, 0.052), _y, _z]))
         for _j in range(8):

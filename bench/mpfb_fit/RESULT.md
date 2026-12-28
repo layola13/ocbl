@@ -584,3 +584,41 @@ skin IoU, eye/brow measured errors, plaster sheet.
   face still longish vs 76 thirds (chin 0.785 vs 0.698W),
   ponytail slab, nape/jaw skin flap spikes, side panel disc
   in side plaster; not at 95 gate, not complete.
+
+## 2026-12-29 night 21: rounded top corners, chin-height -0.475
+- Measured first: cap half-width sat 5-10mm off the skin at
+  fitted z 0.04-0.14 (square top corners, beanie); chin
+  0.785W below pupil (76 thirds 0.698W).
+- Hair assembly only for the corners: progressive
+  superellipse-style taper in cap_point (x pulled in
+  0.035 * clip((z-0.02)/0.10)^1.2 * |dx|, ear level
+  untouched) + side crown dropped 1mm, lump bias
+  1.006 -> 1.011 to cover specks. First attempts recorded:
+  taper 0.090/drop 4mm and 0.055/drop 1.5mm poked scalp
+  patches through both top corners in diffuse; sweep
+  0.42 -> 0.55 swept strands off the side crown leaving
+  bare cap patches, reverted. Part zone (-x crown) strands
+  forced darkest shade so the parting reads; side panels
+  x 0.0880 -> 0.0862 (to the temple), bottom raised
+  zbot 0.024 -> 0.028, ear lower part exposed front/side.
+- White-model lower third, bisected one by one, frozen out
+  of DIFF: chin-height -0.45 -> -0.475 adopted (chin
+  0.785 -> 0.783W, validator 0 warn). Reverted, recorded:
+  chin-height -0.50 lip peaks not found; head-scale-vert
+  0.075/0.05 lip peaks not found; forehead-scale-vert
+  -0.45 six warns (lid wrap, nose protrusion, nasolabial,
+  philtrum, lip_lower); head-oval 0.30 lip_lower 0.108;
+  head-round 0.0 lip peaks not found; head-scale-horiz
+  -0.25 philtrum warn; chin-jaw-drop -0.70, chin-bones
+  -0.90, chin-prognathism -0.3, neck-scale-horiz -0.45
+  all no chin movement.
+- Validator 0 warn at anchor W 0.1504; iter20 control
+  still chin_neck_fusion_warn=1 (10 warns). IoU train
+  0.7969 / holdout 0.8037. Plaster four views + diffuse
+  personally viewed: top corners rounder, no fringe,
+  ear lower part exposed, ponytail side/back.
+- Residuals: crown silhouette still somewhat beanie-like,
+  tiny scalp specks at top corners in diffuse, face still
+  longish vs 76 thirds (chin 0.783 vs 0.698W), ponytail
+  slab, nape/jaw skin flap spikes, side panel disc in
+  side plaster; not at 95 gate, not complete.
