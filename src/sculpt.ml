@@ -443,7 +443,7 @@ let field_of_tris tris ~cell ~pad ?expand () =
   let dims = Array.init 3 (fun a ->
     int_of_float (ceil ((ehi.(a) -. elo.(a) +. 2. *. pad) /. cell)) + 1) in
   let total = dims.(0) * dims.(1) * dims.(2) in
-  if total > 2_000_000 then
+  if total > 8_000_000 then
     invalid_arg (Printf.sprintf
       "Sculpt.field_of_tris: grid %dx%dx%d too large, raise cell"
       dims.(0) dims.(1) dims.(2));
@@ -539,18 +539,27 @@ let field_of_tris tris ~cell ~pad ?expand () =
         end
       end
     end in
-  let bbox_lb2 b (px, py, pz) =
-    let dx = max (b.(0) -. px) (px -. b.(3)) in
-    let dy = max (b.(1) -. py) (py -. b.(4)) in
-    let dz = max (b.(2) -. pz) (pz -. b.(5)) in
-    let dx = max dx 0. and dy = max dy 0. and dz = max dz 0. in
+  (* Astra perf/sculpt-bbox-float 0a94c95, audited:
+     ordered float comparisons keep intermediates
+     unboxed on OCaml 4.14, max tie order preserved *)
+  let bbox_lb2 b px py pz =
+    let lo = b.(0) -. px and hi = px -. b.(3) in
+    let dx = if lo >= hi then lo else hi in
+    let dx = if dx >= 0. then dx else 0. in
+    let lo = b.(1) -. py and hi = py -. b.(4) in
+    let dy = if lo >= hi then lo else hi in
+    let dy = if dy >= 0. then dy else 0. in
+    let lo = b.(2) -. pz and hi = pz -. b.(5) in
+    let dz = if lo >= hi then lo else hi in
+    let dz = if dz >= 0. then dz else 0. in
     dx *. dx +. dy *. dy +. dz *. dz in
   let hint = ref 0 in
   let stack = Array.make 128 0 in
   for z = 0 to f.nz - 1 do
     for y = 0 to f.ny - 1 do
       for x = 0 to f.nx - 1 do
-        let p = world f x y z in
+        let (px, py, pz) = world f x y z in
+        let p = (px, py, pz) in
         let best = ref 1e30 and sign = ref 1. in
         (* scanline coherence: seed the bound with the
            previous point's closest triangle *)
@@ -572,12 +581,12 @@ let field_of_tris tris ~cell ~pad ?expand () =
           decr sp;
           let ni = stack.(!sp) in
           let (b, left, right_or_start, count) = nodes.(ni) in
-          if bbox_lb2 b p < !best then begin
+          if bbox_lb2 b px py pz < !best then begin
             if count > 0 then begin
               for i = right_or_start
                   to right_or_start + count - 1 do
                 let t = order.(i) in
-                if bbox_lb2 tri_bbox.(t) p < !best
+                if bbox_lb2 tri_bbox.(t) px py pz < !best
                 then seed t
               done
             end else begin
@@ -730,7 +739,8 @@ let field_of_tris_local tris ~cell ~lo:(lx, ly, lz) ~hi:(hx, hy, hz) =
   for z = 0 to nz - 1 do
     for y = 0 to ny - 1 do
       for x = 0 to nx - 1 do
-        let p = world f x y z in
+        let (px, py, pz) = world f x y z in
+        let p = (px, py, pz) in
         let best = ref 1e30 and sign = ref 1. in
         Array.iter (fun t ->
           let q = closest p t in

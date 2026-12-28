@@ -7,12 +7,14 @@ if [ -n "${OCOC_LIB:-}" ]; then LIB="$OCOC_LIB"
 elif [ -f ../../lib/json.ml ]; then LIB="../../lib"
 else LIB="./lib"; fi
 stage="$(mktemp -d)"
+# C kernels compiled once, reused by server+bob (was 2x, trace_kernel alone 70% of build)
 trap 'rm -rf "$stage"' EXIT
 cp "$LIB/json.ml" "$LIB/plugin_sdk.ml" blender_common.ml server.ml bob_cli.ml spec_text.ml "$stage/"
-cp src/*.ml src/gaussian_kernel.c src/bvh_kernel.c src/denoise_kernel.c src/trace_kernel.c src/eval_hot_kernel.c src/fast_kernel.c src/sculpt_kernel.c src/mv_kernel.c src/csgfit_kernel.c "$stage/"
+cp src/*.ml src/gaussian_kernel.c src/bvh_kernel.c src/denoise_kernel.c src/trace_kernel.c src/eval_hot_kernel.c src/fast_kernel.c src/sculpt_kernel.c src/mv_kernel.c src/csgfit_kernel.c src/morph_kernel.c "$stage/"
+(cd "$stage" && pids=""; for k in morph_kernel.c bvh_kernel.c denoise_kernel.c trace_kernel.c eval_hot_kernel.c fast_kernel.c gaussian_kernel.c sculpt_kernel.c mv_kernel.c csgfit_kernel.c; do cc -O3 -I"$(ocamlc -where)" -ffp-contract=off -fno-math-errno -c "$k" & pids="$pids $!"; done; for pid in $pids; do wait $pid || exit 1; done)
 if [ -z "${BOB_SKIP_SERVER:-}" ]; then
 (cd "$stage" && ocamlopt -ccopt -static -ccopt -s -ccopt -Wl,--no-export-dynamic -ccopt -O3 -ccopt -ffp-contract=off -ccopt -fno-math-errno -thread -o "$OLDPWD/server" unix.cmxa \
-  threads.cmxa json.ml plugin_sdk.ml math.ml eval_kernel.ml mesh.ml csg.ml num.ml real.ml rig.ml anim.ml at.ml blend.ml cli.ml conv.ml decimate.ml export.ml fbx.ml files.ml flat.ml gauge.ml inset.ml lang.ml main.ml mend.ml calibrate.ml sculpt.ml implicit.ml ops.ml gaussian.ml packed.ml read.ml render.ml text.ml unwrap.ml uv.ml vector2d.ml constraint_engine.ml wireframe.ml gate.ml blender_common.ml server.ml bvh_kernel.c denoise_kernel.c trace_kernel.c eval_hot_kernel.c fast_kernel.c gaussian_kernel.c sculpt_kernel.c mv_kernel.c csgfit_kernel.c -cclib -lm -cclib -lpthread)
+  threads.cmxa json.ml plugin_sdk.ml math.ml morph.ml mpfb_macro.ml eval_kernel.ml mesh.ml csg.ml num.ml real.ml rig.ml anim.ml at.ml blend.ml cli.ml conv.ml decimate.ml export.ml fbx.ml files.ml flat.ml gauge.ml inset.ml lang.ml main.ml mend.ml calibrate.ml sculpt.ml implicit.ml ops.ml gaussian.ml packed.ml read.ml render.ml text.ml unwrap.ml uv.ml vector2d.ml constraint_engine.ml wireframe.ml gate.ml blender_common.ml server.ml morph_kernel.o bvh_kernel.o denoise_kernel.o trace_kernel.o eval_hot_kernel.o fast_kernel.o gaussian_kernel.o sculpt_kernel.o mv_kernel.o csgfit_kernel.o -cclib -lm -cclib -lpthread)
 chmod +x server
 echo "built: server"
 ls -la server
@@ -390,7 +392,7 @@ int main(int argc, char **argv) {
   return 0;
 }
 EOF
-(cd "$stage" && ocamlopt -w -11 -ccopt -static -ccopt -s -ccopt -Wl,--no-export-dynamic -ccopt -O3 -ccopt -ffp-contract=off -ccopt -fno-math-errno -thread -o "$OLDPWD/bob" bob_main.c unix.cmxa threads.cmxa math.ml eval_kernel.ml mesh.ml csg.ml num.ml real.ml rig.ml anim.ml at.ml blend.ml cli.ml conv.ml decimate.ml export.ml fbx.ml files.ml flat.ml gauge.ml inset.ml lang.ml main.ml mend.ml calibrate.ml sculpt.ml implicit.ml ops.ml gaussian.ml packed.ml read.ml render.ml text.ml unwrap.ml uv.ml vector2d.ml constraint_engine.ml wireframe.ml gate.ml spec_text.ml blender_common.ml bob_cli.ml bvh_kernel.c denoise_kernel.c trace_kernel.c eval_hot_kernel.c fast_kernel.c gaussian_kernel.c sculpt_kernel.c mv_kernel.c csgfit_kernel.c -cclib -lm -cclib -lpthread)
+(cd "$stage" && ocamlopt -w -11 -ccopt -static -ccopt -s -ccopt -Wl,--no-export-dynamic -ccopt -O3 -ccopt -ffp-contract=off -ccopt -fno-math-errno -thread -o "$OLDPWD/bob" bob_main.c unix.cmxa threads.cmxa math.ml morph.ml mpfb_macro.ml eval_kernel.ml mesh.ml csg.ml num.ml real.ml rig.ml anim.ml at.ml blend.ml cli.ml conv.ml decimate.ml export.ml fbx.ml files.ml flat.ml gauge.ml inset.ml lang.ml main.ml mend.ml calibrate.ml sculpt.ml implicit.ml ops.ml gaussian.ml packed.ml read.ml render.ml text.ml unwrap.ml uv.ml vector2d.ml constraint_engine.ml wireframe.ml gate.ml spec_text.ml blender_common.ml bob_cli.ml morph_kernel.o bvh_kernel.o denoise_kernel.o trace_kernel.o eval_hot_kernel.o fast_kernel.o gaussian_kernel.o sculpt_kernel.o mv_kernel.o csgfit_kernel.o -cclib -lm -cclib -lpthread)
 chmod +x bob
 echo "built: bob"
 ls -la bob

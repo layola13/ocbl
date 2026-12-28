@@ -2000,6 +2000,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
      ["path"; "shade"; "regions"; "heatmap"; "overlay";
       "landmarks"; "shared"; "composite"]);
     ("mv_align", [s "path"], ["path"]);
+    ("morph", [], ["dir"; "weights"; "scale"; "at"]);
     ("face", [], ["head_w"; "head_h"; "head_d"; "eye_spacing";
       "eye_w"; "eye_h"; "eye_depth"; "eye_z"; "brow_h";
       "nose_len"; "nose_h"; "nose_w"; "mouth_w"; "mouth_arc";
@@ -3496,6 +3497,29 @@ and implicit_prim op args kwargs =
         Implicit.Prim (Implicit.Ellipsoid (centre,
           Math.v3 (sx *. 0.5) (sy *. 0.5) (sz *. 0.5))) in
   implicit_part_of_tree tree cell
+and morph_apply p kwargs =
+  (* MPFB CC0 morph: base mesh from input part (load
+     assets/mpfb/base_head.obj), weights="name=w,..."
+     resolved in dir (default assets/mpfb/targets) *)
+  let dir = match kw kwargs "dir" VNone with
+    | VStr d -> d | _ -> "assets/mpfb/targets" in
+  let spec = match kw kwargs "weights" VNone with
+    | VStr w -> w | _ -> "" in
+  let scale = kwnum kwargs "scale" 1. in
+  let (ax, ay, az) = clay_vec kwargs "at" (0., 0., 0.) in
+  match p.mesh with
+  | None -> failwith "morph: needs a base mesh part (load base_head.obj)"
+  | Some m ->
+      let reg = Morph.load_dir dir in
+      let base = Morph.base_of_v3 m.Mesh.verts in
+      let (_, out) =
+        if String.trim spec = "" then (Obj.magic (), base)
+        else Morph.eval_spec reg ~base spec in
+      let verts = Morph.to_v3 out in
+      let verts = Array.map (fun (v : Math.v3) ->
+        Math.v3 (v.x *. scale +. ax) (v.y *. scale +. ay)
+                (v.z *. scale +. az)) verts in
+      VPart { p with mesh = Some { m with Mesh.verts } }
 and face_apply p kwargs =
   let d = Implicit.face_defaults in
   let num name def = kwnum kwargs name def in
@@ -9161,6 +9185,7 @@ and apply_pipe op v (args, kwargs) : value =
   | ("multiview" | "mv_score" | "mv_align" as op), _ ->
       implicit_apply op p args kwargs
   | "face", _ -> face_apply p kwargs
+  | "morph", _ -> morph_apply p kwargs
   | ("smin" | "smax" as op), _ ->
       (match args with
        | VPart q :: _ ->

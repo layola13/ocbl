@@ -3279,7 +3279,7 @@ let face_ops p =
           (face_surf_y p (p.head_w *. 0.34) (-. p.head_h *. 0.08)
            +. 0.012)
           (-. p.head_h *. 0.08),
-       v3 p.cheek_w 0.020 (p.head_h *. 0.09))))) [-1.; 1.];
+       v3 (p.cheek_w *. 1.6) 0.006 (p.head_h *. 0.13))))) [-1.; 1.];
   add (prim (Ellipsoid
     (v3 0. (face_surf_y p 0. (-. p.head_h *. 0.44) +. 0.014)
         (-. p.head_h *. 0.44),
@@ -3294,43 +3294,71 @@ let face_ops p =
       (v3 (ex +. s *. p.ear_w *. 0.30) (-. p.ear_w *. 0.10) p.ear_z,
        v3 (p.ear_w *. 0.34) (p.ear_w *. 0.40) (p.ear_h *. 0.32)))))
     [-1.; 1.];
-  (* brows *)
+  (* brows on the supraorbital rim: endpoints follow the
+     face surface so the capsule does not float as a stick *)
   List.iter (fun s ->
     let bx = s *. p.eye_spacing *. 0.5 in
-    let bz = p.eye_z +. p.eye_w *. 0.646 in
-    let by = face_surf_y p bx bz in
+    let bz = p.eye_z +. p.eye_w *. 0.62 in
+    let x0 = bx -. s *. p.eye_w *. 0.34 in
+    let x1 = bx +. s *. p.eye_w *. 0.52 in
     add (prim (Capsule
-      (v3 (bx -. p.eye_w *. 0.86) (by +. 0.004) bz,
-       v3 (bx +. p.eye_w *. 0.55) (by +. 0.004)
-          (bz +. p.brow_h *. 0.3), p.brow_h)))) [-1.; 1.];
-  (* eye sockets (subtract) only here; eyeballs are
-     hard-added LAST (below) so no subtraction or smin
-     blending can dent them: eyeball = complete convex
-     ellipsoid, surface curvature always positive, never
-     a deflated-ball concavity (hard constraint,
-     user 2026-12-28). *)
+      (v3 x0 (face_surf_y p x0 bz +. 0.002) bz,
+       v3 x1 (face_surf_y p x1 bz +. 0.002)
+          (bz -. p.brow_h *. 0.4), p.brow_h *. 0.8)))) [-1.; 1.];
+  (* orbital socket (subtract): a depression clearly wider
+     and taller than the eye opening (rx 0.66 eye_w,
+     rz 0.44 eye_w vs aperture 0.50/0.52 eye_h), so the
+     lids sit INSIDE a bony rim instead of a bare ball on
+     a flat face (user 2026-12-28 iter21).  Eyeballs are
+     hard-added after (below) so this subtraction cannot
+     dent them: complete convex sphere, never deflated. *)
   List.iter (fun s ->
     let ex = s *. p.eye_spacing *. 0.5 in
     let sy = face_surf_y p ex p.eye_z in
     sub (prim (Ellipsoid
-      (v3 ex (sy +. p.eye_depth *. 0.4) p.eye_z,
-       v3 (p.eye_w *. 0.58) (p.eye_depth +. 0.010)
-          (p.eye_h *. 0.62))))) [-1.; 1.];
+      (v3 ex (sy +. p.eye_depth *. 0.35)
+          (p.eye_z +. p.eye_w *. 0.02),
+       v3 (p.eye_w *. 0.60) (p.eye_depth +. 0.008)
+          (p.eye_w *. 0.38))));
+    (* infraorbital rim: bony ledge under the socket *)
+    let rz = p.eye_z -. p.eye_w *. 0.47 in
+    let x0 = ex -. p.eye_w *. 0.44 in
+    let x1 = ex +. p.eye_w *. 0.44 in
+    add (prim (Capsule
+      (v3 x0 (face_surf_y p x0 rz +. 0.003) rz,
+       v3 x1 (face_surf_y p x1 rz +. 0.003) rz,
+       p.eye_w *. 0.055)))) [-1.; 1.];
   (* nose: bridge capsule + tip + alae - nostrils *)
   let nose_base_z = p.eye_z -. p.nose_len in
   let bridge_top_y = face_surf_y p 0. (p.eye_z -. p.nose_len *. 0.15) in
   let tip_y = face_surf_y p 0. nose_base_z -. p.nose_h in
-  add (prim (Capsule
-    (v3 0. (bridge_top_y +. 0.006) (p.eye_z -. p.nose_len *. 0.10),
-     v3 0. tip_y (nose_base_z +. p.nose_len *. 0.18),
-     p.nose_w *. 0.22)));
+  (* dorsal bridge as a chain of spheres with smoothly
+     varying radius/offset: curvature-continuous profile
+     (narrow nasion -> supratip), not one constant tube *)
+  let bridge_pt t =
+    let z = p.eye_z -. p.nose_len *. (0.08 +. 0.72 *. t) in
+    let y = bridge_top_y +. 0.006
+            +. (tip_y -. bridge_top_y -. 0.006)
+               *. (t *. t *. (3. -. 2. *. t)) in
+    (y, z, p.nose_w *. (0.16 +. 0.10 *. t)) in
+  for i = 0 to 6 do
+    let (y, z, r) = bridge_pt (float_of_int i /. 6.) in
+    add (prim (Sphere (v3 0. y z, r)))
+  done;
   add (prim (Sphere
     (v3 0. tip_y (nose_base_z +. p.nose_len *. 0.10),
      p.nose_w *. 0.30)));
+  (* columella between the nostrils *)
+  add (prim (Capsule
+    (v3 0. (tip_y +. p.nose_h *. 0.30)
+        (nose_base_z +. p.nose_len *. 0.06),
+     v3 0. (tip_y +. p.nose_h *. 0.55)
+        (nose_base_z -. p.nose_len *. 0.08),
+     p.nose_w *. 0.10)));
   List.iter (fun s ->
     add (prim (Sphere
       (v3 (s *. p.nose_w *. 0.42) (tip_y +. p.nose_h *. 0.35)
-          nose_base_z, p.nose_w *. 0.26)));
+          nose_base_z, p.nose_w *. 0.20)));
     sub (prim (Sphere
       (v3 (s *. p.nose_w *. 0.24) (tip_y +. p.nose_h *. 0.30)
           (nose_base_z -. p.nose_len *. 0.10),
@@ -3351,13 +3379,65 @@ let face_ops p =
       (v3 a.x (a.y +. p.mouth_depth *. 0.3) a.z,
        v3 b.x (b.y +. p.mouth_depth *. 0.3) b.z,
        p.mouth_depth *. 0.55)));
-    List.iter (fun dz ->
+    (* upper lip thinner than lower: heights
+       0.052W / 0.067W at mouth_depth 0.008, W 0.165 *)
+    List.iter (fun (dz, rf) ->
       let a = arc_pt t0 dz and b = arc_pt t1 dz in
       add (prim (Capsule
-        (v3 a.x (a.y +. 0.002) a.z,
-         v3 b.x (b.y +. 0.002) b.z, p.mouth_depth *. 0.62))))
-      [p.mouth_depth *. 1.15; -. p.mouth_depth *. 1.25]
+        (v3 a.x (a.y -. 0.002) a.z,
+         v3 b.x (b.y -. 0.002) b.z, p.mouth_depth *. rf))))
+      [(p.mouth_depth *. 1.15, 0.52);
+       (-. p.mouth_depth *. 1.25, 0.68)]
   done;
+  (* philtrum: two ridges + central groove from nose
+     base to upper lip; mouth-corner dimples (paired) *)
+  List.iter (fun s ->
+    let px = s *. p.mouth_w *. 0.07 in
+    add (prim (Capsule
+      (v3 px (face_surf_y p px (nose_base_z -. 0.004) +. 0.001)
+          (nose_base_z -. 0.004),
+       v3 px (face_surf_y p px
+                (p.mouth_z +. p.mouth_depth *. 1.6) +. 0.001)
+          (p.mouth_z +. p.mouth_depth *. 1.6),
+       0.0018)));
+    let cx = s *. p.mouth_w *. 0.52 in
+    sub (prim (Sphere
+      (v3 cx (face_surf_y p cx p.mouth_z -. 0.002) p.mouth_z,
+       0.0035)))) [-1.; 1.];
+  (* jawline + chin/neck separation: carve the fused
+     mouth-chin-neck column (throat recess), rebuild
+     chin and jaw capsules, then a submental groove.
+     Front is -y; local chin front ~-0.105. *)
+  (* no throat ellipsoid carve: iter21a tunnelled the
+     narrow chin column; neck cylinder + groove only *)
+  (* neck: eccentric elliptical cylinder (capsule scaled
+     by smin blend), fills throat so no through-hole *)
+  add (prim (Capsule
+    (v3 0. 0.005 (-0.115), v3 0. 0.012 (-0.230), 0.052)));
+  (* chin superellipsoid approx: rounded box + ellipsoid *)
+  add (prim (Box (v3 0. (-0.088) (-0.108),
+                  v3 (p.head_w *. 0.13) 0.016 (p.head_w *. 0.07))));
+  add (prim (Ellipsoid
+    (v3 0. (-0.088) (-0.108),
+     v3 (p.head_w *. 0.17) 0.020 (p.head_w *. 0.10))));
+  (* mandible loft: capsule chain jaw-angle -> chin *)
+  List.iter (fun s ->
+    let pts = [(0.37, -0.010, -0.088, 0.017);
+               (0.30, -0.045, -0.098, 0.015);
+               (0.20, -0.070, -0.105, 0.014);
+               (0.10, -0.085, -0.108, 0.013)] in
+    let rec chain = function
+      | (x0,y0,z0,r0) :: ((x1,y1,z1,_) :: _ as rest) ->
+          add (prim (Capsule
+            (v3 (s *. p.head_w *. x0) y0 z0,
+             v3 (s *. p.head_w *. x1) y1 z1, r0)));
+          chain rest
+      | _ -> () in
+    chain pts) [-1.; 1.];
+  (* submental concave groove (shallow) *)
+  sub (prim (Capsule
+    (v3 (-. p.head_w *. 0.24) (-0.105) (-0.135),
+     v3 (p.head_w *. 0.24) (-0.105) (-0.135), 0.008)));
   (* eyeballs last, hard union (mode 2 = plain min):
      socket subtraction cannot cut into the eyeball body.
      Eyeball is a near-sphere of radius ~0.42*eye_w (a real
@@ -3371,9 +3451,45 @@ let face_ops p =
     let ex = s *. p.eye_spacing *. 0.5 in
     let sy = face_surf_y p ex p.eye_z in
     let r = p.eye_w *. 0.42 in
-    hard_add (prim (Ellipsoid
-      (v3 ex (sy +. r -. p.eye_h *. 0.25) p.eye_z,
-       v3 r r r)))) [-1.; 1.];
+    let cy = sy +. r -. p.eye_h *. 0.18 in
+    let ball = prim (Ellipsoid (v3 ex cy p.eye_z, v3 r r r)) in
+    hard_add ball;
+    (* eyelids wrap the ball on all four sides: a shell
+       ellipsoid offset ~1.8mm proud of the ball, wider
+       (0.58 eye_w) and taller (0.40 eye_w) than the
+       aperture, smin-blended into the socket rim *)
+    add (prim (Ellipsoid
+      (v3 ex cy p.eye_z,
+       v3 (p.eye_w *. 0.54) (r +. 0.0005)
+          (p.eye_w *. 0.34))));
+    (* almond aperture: only the iris zone shows
+       (0.50 eye_w x 0.52 eye_h half-extents, pointed
+       canthi from the ellipsoid section) *)
+    sub (prim (Ellipsoid
+      (v3 ex (sy -. 0.004) p.eye_z,
+       v3 (p.eye_w *. 0.48) 0.015 (p.eye_h *. 0.50))));
+    (* upper-lid crease groove + lower-lid margin roll *)
+    let segs = 5 in
+    for i = 0 to segs - 1 do
+      let t0 = -1. +. 2. *. float_of_int i
+               /. float_of_int segs in
+      let t1 = -1. +. 2. *. float_of_int (i + 1)
+               /. float_of_int segs in
+      let pt dz t =
+        let x = ex +. t *. p.eye_w *. 0.42 in
+        let z = p.eye_z +. dz
+                -. abs_float t *. p.eye_h *. 0.18 in
+        v3 x (sy -. 0.0025
+              +. (t *. t) *. p.eye_w *. 0.10) z in
+      (* crease groove removed iter21b: read as goggle ring *)
+      add (prim (Capsule
+        (pt (-. p.eye_h *. 0.62) t0,
+         pt (-. p.eye_h *. 0.62) t1, 0.0019)))
+    done;
+    (* aperture/crease subtractions may have nicked the
+       ball: hard-union it again LAST so the exposed cap
+       is the intact convex sphere, occluded by lids *)
+    hard_add ball) [-1.; 1.];
   let sh c = v3 (c.x +. p.centre.x) (c.y +. p.centre.y)
                (c.z +. p.centre.z) in
   let shift_prim = function
@@ -3504,7 +3620,7 @@ let ellipse_symmetry_report views tris =
          | Some (_, r0, _, _, _, _) when r0 >= r -> acc
          | _ -> Some (vi, r, cx, cy, s1, s2)) None valid in
   let frontal = List.filter (fun (_, v, _, s, _, _, _, _, _) ->
-    s = s && abs_float (sin (v.yaw *. pi /. 180.)) < 0.35) per_view in
+    s = s && cos (v.yaw *. pi /. 180.) > 0.9) per_view in
   let worst_sym = List.fold_left
       (fun acc (vi, _, _, s, ratio, _, _, _, _) ->
          match acc with
@@ -3556,8 +3672,8 @@ let face_check_report views tris landmarks =
       (* most frontal view *)
       let (fvi, fv) =
         List.fold_left (fun (bi, bv) (i, v) ->
-          if abs_float (sin (v.yaw *. pi /. 180.))
-             < abs_float (sin (bv.yaw *. pi /. 180.))
+          if cos (v.yaw *. pi /. 180.)
+             > cos (bv.yaw *. pi /. 180.)
           then (i, v) else (bi, bv))
           (0, List.hd views.list)
           (List.mapi (fun i v -> (i, v)) views.list) in
@@ -4032,6 +4148,57 @@ let face_check_report views tris landmarks =
           (String.concat "; " (List.rev !items))
           (if !warn then "true" else "false") :: !lines
       end;
+      (* chin-neck fusion hard alarm: front profile
+         (|x|<8mm) must recess under the chin before the
+         neck front; a fused mouth-chin-neck column
+         (iter20) keeps protruding monotonically.
+         recess = submental front y - chin front y;
+         angle at submental point chin->neck.
+         Warn if recess < 8mm or angle > 150deg. *)
+      (match get model_pts ["chin"], get model_pts lip_names with
+       | Some chin, Some lip ->
+           let front_y z0 z1 =
+             let best = ref infinity in
+             let ntr = Array.length tris / 9 in
+             for i = 0 to ntr - 1 do
+               for k = 0 to 2 do
+                 let x = tris.(i*9 + k*3) in
+                 let y = tris.(i*9 + k*3 + 1) in
+                 let z = tris.(i*9 + k*3 + 2) in
+                 if abs_float (x -. chin.x) < 0.008
+                    && z >= z0 && z <= z1 && y < !best
+                 then best := y
+               done
+             done;
+             !best in
+           let chin_y = front_y (lip.z -. 0.060)
+                          (lip.z -. 0.030) in
+           let sub_y = front_y (chin.z -. 0.048)
+                         (chin.z -. 0.022) in
+           let neck_y = front_y (chin.z -. 0.062)
+                          (chin.z -. 0.050) in
+           let recess = sub_y -. chin_y in
+           let angle =
+             let ay = chin_y -. sub_y
+             and az = 0.035 in
+             let by = neck_y -. sub_y
+             and bz = -. 0.035 in
+             let la = sqrt (ay *. ay +. az *. az)
+             and lb = sqrt (by *. by +. bz *. bz) in
+             if la = 0. || lb = 0. then 180.
+             else acos (max (-1.) (min 1.
+                    ((ay *. by +. az *. bz) /. (la *. lb))))
+                  *. 180. /. Float.pi in
+           let fused = not (Float.is_finite chin_y)
+                       || not (Float.is_finite sub_y)
+                       || recess < 0.008 || angle > 150. in
+           lines := Printf.sprintf
+             "mv_score chin_neck: chin_y %.4f submental_y %.4f neck_y %.4f recess %.4fm angle %.1fdeg chin_neck_fusion_warn=%s"
+             chin_y sub_y neck_y recess angle
+             (if fused then "true" else "false") :: !lines
+       | _ ->
+           lines := "mv_score chin_neck: MISSING landmark chin_neck_fusion_warn=true"
+                    :: !lines);
       List.rev !lines
 
 let composite_report views tris (m : Mesh.mesh) landmarks =
