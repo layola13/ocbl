@@ -40,6 +40,10 @@ state). A positive value allows up to 100 iterations. Strength
 is in (0,1]. The CLI logs training IoU and loss. The optional JSON
 report contains individual before/after measurements, sample counts,
 holdout flags, accepted step count and training loss history.
+`raster_passes` counts actual single-camera projections, including
+alignment and rejected trials. Accepted steps reuse the training
+scores and residuals. Holdouts are measured at the start and, if the
+mesh changes, once at the end. They never supply residuals.
 
 Example `views.json` for three 96x96 disk masks. The last camera is
 excluded from updates and step acceptance. Image paths resolve

@@ -123,6 +123,10 @@ def geometry(d):
     manifest.write_text(json.dumps(dict(views=views)))
     base = evaluate("original", part)
     assert evaluate("measure", fit(0)) == base
+    assert json.loads(report.read_text())["raster_passes"] == 3
+    evaluate("one", fit(1))
+    first = json.loads(report.read_text())
+    assert first["accepted_steps"] == 1 and first["raster_passes"] == 6
     fitted = evaluate("fit", fit(12))
     r = json.loads(report.read_text())
     assert r["train"] == 2 and r["holdout"] == 1
@@ -135,6 +139,11 @@ def geometry(d):
     def faces(blob):
         return [line for line in blob.splitlines() if line.startswith(b"f ")]
     assert faces(fitted) == faces(base)
+    manifest.write_text(json.dumps(dict(views=[views[0], views[2], views[1]])))
+    assert evaluate("middle", fit(12)) == fitted
+    interleaved = json.loads(report.read_text())
+    assert interleaved["after"] == [r["after"][i] for i in (0, 2, 1)]
+    assert interleaved["raster_passes"] == r["raster_passes"]
     manifest.write_text(json.dumps(dict(views=views[:2])))
     assert evaluate("train_only", fit(12)) == fitted
     # Deferred voxelisation must still honour the fitted part's pitch.

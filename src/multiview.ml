@@ -445,22 +445,38 @@ let fit ~steps ~strength (m:Mesh.mesh) views =
     Array.for_all (fun p ->
       let z = dot v.cam.fwd (sub p v.cam.pos) in
       z>1e-6 && Float.is_finite z) vs in
-  let measure_all ?surface ?anchor vs cameras =
+  (* A candidate's scoring pass can also collect the residuals for
+     its next iteration. Each trial gets its own accumulator so a
+     rejected step cannot leak updates into an accepted one. *)
+  let passes = ref 0 in
+  let measure_all ~collect vs cameras =
     let packed = Gaussian.raster_vertices vs in
-    List.map (fun v ->
+    let update = if collect then Some (displacement vs tris) else None in
+    let results = List.map (fun v ->
       if not (visible vs v) then fail "view %s: mesh crosses camera plane" v.name;
-      v, measure ?surface ?anchor vs tris packed faces v) cameras in
+      incr passes;
+      let score = match update with
+        | Some (surface,anchor,_) when not v.holdout ->
+            measure ~surface ~anchor vs tris packed faces v
+        | _ -> measure vs tris packed faces v in
+      v,score) cameras in
+    results,Option.map (fun (_,_,finish) -> finish) update in
   let training results = List.filter (fun (v,_) -> not v.holdout) results in
   let objective ms = mean (loss diag) ms in
   let usable (v,ms) =
     Float.is_finite (loss diag (v,ms)) && (v.depth=None || ms.depth_n>0) in
-  let before = measure_all m.verts views in
+  let aligning = List.exists (fun v -> v.align_px>0) train in
+  let before,first = measure_all ~collect:(steps>0 && not aligning) m.verts views in
   let packed = lazy (Gaussian.raster_vertices m.verts) in
   let registered,offsets = List.split (List.map (fun ((v,_) as start) ->
     if v.holdout || v.align_px=0 then start,(0,0) else
-    let moved,shift = register (Lazy.force packed) faces v in
+    let moved,shift =
+      incr passes;
+      register (Lazy.force packed) faces v in
     if shift=(0,0) then start,shift else
-    let candidate = moved,measure m.verts tris (Lazy.force packed) faces moved in
+    let candidate =
+      incr passes;
+      moved,measure m.verts tris (Lazy.force packed) faces moved in
     if usable candidate && (not (usable start) || loss diag candidate < loss diag start)
     then candidate,shift else start,(0,0)) before) in
   let views = List.map fst registered in
@@ -477,28 +493,45 @@ let fit ~steps ~strength (m:Mesh.mesh) views =
     && Array.for_all2 (fun old tri ->
       let n = face_vector vs tri in
       len2 old = 0. || dot old n > 0.01 *. len2 old) original tris in
-  let rec loop step vs score history =
-    if step=steps || score<=1e-12 then vs,step,history else
-    let surface,anchor,finish = displacement vs tris in
-    ignore (measure_all ~surface ~anchor vs train);
-    let delta = finish () in
+  let rec loop step vs measurements update score history =
+    let stop () = vs,step,history,measurements in
+    if step=steps || score<=1e-12 then stop () else
+    let delta = match update with
+      | Some finish -> finish ()
+      | None ->
+          (* The first pass of an alignment run used the original
+             cameras. Build residuals only for the chosen cameras. *)
+          let _,finish = measure_all ~collect:true vs train in
+          (Option.get finish) () in
     let rec try_step attempt amount =
-      if attempt=5 then vs,step,history else
+      if attempt=5 then stop () else
       let trial = Array.mapi (fun i p ->
         let d = delta.(i) in
         let cap = 0.025 *. diag in
         add p (mul d (amount *. cap /. max cap (len d)))) vs in
-      let next =
-        if not (valid trial) then infinity else
-        let ms = measure_all trial train in
-        if List.for_all usable ms then objective ms else infinity in
+      let retry () = try_step (attempt+1) (amount *. 0.5) in
+      if not (valid trial) then retry () else
+      let ms,next_update = measure_all ~collect:(step+1<steps) trial train in
+      let next = if List.for_all usable ms then objective ms else infinity in
       if next < score -. 1e-12 then
-        loop (step+1) trial next (next::history)
-      else try_step (attempt+1) (amount *. 0.5)
+        loop (step+1) trial ms next_update next (next::history)
+      else retry ()
     in try_step 0 strength in
   let start = objective initial in
-  let verts,accepted,history = loop 0 m.verts start [start] in
-  let after = if accepted=0 then registered else measure_all verts views in
+  let verts,accepted,history,last = loop 0 m.verts initial first start [start] in
+  (* Keep manifest order even if names repeat or holdouts are interleaved. *)
+  let after =
+    if accepted=0 then registered else
+    let held = List.filter (fun v -> v.holdout) views in
+    let held_out = if held=[] then [] else fst (measure_all ~collect:false verts held) in
+    let rec merge results held_out = function
+      | [] -> []
+      | v::rest ->
+          match v.holdout,results,held_out with
+          | true,_,h::hs -> h :: merge results hs rest
+          | false,t::ts,_ -> t :: merge ts held_out rest
+          | _ -> fail "inconsistent training and holdout measurements" in
+    merge last held_out views in
   let summary results =
     let all = training results in
     mean (fun (_,ms) -> ms.contour.iou) all in
@@ -515,7 +548,7 @@ let fit ~steps ~strength (m:Mesh.mesh) views =
               "camera_look",J.Array [number target.x;number target.y;number target.z];
               "iou",number ms.contour.iou]) registered offsets in
   let report = J.Object [
-    "registration",J.Array alignments;
+    "raster_passes",count !passes; "registration",J.Array alignments;
     "train_iou_registered",number (summary registered);
     "holdout_iou_before",held before; "holdout_iou_after",held after;
     "train",count (List.length train); "holdout",count (List.length views - List.length train);
@@ -526,7 +559,7 @@ let fit ~steps ~strength (m:Mesh.mesh) views =
       "multiview: train=%d holdout=%d accepted=%d/%d IoU=%.6f->%.6f loss=%.6g->%.6g"
       (List.length train) (List.length views - List.length train)
       accepted steps a b start (List.hd history) in
-  let msg = if List.exists (fun v -> v.align_px>0 && not v.holdout) views
+  let msg = if aligning
     then msg ^ Printf.sprintf " registered_iou=%.6f" (summary registered)
     else msg in
   (if accepted=0 then m else {m with verts}), report, msg
