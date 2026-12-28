@@ -325,3 +325,27 @@ skin IoU, eye/brow measured errors, plaster sheet.
   largish, face longish/masculine, ponytail slab with bare
   core at back, nape/jaw skin flap spikes; not at 95 gate,
   not complete.
+
+## 2026-12-29 night 12: flattened crown, cap strand texture, hairline ring only
+- Crown flattened/narrowed: cap R (0.089,0.100,0.106) ->
+  (0.0885,0.100,0.104), centre z 0.060 -> 0.062, plus x/y
+  taper above z 0.08 (x -3%, y -2% at top; ear-level sides
+  untouched). First attempt (R 0.088/0.099/0.103, taper
+  5.5%/4%) let scalp poke through the front crown, seen in
+  render and reverted to the values above; re-render clean.
+- Strand bundles now hairline ring only: 900 bundles rooted
+  at the hairline, running 30-48% of the way to the gather
+  and tapering out (was 800 full-length to gather + ponytail
+  coat). Ponytail core back to 0.95 radius (was 0.8 under
+  strand coat), textured like the cap.
+- Cap diffuse is a procedural strand texture, not flat
+  colour: dense azimuth strand lines (260 rad^-1, phase
+  drifting with height + two low-freq waves), second octave,
+  anisotropic highlight band across the crown modulated by
+  the strand phase.
+- Validator 0 warn at anchor W 0.1504; auto W 1 warn
+  (lip_closure_recess, pre-existing). IoU train 0.8079 /
+  holdout 0.8232 (params unchanged, assembly/render only).
+- Residuals: crown silhouette still somewhat beanie-like,
+  forehead largish, face longish/masculine, ponytail slab,
+  nape/jaw skin flap spikes; not at 95 gate, not complete.

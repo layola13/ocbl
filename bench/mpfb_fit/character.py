@@ -68,7 +68,7 @@ def tube(points, radii, seg=14, squash_y=0.7):
                       (j + 1) * seg + (i + 1) % seg, (j + 1) * seg + i])
     return V, F
 
-CAP_C = np.array([0, -0.042, 0.060]); CAP_R = np.array([0.089, 0.100, 0.106])
+CAP_C = np.array([0, -0.042, 0.062]); CAP_R = np.array([0.0885, 0.100, 0.104])
 
 def hairline_z(d):
     # hairline by azimuth: front high, sides above ear, back low.
@@ -97,6 +97,13 @@ def cap_point(d, lift=0.0):
     temple = np.exp(-((abs(d[0]) - 0.78) / 0.28) ** 2) \
         * max(0.0, -d[1]) * np.clip((0.11 - p[2]) / 0.09, 0, 1)
     p[0] *= 1 + 0.055 * temple
+    # flatten/narrow the crown: full-width dome read as a beanie;
+    # taper x/y above z 0.08 (ear-level sides untouched), top
+    # stays ~1mm over the scalp dome (skin top fitted 0.1458,
+    # cap top fitted ~0.1468)
+    taper = np.clip((p[2] - 0.08) / 0.085, 0, 1)
+    p[0] *= 1 - 0.030 * taper
+    p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.02 * taper)
     return p
 
 def hair_cap():
@@ -137,16 +144,16 @@ def pony_centre(t):
                      np.interp(t, tt, PONY_CTRL[:, 2])]), \
         float(np.interp(t, tt, PONY_RAD))
 
-def hair_strands(xf, sc, n=800, seed=20261229):
-    """Strand-bundle assembly: 800 fine tapered tubes (r halved
-    vs the first 400-bundle pass, whose grooves read as slicked-
-    back ribs) rooted at the hairline (tips irregularly past the
-    cap edge, so the smooth beanie rim disappears) or on the
-    scalp, side-part swept diagonally over the cap surface to
-    the ponytail gather, then coating the ponytail core down to
-    varying lengths.  Per-bundle radius and shade vary in a
-    compressed shade range; 4 shade groups hair_s1..s4
-    (validator and renderer treat hair* as assembly, not skin)."""
+def hair_strands(xf, sc, n=900, seed=20261229):
+    """Strand-bundle assembly, hairline ring only: 900 fine
+    tapered tubes rooted at the hairline (tips irregularly past
+    the cap edge, so the smooth beanie rim disappears), running
+    only the first ~1/3 of the way toward the gather and
+    tapering out; the crown itself is the cap shell with a
+    procedural strand texture in the renderer (full-length
+    bundles over the crown added volume and read as a beanie).
+    4 shade groups hair_s1..s4 (validator and renderer treat
+    hair* as assembly, not skin)."""
     rng = np.random.default_rng(seed)
     # hairline phi per azimuth (scan cap surface vs hairline_z)
     ths = np.linspace(-np.pi, np.pi, 721); phi_h = np.full(721, np.pi)
@@ -170,7 +177,7 @@ def hair_strands(xf, sc, n=800, seed=20261229):
         else:
             th = rng.uniform(-np.pi, np.pi)
         ph = float(np.interp(th, ths, phi_h))
-        if rng.random() < 0.72:   # rooted at the hairline edge
+        if True:   # rooted at the hairline edge (ring only)
             # tips irregular along the curve: smooth per-azimuth
             # wave (clusters of longer/shorter tips) + per-strand
             # jitter, so the edge reads as hair, not a cut rim
@@ -200,8 +207,9 @@ def hair_strands(xf, sc, n=800, seed=20261229):
             else np.array([1.0, 0, 0])
         r0 = rng.uniform(0.0008, 0.0013)
         pts, radii = [], []
+        t_max = rng.uniform(0.30, 0.48)  # ring only, not to gather
         for j in range(k1 + 1):
-            t = j / k1
+            t = t_max * j / k1
             if ang < 1e-6:
                 d = d0.copy()
             else:
@@ -216,19 +224,7 @@ def hair_strands(xf, sc, n=800, seed=20261229):
             d = np.array([ca * d[0] - sa * d[1],
                           sa * d[0] + ca * d[1], d[2]])
             pts.append(cap_point(d, lift * (0.35 + 0.65 * t)))
-            radii.append(r0 * min(1.0, 0.65 + 0.20 * j))
-        # coat the ponytail: offset ramps out from the gather,
-        # strand ends at varying length -> tapered silhouette
-        oa = rng.uniform(0, 2 * np.pi)
-        odir = np.array([np.cos(oa), np.sin(oa), rng.uniform(-0.2, 0.2)])  # x-y cross-section
-        odir /= np.linalg.norm(odir)
-        ofrac, t_end, k2 = rng.uniform(0.45, 0.95), rng.uniform(0.45, 1.0), 6
-        for j in range(1, k2 + 1):
-            t = t_end * j / k2
-            cen, rp = pony_centre(t)
-            ramp = min(1.0, j / (k2 / 2))
-            pts.append(cen + odir * (rp * ofrac * ramp))
-            radii.append(r0 * (1 - 0.62 * (j / k2) ** 1.6))
+            radii.append(r0 * min(1.0, 0.65 + 0.20 * j) * (1 - 0.55 * (j / k1) ** 2))
         V, F = tube([xf(p) for p in pts], [r * sc for r in radii],
                     seg=5, squash_y=0.75)
         si = int(rng.choice(4, p=[0.30, 0.35, 0.25, 0.10]))
@@ -522,14 +518,14 @@ def main():
                 _pf.append([_j * 13 + _i, _j * 13 + _i + 1,
                             (_j + 1) * 13 + _i + 1, (_j + 1) * 13 + _i])
         parts.append(("hair", np.array(_pv), _pf, (0.150, 0.117, 0.092)))
-    # dark cap under-layer + strand bundles over it (the bundles
-    # break the smooth beanie edge); ponytail core shrunk x0.8
-    # so the strands form its outer surface
+    # cap shell (strand texture in renderer) + hairline strand
+    # ring breaking the smooth edge; ponytail core near-full
+    # radius, textured like the cap
     hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv])
     parts.append(("hair", hv, hf, (0.150, 0.117, 0.092)))
     _tt = np.linspace(0, 1, 17)
     pts = [pony_centre(t)[0] for t in _tt]
-    _rad = [pony_centre(t)[1] * 0.8 for t in _tt]
+    _rad = [pony_centre(t)[1] * 0.95 for t in _tt]
     tv, tf = tube([xf(q) for q in pts], [r * sc for r in _rad], seg=20)
     parts.append(("hair", tv, tf, (0.145, 0.113, 0.089)))
     parts.extend(hair_strands(xf, sc))

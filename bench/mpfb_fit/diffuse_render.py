@@ -165,10 +165,18 @@ def render(parts, yaw, W=480, H=600, textured=True):
                     pos = (a[..., None] * V[idx[0]] + b[..., None] * V[idx[1]] +
                            cc[..., None] * V[idx[2]])
                     az = np.arctan2(pos[..., 0], -(pos[..., 1] + 0.04))
-                    stripe = 0.96 + 0.04 * np.sin(az * 150 + pos[..., 2] * 110
-                                                  + 2.0 * np.sin(az * 29 + pos[..., 2] * 60))
-                    fine = 0.985 + 0.015 * np.sin(az * 420 - pos[..., 2] * 260)
-                    band = np.exp(-((pos[..., 2] - 0.085) / 0.05) ** 2) * 0.22
+                    # dense strand texture along the flow (azimuth
+                    # lines swept back, phase drifting with height
+                    # and a low-freq wave so lines are not ruler-
+                    # straight); two octaves + per-strand jitter
+                    ph = az * 260 + pos[..., 2] * 190 \
+                        + 3.0 * np.sin(az * 23 + pos[..., 2] * 55) \
+                        + 1.2 * np.sin(az * 61 - pos[..., 2] * 90)
+                    stripe = 0.90 + 0.10 * np.sin(ph)
+                    fine = 0.94 + 0.06 * np.sin(ph * 2.7 + 1.3)
+                    # anisotropic highlight band across the crown
+                    band = np.exp(-((pos[..., 2] - 0.095) / 0.045) ** 2) \
+                        * (0.30 + 0.10 * np.sin(ph))
                     base = np.array(COL["hair"]) * 1.12
                     col = base * (stripe * fine)[..., None] + band[..., None] * \
                         np.array([0.16, 0.12, 0.09])
