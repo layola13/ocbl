@@ -2983,6 +2983,7 @@ static TK_TARGET v3 tk_shadow(const tk_scene *s, v3 o, v3 d,
 static TK_TARGET int ray_hair(const double *sg, v3 o, v3 d,
                               double *t_out, double *u_out,
                               double *h_out);
+#if TK_X86
 /* hair quad lanes: upstream touch() verbatim in f64x4 (d unit):
  * s = clamp((e-b*f)/(c-b*b),0,1), tt = s*b-f, q = w+d*tt-e1*s,
  * ok = q2<r*r && tt>2r && tt<bound, h = -sign((d x e1).q)*|q|/r.
@@ -3147,6 +3148,24 @@ static TK_TARGET __attribute__((always_inline)) int tk_shadow_hair(const tk_scen
   }
   return 0;
 }
+#else
+/* P2-9: scalar stubs so aarch64 builds without the AVX2
+   hair intersection; caps gate keeps the kernel off there,
+   the OCaml renderer handles hair. */
+static int intersect_hair(const tk_scene *s, v3 o, v3 d,
+                          double tmax, double *t_out,
+                          int *idx_out, double *u_out,
+                          double *h_out) {
+  (void)s; (void)o; (void)d; (void)tmax;
+  (void)t_out; (void)idx_out; (void)u_out; (void)h_out;
+  return 0;
+}
+static int tk_shadow_hair(const tk_scene *s, v3 o, v3 d,
+                          double tmax, v3 *tr) {
+  (void)s; (void)o; (void)d; (void)tmax; (void)tr;
+  return 0;
+}
+#endif
 /* upstream shadow(): opaque ground blocks outright; then the
  * mesh walk and the hair walk multiply one transmittance, and
  * either blocking returns zero */

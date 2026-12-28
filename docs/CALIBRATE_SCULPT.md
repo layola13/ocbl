@@ -9,7 +9,7 @@ OCaml modules (pure, no dependencies), wired into `build.sh`
   orthographic projection of a triangle soup (front/side/top/
   custom basis; auto-framed or fixed-bounds — fixed bounds make
   absolute scale identifiable), contour metrics (IoU, symmetric
-  chamfer, Hausdorff via exact boundary searches), bounded
+  chamfer, Hausdorff via distance transform), bounded
   Nelder-Mead parameter adjustment (multi-view score = sum of
   per-view scores), surface projection onto a triangle soup
   (grid-accelerated closest point + barycentric), plane and
@@ -41,11 +41,6 @@ Build demos:
     cd /tmp/x && ocamlopt -o calibrate_demo unix.cmxa \
       calibrate.ml calibrate_demo.ml
     ocamlopt -o sculpt_demo calibrate.ml sculpt.ml sculpt_demo.ml
-
-## Multi-view geometry correction
-
-See [Multi-view checks and mesh fitting](MULTIVIEW.md) for
-`bob compare`, `multiview()`, camera JSON and the CPU geometry probes.
 
 ## Clay workflow in .pipe + knife carving
 

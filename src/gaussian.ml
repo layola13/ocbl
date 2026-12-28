@@ -904,30 +904,28 @@ let render g cam ~w ~h ~bg ~threads =
   render_into g cam ~w ~h ~bg ~threads ~img ~depth:[||] ~tol:0.;
   img
 
-(* Pack the topology once per fit; vertices once per trial, shared
-   across all cameras. Mesh previews retain their existing API. *)
-let raster_faces tris =
-  let faces = Array.make (Array.length tris * 3) 0 in
-  Array.iteri (fun i (a,b,c) ->
-    faces.(3*i) <- a; faces.(3*i+1) <- b; faces.(3*i+2) <- c) tris;
-  faces
-
-let raster_vertices vertices =
-  let verts = Array.make (Array.length vertices * 3) 0. in
-  Array.iteri (fun i v ->
-    verts.(i * 3) <- v.x; verts.(i * 3 + 1) <- v.y;
-    verts.(i * 3 + 2) <- v.z) vertices;
-  verts
-
-(* In geometry mode (no colours), the image holds native uint32
-   triangle indices + 1, zero for background, instead of RGBA. *)
-let raster_buffers verts faces colours cam ~w ~h ~bg =
-  if w <= 0 || h <= 0 || w > 16384 || h > 16384
-     || Array.length faces mod 3 <> 0
-     || (Array.length colours <> 0 && Array.length colours <> Array.length faces)
-  then invalid_arg "invalid raster dimensions or colours";
+(* flat-shaded mesh raster with depth, for mesh/hybrid
+   preview and as the differential baseline.  Colour per
+   tri from colour_fn, lambert vs camera; the pixel loop
+   is the C kernel (phase 1 OCaml loop was the hybrid
+   bottleneck), same projection/shading arithmetic. *)
+let raster_mesh (m : Mesh.mesh) cam ~w ~h ~bg ~colour_fn =
   let img = Bytes.make (w * h * 4) '\000' in
   let depth = Array.make (w * h) 1e30 in
+  let tris = tris_of_mesh m in
+  let nt = Array.length tris in
+  let verts = Array.make (Array.length m.Mesh.verts * 3) 0. in
+  Array.iteri (fun i v ->
+    verts.(i * 3) <- v.x; verts.(i * 3 + 1) <- v.y;
+    verts.(i * 3 + 2) <- v.z) m.Mesh.verts;
+  let faces = Array.make (nt * 3) 0 in
+  let colours = Array.make (nt * 3) 0. in
+  Array.iteri (fun ti (a, b, c) ->
+    faces.(ti * 3) <- a; faces.(ti * 3 + 1) <- b;
+    faces.(ti * 3 + 2) <- c;
+    let col = colour_fn ti in
+    colours.(ti * 3) <- col.x; colours.(ti * 3 + 1) <- col.y;
+    colours.(ti * 3 + 2) <- col.z) tris;
   let par = [| cam.pos.x; cam.pos.y; cam.pos.z;
                cam.right.x; cam.right.y; cam.right.z;
                cam.up.x; cam.up.y; cam.up.z;
@@ -937,21 +935,6 @@ let raster_buffers verts faces colours cam ~w ~h ~bg =
   raster_kernel verts faces colours par img depth w h;
   (img, depth)
 
-
-(* flat-shaded mesh raster with depth, for mesh/hybrid
-   preview and as the differential baseline.  Colour per
-   tri from colour_fn, lambert vs camera; the pixel loop
-   is the C kernel (phase 1 OCaml loop was the hybrid
-   bottleneck), same projection/shading arithmetic. *)
-let raster_mesh (m : Mesh.mesh) cam ~w ~h ~bg ~colour_fn =
-  let tris = tris_of_mesh m in
-  let colours = Array.make (Array.length tris * 3) 0. in
-  Array.iteri (fun ti _ ->
-    let col = colour_fn ti in
-    colours.(ti * 3) <- col.x; colours.(ti * 3 + 1) <- col.y;
-    colours.(ti * 3 + 2) <- col.z) tris;
-  raster_buffers (raster_vertices m.Mesh.verts) (raster_faces tris)
-    colours cam ~w ~h ~bg
 
 (* ---- multi-view colour optimisation (phase 3) ----
    Known geometry + known cameras: fit SH coefficients

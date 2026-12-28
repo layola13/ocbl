@@ -973,7 +973,7 @@ let explain_suffix () =
    pair counting as one edit. *)
 let spec_names = lazy (
   String.split_on_char ' '
-    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve")
+    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align")
 let known_names = lazy (
   Lazy.force spec_names @ String.split_on_char ' '
     "abs acos asin atan atan2 bbox chamfer2d check connected ease ellipse2d exp flick float floor keys len light linspace log max min noise offset2d photo pivot pow range rect2d regpoly2d round scale scatter section section_area section_loops size_x size_y size_z slot2d sqrt str subdivide sum tan union2d volume zip")
@@ -1184,20 +1184,8 @@ let mirror_cache : (Mesh.mesh * string * Mesh.mesh) list ref =
    the SDF field instead of re-voxelising the mesh every
    step (that round trip was seconds per step and eroded
    thin relief a fraction of a cell each time) *)
-type clay_cache_entry = {
-  pitch : float;
-  bounds : vec * vec;
-  field : Sculpt.field Lazy.t;
-}
-let clay_field_cache : (Mesh.mesh * clay_cache_entry) list ref = ref []
-let remember_clay m pitch ((x,y,z) as origin) (nx,ny,nz) field =
-  let last a n = a +. float (n-1) *. pitch in
-  let bounds = origin,(last x nx, last y ny, last z nz) in
-  let previous = List.filter (fun (m0,_) -> m0 != m) !clay_field_cache in
-  clay_field_cache := (m,{pitch; bounds; field}) ::
-    List.filteri (fun i _ -> i<63) previous
-let remember_ready m (f:Sculpt.field) =
-  remember_clay m f.cell f.origin (f.nx,f.ny,f.nz) (Lazy.from_val f)
+let clay_field_cache : (Mesh.mesh * Sculpt.field) list ref =
+  ref []
 (* sheet() mesh memo by rows identity + thickness + wrap:
    sheet(rows=_leaf) likewise rebuilds the same mesh per
    frame (its input list identity is stable via the static
@@ -1973,7 +1961,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       n "clump"; n "curl"; n "jitter"; n "export"],
      ["length"; "density"; "thick"; "thickness"; "lift";
       "clump"; "curl"; "jitter"; "export"; "lie"; "color"; "tip"]);
-    ("remesh", [n "size"], ["size"; "voxel_size"]);
+    ("remesh", [n "size"], ["size"; "voxel_size"; "max_genus"]);
     ("clay", [s "shape"], shape_kw @ ["shape"; "size"; "r"; "cell"; "at"]);
     ("sculpt", [s "brush"],
      ["brush"; "at"; "to"; "r"; "radius"; "strength"; "blend"; "cell";
@@ -1990,7 +1978,16 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("gaussian_optimize", [s "path"],
      ["path"; "rounds"; "lr"; "threads"]);
     ("load_gaussian", [s "path"], ["path"]);
-    ("multiview", [s "path"], ["path"; "steps"; "strength"; "report"; "cell"]);
+    ("isphere", [n "r"], ["r"; "at"; "cell"]);
+    ("ibox", [a "size"], ["size"; "at"; "cell"]);
+    ("icapsule", [a "a"; a "b"; n "r"], ["a"; "b"; "r"; "cell"]);
+    ("iellipsoid", [a "size"], ["size"; "at"; "cell"]);
+    ("smin", [p "b"; n "k"], ["k"; "cell"]);
+    ("smax", [p "b"; n "k"], ["k"; "cell"]);
+    ("csg_fit", [s "path"], ["path"; "cell"; "spheres"; "min_radius"]);
+    ("multiview", [s "path"], ["path"; "steps"; "align"; "shade"]);
+    ("mv_score", [s "path"], ["path"]);
+    ("mv_align", [s "path"], ["path"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
       "scale"]);
@@ -2245,7 +2242,7 @@ let validate_args ~pipe name (args, kwargs) =
         if not pipe
            && List.mem name ["bevel"; "fillet"; "smooth"; "flat";
                              "sculpt"; "carve"; "clay";
-                             "heightmap"; "texture"; "multiview";
+                             "heightmap"; "texture";
                              "gaussian"; "gaussian_save";
                              "gaussian_preview"; "gaussian_lowpoly";
                              "gaussian_follow";
@@ -3107,12 +3104,17 @@ and clay_part_of_field p f =
   if m.Mesh.faces = [] then
     failwith (pos_str !call_at
               ^ ": clay: the tool removed the whole part");
-  remember_ready m f;
+  clay_field_cache := (m, f)
+    :: List.filter (fun (m0, _) -> not (m0 == m))
+         !clay_field_cache;
+  if List.length !clay_field_cache > 64 then
+    clay_field_cache := List.filteri (fun i _ -> i < 64)
+      !clay_field_cache;
   part_with_mesh_soup
     { p with sdf = (fun pt -> Sculpt.sample f pt);
              inst_src = None; skin = []; skin_bind = None }
     m None
-and clay_field_of_part ?expand op p kwargs =
+and clay_field_of_part ?expand ?brush_radius op p kwargs =
   match p.mesh with
   | None | Some { Mesh.faces = []; _ } ->
       failwith (Printf.sprintf
@@ -3125,21 +3127,35 @@ and clay_field_of_part ?expand op p kwargs =
          An explicit cell= still wins. *)
       let prior = List.find_opt
           (fun (m0, _) -> m0 == m) !clay_field_cache in
+      (* P0-1: first-conversion default cell follows the
+         brush (r/4), not the whole part size; an existing
+         clay cell is still inherited (P0-A) and explicit
+         cell= still wins. *)
       let default_cell = match op, prior with
-        | ("sculpt" | "carve"), Some (_, entry) -> entry.pitch
+        | ("sculpt" | "carve"), Some (_, f) -> f.Sculpt.cell
+        | ("sculpt" | "carve"), None ->
+            (match brush_radius with
+             | Some r when r > 0. -> min (diag /. 72.) (r /. 4.)
+             | _ -> diag /. 72.)
         | _ -> diag /. 72. in
       let cell = kwnum kwargs "cell" default_cell in
       if not (cell > 0. && Float.is_finite cell) then
         failwith (Printf.sprintf
           "%s: %s: cell must be above 0" (pos_str !call_at) op);
       let cached = match prior with
-        | Some (_, entry) when abs_float (entry.pitch -. cell) < cell *. 0.001 ->
-            let (ox,oy,oz),(hx,hy,hz) = entry.bounds in
+        | Some (_, f) when abs_float (f.Sculpt.cell -. cell)
+                           < cell *. 0.001 ->
+            let (ox, oy, oz) = f.Sculpt.origin in
+            let hi = (ox +. float_of_int (f.Sculpt.nx - 1) *. cell,
+                      oy +. float_of_int (f.Sculpt.ny - 1) *. cell,
+                      oz +. float_of_int (f.Sculpt.nz - 1) *. cell) in
             (match expand with
-             | Some ((ax,ay,az),(bx,by,bz))
-               when ax < ox || ay < oy || az < oz ||
-                    bx > hx || by > hy || bz > hz -> None
-             | _ -> Some (Lazy.force entry.field))
+             | None -> Some f
+             | Some ((ax, ay, az), (bx, by, bz)) ->
+                 let (hx, hy, hz) = hi in
+                 if ax >= ox && ay >= oy && az >= oz
+                    && bx <= hx && by <= hy && bz <= hz
+                 then Some f else None)
         | _ -> None in
       (match cached with
        | Some f -> Sculpt.copy f
@@ -3239,8 +3255,8 @@ and clay_apply op p args kwargs =
              | Some m ->
                  (match List.find_opt
                     (fun (m0, _) -> m0 == m) !clay_field_cache with
-                  | Some (_, entry) ->
-                      abs_float (entry.pitch -. c) < c *. 0.001
+                  | Some (_, f) ->
+                      abs_float (f.Sculpt.cell -. c) < c *. 0.001
                   | None -> false)
              | None -> false)
         | _ -> failwith (Printf.sprintf
@@ -3261,7 +3277,24 @@ and clay_apply op p args kwargs =
     (Array.init 3 (fun i ->
        List.fold_left (fun m q -> max m (comp i q)) (-1e30) pts +. reach)
      |> fun v -> (v.(0), v.(1), v.(2))) in
-  let f = clay_field_of_part ~expand op p kwargs in
+  let brush_r = if op = "sculpt" then radius
+                else max width (max depth radius) in
+  (* P0-1: when the whole-part grid at this cell would be
+     too large, edit a narrow-band local field over the
+     brush bbox (+margin) and stitch the extracted patch
+     back into the original mesh. *)
+  let cell_req = match kw kwargs "cell" VNone with
+    | VNum c -> Some c | _ -> None in
+  let local_cell =
+    match p.mesh, cell_req with
+    | Some m, Some c when c > 0. ->
+        let (lo, hi) = Mesh.bbox m in
+        let span = Math.sub hi lo in
+        let cells = (span.Math.x /. c) *. (span.Math.y /. c)
+                    *. (span.Math.z /. c) in
+        if cells > 2_000_000. then Some c else None
+    | _ -> None in
+  let apply_tools f =
   (try
      List.iter (fun sgn ->
      let at = refl sgn at and a = refl sgn a and b = refl sgn b
@@ -3305,9 +3338,179 @@ and clay_apply op p args kwargs =
                 (pos_str !call_at))
      end) variants
    with Invalid_argument msg ->
-     failwith (pos_str !call_at ^ ": " ^ msg));
-  VPart (clay_part_of_field p f)
+     failwith (pos_str !call_at ^ ": " ^ msg)) in
+  let apply_tools_sparse f =
+  (try
+     List.iter (fun sgn ->
+     let at = refl sgn at and a = refl sgn a and b = refl sgn b
+     and normal = refl sgn normal in
+     if op = "sculpt" then begin
+       let brush = match tool with
+         | "add" -> Sculpt.Add blend
+         | "subtract" | "sub" -> Sculpt.Subtract blend
+         | "smooth" -> Sculpt.Smooth strength
+         | "pinch" -> Sculpt.Pinch strength
+         | _ -> failwith (Printf.sprintf
+                  "%s: sculpt: brush must be add, subtract, smooth or pinch"
+                  (pos_str !call_at)) in
+       if kw kwargs "to" VNone <> VNone
+          || kw kwargs "b" VNone <> VNone
+       then Sculpt.sparse_stroke f brush ~a ~b ~radius ~strength
+       else Sculpt.sparse_brush f brush ~centre:at ~radius ~strength
+     end else begin
+       match tool with
+       | "knife" ->
+           Sculpt.sparse_carve_knife f ~a ~b ~normal ~width ~depth
+             ~soft ()
+       | "gouge" ->
+           Sculpt.sparse_carve_gouge f ~a ~b ~normal ~radius ~depth
+             ~soft ()
+       | "chisel" ->
+           Sculpt.sparse_carve_chisel f ~point:at ~normal
+             ~dir:(refl sgn dir0)
+             ~width ~length:(kwnum kwargs "length" (width *. 2.))
+             ~depth ~soft ()
+       | "facet" ->
+           let radius =
+             if kw kwargs "radius" VNone <> VNone
+                || kw kwargs "r" VNone <> VNone
+             then Some radius else None in
+           Sculpt.sparse_carve_facet f ~point:at ~normal ?radius ~soft ()
+       | "crease" ->
+           Sculpt.sparse_carve_crease f ~a ~b ~width ~strength
+       | _ -> failwith (Printf.sprintf
+                "%s: carve: tool must be knife, gouge, chisel, facet or crease"
+                (pos_str !call_at))
+     end) variants
+   with Invalid_argument msg ->
+     failwith (pos_str !call_at ^ ": " ^ msg)) in
+  (match local_cell, p.mesh with
+   | Some cell, Some m ->
+       (* sparse narrow-band shared grid over the whole part:
+          only surface blocks stored, extraction is one shell,
+          no weld seam *)
+       let f = (try Sculpt.sparse_of_tris (clay_tris_of_mesh m) ~cell
+                with Invalid_argument msg ->
+                  failwith (pos_str !call_at ^ ": " ^ msg)) in
+       apply_tools_sparse f;
+       let tris = Sculpt.sparse_extract f in
+       let nv = Array.length tris / 9 in
+       let verts = Array.init (nv * 3) (fun i ->
+         Math.v3 tris.(i * 3) tris.(i * 3 + 1) tris.(i * 3 + 2)) in
+       let faces = List.init nv (fun i ->
+         [i * 3; i * 3 + 1; i * 3 + 2]) in
+       let merged = Mesh.weld { Mesh.verts; faces } (cell *. 0.01) in
+       if merged.Mesh.faces = [] then
+         failwith (pos_str !call_at
+                   ^ ": clay: the tool removed the whole part");
+       scene.log <- scene.log @ [Printf.sprintf
+         "%s sparse: cell %.4g blocks %d (whole part too large)"
+         op cell (Sculpt.sparse_block_count f)];
+       VPart (part_with_mesh_soup
+                { p with sdf = (fun pt -> Sculpt.sparse_sample f pt);
+                         inst_src = None; skin = [];
+                         skin_bind = None }
+                merged None)
+   | _ ->
+       let f = clay_field_of_part ~expand ~brush_radius:brush_r
+           op p kwargs in
+       apply_tools f;
+       VPart (clay_part_of_field p f))
   end
+(* ---- implicit CSG + multiview (src/implicit.ml) ---- *)
+and implicit_part_of_tree tree cell =
+  let (lo, hi) = Implicit.bbox tree in
+  let diag = Math.len (Math.sub hi lo) in
+  let cell = if cell > 0. then cell else diag /. 96. in
+  let compiled = Implicit.compile tree in
+  let mesh = (try Implicit.to_mesh tree ~cell
+              with Invalid_argument msg ->
+                failwith (pos_str !call_at ^ ": " ^ msg)) in
+  match mk_part (fun (x, y, z) ->
+          Implicit.eval_c compiled (Math.v3 x y z)) with
+  | VPart p -> VPart { p with mesh = Some mesh }
+  | v -> v
+and implicit_prim op args kwargs =
+  let at = clay_vec kwargs "at" (0., 0., 0.) in
+  let (ax, ay, az) = at in
+  let centre = Math.v3 ax ay az in
+  let cell = kwnum kwargs "cell" 0. in
+  let tree = match op with
+    | "isphere" ->
+        let r = match args with VNum r :: _ -> r
+          | _ -> kwnum kwargs "r" 0.1 in
+        Implicit.Prim (Implicit.Sphere (centre, r))
+    | "ibox" ->
+        let (sx, sy, sz) = clay_vec kwargs "size" (0.2, 0.2, 0.2) in
+        Implicit.Prim (Implicit.Box (centre,
+          Math.v3 (sx *. 0.5) (sy *. 0.5) (sz *. 0.5)))
+    | "icapsule" ->
+        let (ax2, ay2, az2) = clay_vec kwargs "a" (0., 0., -0.1) in
+        let (bx, by, bz) = clay_vec kwargs "b" (0., 0., 0.1) in
+        let r = kwnum kwargs "r" 0.05 in
+        Implicit.Prim (Implicit.Capsule
+          (Math.v3 ax2 ay2 az2, Math.v3 bx by bz, r))
+    | _ ->
+        let (sx, sy, sz) = clay_vec kwargs "size" (0.2, 0.2, 0.2) in
+        Implicit.Prim (Implicit.Ellipsoid (centre,
+          Math.v3 (sx *. 0.5) (sy *. 0.5) (sz *. 0.5))) in
+  implicit_part_of_tree tree cell
+and implicit_apply op p args kwargs =
+  let path = match args with
+    | VStr s :: _ -> s
+    | _ -> (match kw kwargs "path" VNone with
+            | VStr s -> s
+            | _ -> failwith (Printf.sprintf
+                "%s: %s: needs a views.json path"
+                (pos_str !call_at) op)) in
+  let views = (try Implicit.load_views path
+               with Invalid_argument msg ->
+                 failwith (pos_str !call_at ^ ": " ^ msg)) in
+  match p.mesh with
+  | None -> failwith (pos_str !call_at ^ ": " ^ op
+                      ^ ": needs a nonempty part")
+  | Some m ->
+      let tris = clay_tris_of_mesh m in
+      if op = "mv_score" then begin
+        let (tr, ho) = Implicit.score_tris views tris () in
+        scene.log <- scene.log @ [Printf.sprintf
+          "mv_score: train IoU %.4f holdout %.4f shading RMSE %.4f"
+          tr ho (Implicit.shading_rmse views m)];
+        VPart p
+      end else if op = "mv_align" then begin
+        let ((dyaw, dpitch, dscale, dtx, dty), s) =
+          Implicit.align views tris in
+        scene.log <- scene.log @ [Printf.sprintf
+          "mv_align: dyaw %.2f dpitch %.2f dscale %.4f \
+           dtx %.4f dty %.4f train IoU %.4f"
+          dyaw dpitch dscale dtx dty s];
+        VPart p
+      end else begin
+        let steps = int_of_float (kwnum kwargs "steps" 30.) in
+        let do_align = match kw kwargs "align" VNone with
+          | VNum v -> v <> 0. | VStr "true" -> true | _ -> false in
+        let m = if do_align then begin
+            let ((dyaw, dpitch, dscale, dtx, dty), s) =
+              Implicit.align views tris in
+            scene.log <- scene.log @ [Printf.sprintf
+              "multiview align: dyaw %.2f dpitch %.2f dscale %.4f \
+               train IoU %.4f" dyaw dpitch dscale s];
+            (* apply inverse camera offset to the mesh *)
+            { m with Mesh.verts = Array.map (fun q ->
+                let q = Math.sub q views.Implicit.center in
+                let (ix, iy, dep) = Implicit.project
+                    ~yaw:(-. dyaw) ~pitch:(-. dpitch) q in
+                Math.add views.Implicit.center
+                  (Math.v3 (ix /. dscale -. dtx) dep
+                     (iy /. dscale -. dty))) m.Mesh.verts }
+          end else m in
+        let shade = kwnum kwargs "shade" 0.5 in
+        let (m', report) = Implicit.tighten ~shade views m ~steps in
+        scene.log <- scene.log @ [report];
+        VPart (part_with_mesh_soup
+                 { p with inst_src = None; skin = [];
+                          skin_bind = None } m' None)
+      end
 (* ---- gaussian appearance layer (src/gaussian.ml) ----
    part | gaussian(spacing=, opacity=) samples the settled
    mesh into a bound gaussian layer (UV texture colour when
@@ -3578,7 +3781,9 @@ and gauss_apply op p args kwargs =
           (Gaussian.check_string chk)];
         (* register the clay field so sculpt inherits this
            cell (P0-A) and zero-strength stays identity *)
-        remember_ready m f;
+        clay_field_cache := (m, f)
+          :: List.filter (fun (m0, _) -> not (m0 == m))
+               !clay_field_cache;
         VPart (part_with_mesh_soup
                  { p with sdf = (fun pt -> Sculpt.sample f pt);
                           inst_src = None; skin = [];
@@ -3587,62 +3792,6 @@ and gauss_apply op p args kwargs =
     | _ -> failwith ("gaussian: unknown op " ^ op)
   with Invalid_argument msg ->
     failwith (pos_str !call_at ^ ": " ^ msg)
-(* Fit before rigging. Keep face indices and the corner UVs. Rebuild
-   only the clay cache, never extract a second mesh from that field. *)
-and multiview_apply p args kwargs =
-  try
-    let path = match args, kw kwargs "path" VNone with
-      | VStr s :: _, _ | _, VStr s -> s
-      | _ -> failwith "expected a JSON manifest path" in
-    let report_path = match kw kwargs "report" VNone with
-      | VNone -> None
-      | VStr name when name<>"" && name<>path -> Some name
-      | _ -> failwith "report must name a separate output file" in
-    let steps = kwnum kwargs "steps" 0. in
-    if not (Float.is_integer steps && steps>=0. && steps<=100.) then
-      failwith "steps must be an integer in 0..100";
-    let p = settle_part p in
-    let m = match p.mesh with
-      | Some m when m.Mesh.faces <> [] -> m
-      | _ -> failwith "needs a mesh (use gaussian_lowpoly for a splat layer)" in
-    if steps>0. && (p.skin<>[] || p.skin_bind<>None) then
-      failwith "fit the mesh before binding a rig";
-    let views = Multiview.load_views ~decode:load_png
-        ~nv:(Array.length m.Mesh.verts) path in
-    let fitted, report, msg = Multiview.fit ~steps:(int_of_float steps)
-        ~strength:(kwnum kwargs "strength" 0.65) m views in
-    let result =
-      if fitted == m then p else begin
-        let soup = Option.map (fun s -> Mesh.uv_soup_xform m s fitted)
-            (soup_of_part p) in
-        let updated = part_with_mesh_soup {p with inst_src=None} fitted soup in
-        (* Keep the fitted mesh authoritative. Mesh export and Gaussian
-           rebind never sample clay. Check the resolution now, and share
-           one voxelisation between later SDF queries and brush edits. *)
-        let lo,hi = Mesh.bbox fitted in
-        let default_cell =
-          match List.find_opt (fun (m0,_) -> m0==m) !clay_field_cache with
-          | Some (_,entry) -> entry.pitch
-          | None -> Math.len (Math.sub hi lo) /. 72. in
-        let cell = kwnum kwargs "cell" default_cell in
-        let pad = 3. *. cell in
-        let xyz (q:Math.v3) = q.x,q.y,q.z in
-        let dims = Sculpt.grid_dimensions ~lo:(xyz lo) ~hi:(xyz hi) ~cell ~pad in
-        let origin = lo.x -. pad,lo.y -. pad,lo.z -. pad in
-        let field = lazy (Sculpt.field_of_tris (clay_tris_of_mesh fitted)
-                            ~cell ~pad ()) in
-        remember_clay fitted cell origin dims field;
-        {updated with sdf = (fun pt -> Sculpt.sample (Lazy.force field) pt)}
-      end in
-    Option.iter (fun file ->
-      let oc = open_out_bin file in
-      Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () ->
-        output_string oc (Json.to_string_pretty report); output_char oc '\n';
-        close_out oc)) report_path;
-    scene.log <- scene.log @ [msg];
-    VPart result
-  with Failure msg | Invalid_argument msg | Sys_error msg ->
-    failwith (pos_str !call_at ^ ": multiview: " ^ msg)
 (* ---- head unwrap maps: heightmap() / texture() ----
    True cylindrical unwrap around the head axis (face -y,
    z up), not front projection: azimuth theta = atan2(x,-y)
@@ -4559,7 +4708,7 @@ and wrinkle_mesh (m : Mesh.mesh) kind amp freq seed subdivs =
    so it remeshes as the solid those caps close. Warnings are
    upstream's: a voxel size raised to the 1/128 cap, and parts
    thinner than a voxel (sampled()). *)
-and remesh_mesh (m : Mesh.mesh) size =
+and remesh_mesh ?max_genus (m : Mesh.mesh) size =
   let (lo, hi) = Mesh.bbox m in
   let span = Math.sub hi lo in
   let diag = Math.len span in
@@ -4655,7 +4804,11 @@ and remesh_mesh (m : Mesh.mesh) size =
     warn_put "remesh: voxel_size is too fine, 1/128 of the part is used";
   if !thin then
     warn_put "remesh: what is thinner than a voxel is lost or swollen";
-  mesh_xform out (fun p -> Math.add (Math.mul p h) center)
+  let out = mesh_xform out (fun p -> Math.add (Math.mul p h) center) in
+  (* P1-4: fragment + internal cavity shell removal *)
+  let (out, cleanup_report) = Implicit.cleanup ?max_genus out in
+  scene.log <- scene.log @ [cleanup_report];
+  out
 (* mend.rt scatter + inset.rt picked + lang.rt rand *)
 and rand01 i seed = Eval_kernel.rand01 i seed
 and scatter_pts (m : Mesh.mesh) n sel seed =
@@ -5576,7 +5729,7 @@ and call name (args, kwargs) : value =
   | "clay", (VPart _ as part) :: rest ->
       apply_pipe "clay" part (rest, kwargs)
   | "clay", _ -> shape (clay_primitive args kwargs)
-  | ("sculpt" | "carve" | "heightmap" | "texture" | "multiview" as op),
+  | ("sculpt" | "carve" | "heightmap" | "texture" as op),
       (VPart _ as part) :: rest ->
       apply_pipe op part (rest, kwargs)
   | ("gaussian" | "gaussian_save" | "gaussian_preview"
@@ -5599,10 +5752,34 @@ and call name (args, kwargs) : value =
            (match mk_part (fun _ -> 1e9) with
             | VPart p -> VPart { p with gauss = Some g }
             | v -> v))
-  | ("sculpt" | "carve" | "heightmap" | "texture" | "multiview" as op), _ ->
+  | ("sculpt" | "carve" | "heightmap" | "texture" as op), _ ->
       failwith (Printf.sprintf
         "%s: %s: missing mesh argument 'part' (use part | %s(...))"
         (pos_str !call_at) op op)
+  | ("isphere" | "ibox" | "icapsule" | "iellipsoid" as op), _ ->
+      implicit_prim op args kwargs
+  | "csg_fit", _ ->
+      let path = match args with
+        | VStr s :: _ -> s
+        | _ -> (match kw kwargs "path" VNone with
+                | VStr s -> s
+                | _ -> failwith (pos_str !call_at
+                          ^ ": csg_fit: needs a views.json path")) in
+      let views = (try Implicit.load_views path
+                   with Invalid_argument msg ->
+                     failwith (pos_str !call_at ^ ": " ^ msg)) in
+      let cell = kwnum kwargs "cell" 0.003 in
+      let spheres = int_of_float (kwnum kwargs "spheres" 300.) in
+      let min_r = kwnum kwargs "min_radius" 0.0045 in
+      let (tree, report) = (try Implicit.csg_fit views ~cell
+                              ~max_spheres:spheres ~min_radius:min_r
+                            with Invalid_argument msg ->
+                              failwith (pos_str !call_at ^ ": " ^ msg)) in
+      scene.log <- scene.log @ [report];
+      implicit_part_of_tree tree cell
+  | ("multiview" | "mv_score" | "mv_align" as op),
+      (VPart _ as part) :: rest ->
+      apply_pipe op part (rest, kwargs)
   | "mat", [VPart _ as part; name] ->
       apply_pipe "mat" part ([name], kwargs)
   | "mat", [VPart _ as part] ->
@@ -8740,8 +8917,41 @@ and apply_pipe op v (args, kwargs) : value =
      | "gaussian_lowpoly" | "gaussian_follow"
      | "gaussian_optimize" as op), _ ->
       gauss_apply op p args kwargs
-  | "multiview", _ -> multiview_apply p args kwargs
   | "heightmap", _ -> heightmap_apply p args kwargs
+  | ("multiview" | "mv_score" | "mv_align" as op), _ ->
+      implicit_apply op p args kwargs
+  | ("smin" | "smax" as op), _ ->
+      (match args with
+       | VPart q :: _ ->
+           let k = kwnum kwargs "k" 0.02 in
+           let cell = kwnum kwargs "cell" 0.005 in
+           let sdf = if op = "smin"
+             then (fun pt -> Sculpt.smin k (p.sdf pt) (q.sdf pt))
+             else (fun pt -> Sculpt.smax k (p.sdf pt) (-. q.sdf pt)) in
+           (match p.mesh, q.mesh with
+            | Some m1, Some m2 ->
+                let (lo1, hi1) = Mesh.bbox m1 in
+                let (lo2, hi2) = Mesh.bbox m2 in
+                let lo = Math.vmin lo1 lo2 and hi = Math.vmax hi1 hi2 in
+                let pad = cell *. 3. +. k in
+                let dims = Array.init 3 (fun a ->
+                  let span = [| hi.Math.x -. lo.Math.x;
+                                hi.Math.y -. lo.Math.y;
+                                hi.Math.z -. lo.Math.z |].(a) in
+                  int_of_float (ceil ((span +. 2. *. pad) /. cell)) + 1) in
+                if dims.(0) * dims.(1) * dims.(2) > 8_000_000 then
+                  failwith (pos_str !call_at
+                    ^ ": smin/smax: grid too large, raise cell");
+                let f = Sculpt.make ~nx:dims.(0) ~ny:dims.(1)
+                    ~nz:dims.(2)
+                    ~origin:(lo.Math.x -. pad, lo.Math.y -. pad,
+                             lo.Math.z -. pad) ~cell in
+                Sculpt.init_sdf f sdf;
+                VPart (clay_part_of_field { p with sdf } f)
+            | _ -> failwith (pos_str !call_at
+                      ^ ": smin/smax: needs nonempty parts"))
+       | _ -> failwith (pos_str !call_at
+                 ^ ": smin/smax: needs a part argument"))
   | "texture", _ -> texture_apply p args kwargs
   | "clay", _ ->
       (* enter clay mode: voxelise and re-extract, so later
@@ -8752,8 +8962,11 @@ and apply_pipe op v (args, kwargs) : value =
       let voxel = match args with
         | VNum v :: _ -> v
         | _ -> kwnum kwargs "voxel_size" (kwnum kwargs "size" 0.) in
+      let max_genus = match kw kwargs "max_genus" VNone with
+        | VNum v -> Some (int_of_float v) | _ -> None in
       (match p.mesh with
-       | Some m -> VPart { p with mesh = Some (remesh_mesh m voxel) }
+       | Some m -> VPart { p with mesh =
+             Some (remesh_mesh ?max_genus m voxel) }
        | None -> failwith (pos_str !call_at
                            ^ ": remesh: needs a nonempty part"))
   | "decimate", _ ->
@@ -14409,6 +14622,15 @@ let part_centroid p =
   else let m = float_of_int !c in (!sx/.m, !sy/.m, !sz/.m)
 
 let export_glb_anim path script =
+  (* P2-8: BOB_FAST_EXPORT=1 skips the animated/scene writer
+     (shade/weld/render prep) for plain geometry *)
+  if Export.fast_export ()
+     && scene.clips = [] && scene.frames <= 1
+     && scene.groups = []
+     && List.for_all (fun (_, p) -> p.skin = []
+                       && p.skin_bind = None) scene.parts
+  then export_mesh path "glb"
+  else begin
   (* Animated/skinned GLB. Base meshes go through the same weld
      as Export.glb_with_uv (Export.shade + Export.weld: pos+normal
      +UV corner sharing, Y-up, TEXCOORD_0 v flipped, u16 indices
@@ -15098,7 +15320,23 @@ let export_glb_anim path script =
             vals := (1. -. t.Math.y) :: t.Math.x :: !vals) sh.Export.uv;
           let acc = add_accessor_t (add_view ~target:34962 (f32s (List.rev !vals)))
             5126 (Array.length sh.Export.uv) "VEC2" "" in
-          Printf.sprintf ",\"TEXCOORD_0\":%d" acc
+          (* P1-7: MikkTSpace TANGENT vec4 with handedness,
+             computed in exported space (yup, flipped v) *)
+          let nv2 = Array.length sh.Export.pos in
+          let posy = Array.map (fun q ->
+            Math.v3 q.Math.x q.Math.z (-. q.Math.y)) sh.Export.pos in
+          let nrmy = Array.map (fun q ->
+            Math.v3 q.Math.x q.Math.z (-. q.Math.y)) sh.Export.nrm in
+          let uvf = Array.map (fun t ->
+            Math.v3 t.Math.x (1. -. t.Math.y) 1.) sh.Export.uv in
+          let tvals = ref [] in
+          Array.iter (fun (t, w) ->
+            tvals := w :: t.Math.z :: t.Math.y :: t.Math.x :: !tvals)
+            (Export.mikk_tangents posy nrmy uvf sh.Export.idx);
+          let tacc = add_accessor_t
+              (add_view ~target:34962 (f32s (List.rev !tvals)))
+              5126 nv2 "VEC4" "" in
+          Printf.sprintf ",\"TEXCOORD_0\":%d,\"TANGENT\":%d" acc tacc
         end in
       let skin_attrs = match p.skin_bind with
         | None -> ""
@@ -15583,6 +15821,7 @@ let export_glb_anim path script =
           name name)) sampled
   end;
   !total_tris
+  end
 
 
 

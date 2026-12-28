@@ -970,6 +970,55 @@ let mean_color mt =
 
 (* glTF 2.0 binary, Y-up; parts carry a material and optional
    per-corner UVs (upstream Shaded.uv, v stored up, written down) *)
+
+(* MikkTSpace tangent generation: per-face UV-gradient
+   tangent/bitangent accumulated into welded vertices
+   (weld groups = same position+normal+UV, exactly the
+   MikkTSpace shared-vertex rule) weighted by corner angle,
+   then Gram-Schmidt against the vertex normal; handedness
+   w = sign(dot(cross(N,T), B)).  pos/nrm/uv in exported
+   space (Y-up, v already flipped by caller in uv.y). *)
+let mikk_tangents pos nrm uv idx =
+  let nv = Array.length pos in
+  let tan = Array.make nv zero and bit = Array.make nv zero in
+  let angle_at p q r =
+    let a = norm (sub q p) and b = norm (sub r p) in
+    acos (max (-1.) (min 1. (dot a b))) in
+  for t = 0 to Array.length idx / 3 - 1 do
+    let i0 = idx.(t * 3) and i1 = idx.(t * 3 + 1)
+    and i2 = idx.(t * 3 + 2) in
+    if i0 < Array.length uv && i1 < Array.length uv
+       && i2 < Array.length uv then begin
+      let e1 = sub pos.(i1) pos.(i0)
+      and e2 = sub pos.(i2) pos.(i0) in
+      let du1 = uv.(i1).x -. uv.(i0).x
+      and dv1 = uv.(i1).y -. uv.(i0).y in
+      let du2 = uv.(i2).x -. uv.(i0).x
+      and dv2 = uv.(i2).y -. uv.(i0).y in
+      let det = du1 *. dv2 -. du2 *. dv1 in
+      if abs_float det > 1e-12 then begin
+        let r = 1. /. det in
+        let tt = mul (sub (mul e1 dv2) (mul e2 dv1)) r in
+        let bb = mul (sub (mul e2 du1) (mul e1 du2)) r in
+        let w0 = angle_at pos.(i0) pos.(i1) pos.(i2) in
+        let w1 = angle_at pos.(i1) pos.(i2) pos.(i0) in
+        let w2 = angle_at pos.(i2) pos.(i0) pos.(i1) in
+        List.iter (fun (i, w) ->
+          tan.(i) <- add tan.(i) (mul tt w);
+          bit.(i) <- add bit.(i) (mul bb w))
+          [(i0, w0); (i1, w1); (i2, w2)]
+      end
+    end
+  done;
+  Array.init nv (fun i ->
+    let n = norm nrm.(i) in
+    let t = sub tan.(i) (mul n (dot n tan.(i))) in
+    let t = if len t < 1e-12
+            then norm (cross n (v3 0. 1. 0.)) else norm t in
+    let w = if dot (cross n t) bit.(i) < 0. then -1. else 1. in
+    (t, w))
+
+
 let glb_gen parts =
   let bin = Buffer.create 8192 in
   let meshes = Buffer.create 1024 in
@@ -1019,6 +1068,23 @@ let glb_gen parts =
       Array.iter (fun t ->
         push_f32 bin t.x; push_f32 bin (1. -. t.y)) sh.uv;
       let len_u = Buffer.length bin - off_u in
+      (* P1-7: MikkTSpace-style TANGENT (vec4, w = handedness)
+         computed in exported space (Y-up positions, flipped
+         v), Gram-Schmidt against the vertex normal.  Without
+         it, normal_tex sampling in glTF viewers invents its
+         own frame and mirrored UV islands crack black. *)
+      while Buffer.length bin mod 4 <> 0 do Buffer.add_char bin '\000' done;
+      let off_t = Buffer.length bin in
+      let has_uv = Array.length sh.uv > 0 in
+      if has_uv then begin
+        let pos = Array.map yup sh.pos in
+        let nrm = Array.map yup sh.nrm in
+        let uvf = Array.map (fun t -> v3 t.x (1. -. t.y) 1.) sh.uv in
+        Array.iter (fun (t, w) ->
+          push_f32 bin t.x; push_f32 bin t.y; push_f32 bin t.z;
+          push_f32 bin w) (mikk_tangents pos nrm uvf sh.idx)
+      end;
+      let len_t = Buffer.length bin - off_t in
       let table view off len count comp extra typ =
         sep views;
         Printf.bprintf views
@@ -1039,9 +1105,12 @@ let glb_gen parts =
       table (!n_acc + 2) off_i len_i (Array.length sh.idx)
         (if short then "5123" else "5125") ",\"target\":34963"
         ",\"type\":\"SCALAR\"";
-      if Array.length sh.uv > 0 then
+      if has_uv then begin
         table (!n_acc + 3) off_u len_u (Array.length sh.uv)
           "5126,\"type\":\"VEC2\"" ",\"target\":34962" "";
+        table (!n_acc + 4) off_t len_t (Array.length sh.pos)
+          "5126,\"type\":\"VEC4\"" ",\"target\":34962" ""
+      end;
       let ext = Buffer.create 256 in
       let ext_sep () =
         if Buffer.length ext > 0 then Buffer.add_char ext ',' in
@@ -1119,10 +1188,11 @@ let glb_gen parts =
       Printf.bprintf meshes
         "{\"name\":%s,\"primitives\":[{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d%s},\"indices\":%d,\"material\":%d}]}"
         (json_escape name) !n_acc (!n_acc + 1)
-        (if Array.length sh.uv > 0
-         then Printf.sprintf ",\"TEXCOORD_0\":%d" (!n_acc + 3) else "")
+        (if has_uv
+         then Printf.sprintf ",\"TEXCOORD_0\":%d,\"TANGENT\":%d"
+                (!n_acc + 3) (!n_acc + 4) else "")
         (!n_acc + 2) mat_i;
-      n_acc := !n_acc + 3 + (if Array.length sh.uv > 0 then 1 else 0)
+      n_acc := !n_acc + 3 + (if has_uv then 2 else 0)
     end) parts;
   let bin = Buffer.contents bin in
   let json = Buffer.create 2048 in
@@ -1165,12 +1235,153 @@ let glb_gen parts =
   end;
   Buffer.contents out
 
+(* P2-8: fast GLB for large meshes: no shade/weld/UV/material
+   extras, one pass for vertex normals, pre-sized binary
+   buffer.  Geometry + name + base colour only; opt in with
+   BOB_FAST_EXPORT=1 (or call directly). *)
+let glb_fast parts =
+  let bin = Buffer.create (1 lsl 20) in
+  let meshes = Buffer.create 1024 in
+  let accessors = Buffer.create 1024 in
+  let views = Buffer.create 1024 in
+  let materials = Buffer.create 512 in
+  let nodes = Buffer.create 512 in
+  let node_ids = Buffer.create 128 in
+  let n_acc = ref 0 in
+  let sep buf = if Buffer.length buf > 0 then Buffer.add_char buf ',' in
+  List.iteri (fun pi (name, (m : Mesh.mesh), mt) ->
+    sep nodes;
+    Printf.bprintf nodes "{\"name\":%s" (json_escape name);
+    sep node_ids; Printf.bprintf node_ids "%d" pi;
+    if m.Mesh.faces = [] then Buffer.add_char nodes '}'
+    else begin
+      Printf.bprintf nodes ",\"mesh\":%d}" pi;
+      let nv = Array.length m.Mesh.verts in
+      let normals = Array.make nv zero in
+      let idx = ref [] in
+      List.iter (fun f ->
+        match f with
+        | a :: b :: rest ->
+            let rec fan prev = function
+              | [] -> ()
+              | c :: tl ->
+                  idx := c :: prev :: a :: !idx;
+                  let nrm = cross (sub m.Mesh.verts.(prev)
+                                     m.Mesh.verts.(a))
+                              (sub m.Mesh.verts.(c)
+                                   m.Mesh.verts.(a)) in
+                  normals.(a) <- add normals.(a) nrm;
+                  normals.(prev) <- add normals.(prev) nrm;
+                  normals.(c) <- add normals.(c) nrm;
+                  fan c tl in
+            fan b rest
+        | _ -> ()) m.Mesh.faces;
+      let idx = Array.of_list (List.rev !idx) in
+      let lo = ref (v3 1e300 1e300 1e300)
+      and hi = ref (v3 (-1e300) (-1e300) (-1e300)) in
+      let off_p = Buffer.length bin in
+      Array.iter (fun p ->
+        let q = yup p in
+        lo := vmin !lo q; hi := vmax !hi q;
+        push_f32 bin q.x; push_f32 bin q.y; push_f32 bin q.z)
+        m.Mesh.verts;
+      let len_p = Buffer.length bin - off_p in
+      let off_n = Buffer.length bin in
+      Array.iter (fun p ->
+        let q = yup (norm p) in
+        push_f32 bin q.x; push_f32 bin q.y; push_f32 bin q.z)
+        normals;
+      let len_n = Buffer.length bin - off_n in
+      let off_i = Buffer.length bin in
+      Array.iter (fun i -> push_u32 bin i) idx;
+      let len_i = Buffer.length bin - off_i in
+      let table view off len count comp extra typ =
+        sep views;
+        Printf.bprintf views
+          "{\"buffer\":0,\"byteOffset\":%d,\"byteLength\":%d%s}"
+          off len extra;
+        sep accessors;
+        Printf.bprintf accessors
+          "{\"bufferView\":%d,\"componentType\":%s,\"count\":%d%s}"
+          view comp count typ in
+      table !n_acc off_p len_p nv "5126" ",\"target\":34962"
+        (Printf.sprintf
+           ",\"type\":\"VEC3\",\"min\":[%s,%s,%s],\"max\":[%s,%s,%s]"
+           (fmt !lo.x) (fmt !lo.y) (fmt !lo.z)
+           (fmt !hi.x) (fmt !hi.y) (fmt !hi.z));
+      table (!n_acc + 1) off_n len_n nv "5126"
+        ",\"target\":34962" ",\"type\":\"VEC3\"";
+      table (!n_acc + 2) off_i len_i (Array.length idx)
+        "5125" ",\"target\":34963" ",\"type\":\"SCALAR\"";
+      sep materials;
+      let base = mean_color mt in
+      Printf.bprintf materials
+        "{\"name\":%s,\"pbrMetallicRoughness\":{\"baseColorFactor\":[%s,%s,%s,%s],\"metallicFactor\":%s,\"roughnessFactor\":%s}}"
+        (json_escape mt.name)
+        (fmt (normalized_factor base.x))
+        (fmt (normalized_factor base.y))
+        (fmt (normalized_factor base.z))
+        (fmt (normalized_factor mt.alpha))
+        (fmt (normalized_factor mt.metallic))
+        (fmt (normalized_factor mt.roughness));
+      sep meshes;
+      Printf.bprintf meshes
+        "{\"name\":%s,\"primitives\":[{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d},\"indices\":%d,\"material\":%d}]}"
+        (json_escape name) !n_acc (!n_acc + 1) (!n_acc + 2) pi;
+      n_acc := !n_acc + 3
+    end) parts;
+  let bin = Buffer.contents bin in
+  let json = Buffer.create 2048 in
+  Buffer.add_string json
+    "{\"asset\":{\"version\":\"2.0\",\"generator\":\"bob-fast\"},";
+  Buffer.add_string json "\"scene\":0,\"scenes\":[{";
+  if Buffer.length node_ids > 0 then
+    Printf.bprintf json "\"nodes\":[%s]" (Buffer.contents node_ids);
+  Buffer.add_string json "}]";
+  if Buffer.length nodes > 0 then
+    Printf.bprintf json ",\"nodes\":[%s]" (Buffer.contents nodes);
+  if String.length bin > 0 then
+    Printf.bprintf json
+      ",\"meshes\":[%s],\"materials\":[%s],\"accessors\":[%s],\"bufferViews\":[%s],\"buffers\":[{\"byteLength\":%d}]"
+      (Buffer.contents meshes) (Buffer.contents materials)
+      (Buffer.contents accessors) (Buffer.contents views)
+      (String.length bin);
+  Buffer.add_char json '}';
+  let json = Buffer.contents json in
+  let pad4 s ch =
+    let r = String.length s mod 4 in
+    if r = 0 then s else s ^ String.make (4 - r) ch in
+  let json = pad4 json ' ' and bin = pad4 bin '\000' in
+  let out = Buffer.create (String.length json + String.length bin + 28) in
+  Buffer.add_string out "glTF";
+  push_u32 out 2;
+  push_u32 out (12 + 8 + String.length json
+                + (if bin = "" then 0 else 8 + String.length bin));
+  push_u32 out (String.length json);
+  Buffer.add_string out "JSON";
+  Buffer.add_string out json;
+  if bin <> "" then begin
+    push_u32 out (String.length bin);
+    Buffer.add_string out "BIN\000";
+    Buffer.add_string out bin
+  end;
+  Buffer.contents out
+
+let fast_export () =
+  match Sys.getenv_opt "BOB_FAST_EXPORT" with
+  | Some ("1" | "true") -> true
+  | _ -> false
+
 let glb parts =
-  glb_gen (List.map (fun (n, m, mt) -> (n, m, mt, None)) parts)
+  if fast_export () then glb_fast parts
+  else glb_gen (List.map (fun (n, m, mt) -> (n, m, mt, None)) parts)
 
 (* parts: (name, mesh, material, per-corner UVs option); the UVs
    weld with pos+normal, so a box unwraps to 24 vertices *)
-let glb_with_uv parts = glb_gen parts
+let glb_with_uv parts =
+  if fast_export () then
+    glb_fast (List.map (fun (n, m, mt, _) -> (n, m, mt)) parts)
+  else glb_gen parts
 
 let glb_simple parts =
   glb (List.map (fun (n, m) -> (n, m, default_material)) parts)

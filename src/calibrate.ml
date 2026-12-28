@@ -1,7 +1,7 @@
 (* Reference-image contour calibration + surface projection/fit.
    Astra P0: multi-view silhouette extraction, orthographic
    projection of a triangle soup, contour error metrics
-   (IoU / chamfer / Hausdorff via boundary points), and an
+   (IoU / chamfer / Hausdorff via distance transform), and an
    automatic parameter-adjustment loop (bounded Nelder-Mead +
    coordinate polish) that drives a parametric model toward
    reference silhouettes.  Pure OCaml, no dependencies, so it
@@ -257,75 +257,29 @@ type metrics = {
   area_ratio : float;    (* candidate / reference area *)
 }
 
-(* Index boundary pixels, not the filled mask: an inset contour still
-   has a non-zero distance to the outer contour. A balanced 2D tree
-   gives exact Euclidean correspondences in both directions. *)
-type contour_tree =
-  | Empty
-  | Node of int * int * contour_tree * contour_tree
-
-type contour = { points : (int * int) array; tree : contour_tree }
-
-let contour m =
-  let points = Array.map (fun (x,y) -> int_of_float x, int_of_float y)
-      (contour_points m) in
-  let rec build horizontal a =
-    let n = Array.length a in
-    if n = 0 then Empty else begin
-      let coord = if horizontal then fst else snd in
-      Array.sort (fun p q -> Int.compare (coord p) (coord q)) a;
-      let i = n / 2 in
-      let x,y = a.(i) in
-      Node (x,y, build (not horizontal) (Array.sub a 0 i),
-            build (not horizontal) (Array.sub a (i+1) (n-i-1)))
-    end in
-  { points; tree = build true (Array.copy points) }
-
-let nearest tree x y =
-  let best = ref max_int and bx = ref 0 and by = ref 0 in
-  let rec visit horizontal = function
-    | Empty -> ()
-    | Node (u,v,left,right) ->
-        let dx = x-u and dy = y-v in
-        let d = dx*dx + dy*dy in
-        if d < !best then (best := d; bx := u; by := v);
-        let t = if horizontal then dx else dy in
-        if !best > 0 then visit (not horizontal) (if t < 0 then left else right);
-        if t*t < !best then visit (not horizontal) (if t < 0 then right else left)
-  in
-  visit true tree;
-  (!bx, !by, sqrt (float !best))
-
-(* The optional callback always receives candidate -> reference pairs,
-   including the reverse search, for transferring residuals to the mesh. *)
-let match_contours ?on_pair ~reference ~candidate ref_edge cand_edge =
+let contour_metrics ~reference ~candidate =
   if reference.w <> candidate.w || reference.h <> candidate.h then
     invalid_arg "Calibrate.contour_metrics size";
-  let stats reverse src dst =
-    let sum = ref 0. and mx = ref 0. in
-    let n = Array.length src.points in
-    if n = 0 then (0.,0.)
-    else if dst.tree = Empty then (infinity,infinity)
+  let dt_r = distance_transform reference in
+  let dt_c = distance_transform candidate in
+  let stats pts dt =
+    if Array.length pts = 0 then (0., 0.)
     else begin
-      Array.iter (fun (x,y) ->
-        let u,v,d = nearest dst.tree x y in
-        sum := !sum +. d; mx := max !mx d;
-        match on_pair with
-        | None -> ()
-        | Some f -> if reverse then f u v x y else f x y u v
-      ) src.points;
-      (!sum /. float n, !mx)
+      let sum = ref 0. and mx = ref 0. in
+      Array.iter (fun (x, y) ->
+        let d = dt.(int_of_float y * reference.w + int_of_float x) in
+        sum := !sum +. d; if d > !mx then mx := d) pts;
+      (!sum /. float_of_int (Array.length pts), !mx)
     end in
-  let m1,h1 = stats false cand_edge ref_edge in
-  let m2,h2 = stats true ref_edge cand_edge in
-  let nr = mask_count reference in
+  let (m1, h1) = stats (contour_points candidate) dt_r in
+  let (m2, h2) = stats (contour_points reference) dt_c in
   { iou = iou reference candidate;
     chamfer_px = (m1 +. m2) /. 2.;
     hausdorff_px = max h1 h2;
-    area_ratio = if nr = 0 then 0. else float (mask_count candidate) /. float nr }
-
-let contour_metrics ~reference ~candidate =
-  match_contours ~reference ~candidate (contour reference) (contour candidate)
+    area_ratio =
+      (let r = mask_count reference in
+       if r = 0 then 0.
+       else float_of_int (mask_count candidate) /. float_of_int r) }
 
 (* Scalar calibration score: 0 = perfect.  IoU dominates,
    chamfer (normalised by image diagonal) breaks ties. *)
@@ -412,26 +366,7 @@ let fit_parameters ~objective ~params ~step ~lo ~hi
     end in
   loop ();
   sort_simplex ();
-  (* Projected masks are piecewise constant. The entire simplex can
-     land on the same pixel plateau far from the optimum. Use the
-     remaining budget to try progressively smaller coordinate steps. *)
-  let current = ref simplex.(0) in
-  if snd simplex.(0) = snd simplex.(n) && snd !current > tol then
-    for level = 1 to 5 do
-      for i = 0 to n-1 do
-        let p,_ = !current in
-        let d = Float.ldexp step.(i) (-level) in
-        let probe offset =
-          if !evals < max_evals then begin
-            let q = Array.copy p in
-            q.(i) <- q.(i) +. offset;
-            let trial = eval q in
-            if snd trial < snd !current then current := trial
-          end in
-        probe d; probe (-.d)
-      done
-    done;
-  let p,s = !current in
+  let (p, s) = simplex.(0) in
   { params = p; score = s; evaluations = !evals;
     history = List.rev !history }
 

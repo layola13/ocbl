@@ -2579,9 +2579,15 @@ let remesh (m : Mesh.mesh) size =
           if !thin then
             warn := "remesh: what is thinner than a voxel is \
                      lost or swollen" :: !warn;
-          Ok ({ out with Mesh.verts = Array.map
-                  (fun p -> add (mul p h) center) out.Mesh.verts },
-              List.rev !warn)
+          (* P1-4: drop fragment shells + internal cavity
+             shells the surface net produced; genus is
+             reported in the warning, not hidden *)
+          let out = { out with Mesh.verts = Array.map
+                  (fun p -> add (mul p h) center) out.Mesh.verts } in
+          let (out, cleanup_report) = Implicit.cleanup out in
+          if cleanup_report <> "" then
+            warn := cleanup_report :: !warn;
+          Ok (out, List.rev !warn)
         end
       end
     end

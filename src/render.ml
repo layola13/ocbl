@@ -4534,8 +4534,17 @@ let sheet_extra bvh ex ti hu hv fp_uv =
       let oz = max (fp_uv *. abs_float det
                     /. max (min (len uu) (len vv)) 1e-30) 1e-9 in
       let sgn = if det > 0. then 1. else if det < 0. then -1. else 0. in
+      (* MikkTSpace frame: T orthogonalised against the
+         geometric normal, B = w * cross(N, T) with the
+         handedness w from the raw bitangent -- the raw
+         normalised B is not orthogonal and mirrored UV
+         islands sampled black cracks *)
+      let ng = norm (cross t.e1 t.e2) in
+      let tt = norm (mul uu sgn) in
+      let tt = norm (sub tt (mul ng (dot ng tt))) in
+      let w = if dot (cross ng tt) (mul vv sgn) < 0. then -1. else 1. in
       { ex with uv = [| { o0 with z = oz };
-                        norm (mul uu sgn); norm (mul vv sgn) |] }
+                        tt; mul (cross ng tt) w |] }
     end else ex
   else ex
 
