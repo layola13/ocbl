@@ -284,3 +284,19 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: diffuse hair still beanie-like silhouette,
   forehead largish, face longish/masculine, ponytail slab,
   nape/jaw skin flap spikes; not at 95 gate, not complete.
+
+## 2026-12-29 night 10: hair volume tightened to scalp
+- Cap radius (0.092,0.103,0.109) -> (0.089,0.100,0.106);
+  low-side widening 0.12 -> 0.06; strand lift 1-5mm ->
+  0.3-1.8mm, wiggle 2-8 -> 1-4 (direction units), bundle
+  radius 1.0-1.6mm -> 0.8-1.3mm; side panels x 0.090 ->
+  0.0885 hugging the ears. Mushroom silhouette reduced.
+- Hairline centre lowered: base term 0.052 -> 0.046, front
+  centre raise 0.024 -> 0.014.
+- Validator 0 warn at anchor W 0.1504; auto W 1 warn
+  (lip_closure_recess, pre-existing). IoU train 0.8079 /
+  holdout 0.8232 (params unchanged, assembly only).
+- Residuals: hair still beanie-like silhouette, temple skin
+  band above ears, forehead largish, face longish/masculine,
+  ponytail slab, nape/jaw skin flap spikes; not at 95 gate,
+  not complete.

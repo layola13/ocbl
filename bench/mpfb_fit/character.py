@@ -68,13 +68,13 @@ def tube(points, radii, seg=14, squash_y=0.7):
                       (j + 1) * seg + (i + 1) % seg, (j + 1) * seg + i])
     return V, F
 
-CAP_C = np.array([0, -0.042, 0.060]); CAP_R = np.array([0.092, 0.103, 0.109])
+CAP_C = np.array([0, -0.042, 0.060]); CAP_R = np.array([0.089, 0.100, 0.106])
 
 def hairline_z(d):
     # hairline by azimuth: front high, sides above ear, back low
     yd = d[1]  # -1 front .. +1 back
-    return 0.052 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-        + 0.024 * max(0.0, -yd) * (1 - abs(d[0])) \
+    return 0.046 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
+        + 0.014 * max(0.0, -yd) * (1 - abs(d[0])) \
         + 0.012 * abs(d[0]) * max(0.0, -yd) \
         - 0.108 * abs(d[0]) ** 2.5 * (1 - abs(yd))  # sides lower over ears
 
@@ -82,7 +82,7 @@ def cap_point(d, lift=0.0):
     p = CAP_C + CAP_R * d * (1 + lift)
     # widen low sides: ellipsoid narrows below z 0.02 and
     # left the ears (x +-0.087 base) outside the cap
-    p[0] *= 1 + 0.12 * np.clip((0.04 - p[2]) / 0.08, 0, 1) * abs(d[0])
+    p[0] *= 1 + 0.06 * np.clip((0.04 - p[2]) / 0.08, 0, 1) * abs(d[0])
     return p
 
 def hair_cap():
@@ -164,8 +164,8 @@ def hair_strands(xf, sc, n=800, seed=20261229):
                        np.sin(phi0) * np.sin(th), np.cos(phi0)])
         ang = float(np.arccos(np.clip(d0 @ dg, -1, 1)))
         k1 = int(np.clip(round(ang / 0.15), 4, 10))
-        lift = rng.uniform(0.001, 0.005)
-        wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.002, 0.008)
+        lift = rng.uniform(0.0003, 0.0018)
+        wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.001, 0.004)
         # side part: front/top strands sweep diagonally toward
         # +x (part on -x side) before turning back to the gather,
         # instead of all slicking straight back.  Azimuth drift
@@ -177,7 +177,7 @@ def hair_strands(xf, sc, n=800, seed=20261229):
         perp = np.cross(d0, dg)
         perp = perp / np.linalg.norm(perp) if np.linalg.norm(perp) > 0.05 \
             else np.array([1.0, 0, 0])
-        r0 = rng.uniform(0.0010, 0.0016)
+        r0 = rng.uniform(0.0008, 0.0013)
         pts, radii = [], []
         for j in range(k1 + 1):
             t = j / k1
@@ -483,7 +483,7 @@ def main():
         _pv, _pf = [], []
         for _j, _z in enumerate(np.linspace(0.062, 0.014, 9)):
             for _i, _y in enumerate(np.linspace(-0.088, 0.006, 13)):
-                _x = 0.090 - 0.16 * ((_y + 0.041) / 0.055) ** 2 \
+                _x = 0.0885 - 0.16 * ((_y + 0.041) / 0.055) ** 2 \
                     - 0.05 * ((_z - 0.038) / 0.05) ** 2
                 _pv.append(xf([_side * max(_x, 0.078), _y, _z]))
         for _j in range(8):
