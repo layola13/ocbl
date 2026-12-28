@@ -60,6 +60,17 @@ let smin k a b =
   end
 let smax k a b = -. smin k (-. a) (-. b)
 
+(* exponential smooth-min (LogSumExp): infinitely smooth,
+   bulges more than the polynomial form at the same k *)
+let smin_exp k a b =
+  if k <= 0. then min a b
+  else begin
+    let m = min a b in
+    m -. k *. log (exp (-. (a -. m) /. k)
+                   +. exp (-. (b -. m) /. k))
+  end
+let smax_exp k a b = -. smin_exp k (-. a) (-. b)
+
 type brush =
   | Add of float        (* blend radius k *)
   | Subtract of float
@@ -753,23 +764,63 @@ type sparse = {
   scell : float;
   sorigin : float * float * float;
   band : float;
-  blocks : (int * int * int, float array) Hashtbl.t;
-  parity : (int * int * int, float) Hashtbl.t;
+  blocks : (int, float array) Hashtbl.t;
+  (* sign-only blocks around the band (1 byte/point, 1 =
+     inside): exact sign for missing corners without a
+     distance query per corner *)
+  sign_blocks : (int, bytes) Hashtbl.t;
+  (* incremental state: blocks touched since last extract,
+     blocks shared with a copied field (copy-on-write),
+     and the last extract's per-edge quads for reuse *)
+  dirty : (int, unit) Hashtbl.t;
+  shared : (int, unit) Hashtbl.t;
+  mutable extract_cache :
+    (int array * int array * float array * int array) option;
   tris : float array;
-  mutable buckets : (int * int * int, int list) Hashtbl.t;
   mutable corner_id : int array;
-  mutable vnorm_acc : (float * float * float) array;
-  mutable enorm_acc : (int * int, float * float * float) Hashtbl.t;
-  mutable fnorm : (float * float * float) array;
-  sign_cache : (int * int * int, float) Hashtbl.t;
+  mutable vnorm_acc : float array;   (* 3 floats per welded vertex *)
+  mutable enorm_tri : float array;  (* 9 per tri, edge normals *)
+  mutable fnorm : float array;       (* 3 floats per triangle *)
+  sign_cache : (int, float) Hashtbl.t;
   mutable ring_done : bool;
   mutable slo : int * int * int;
   mutable shi : int * int * int;
+  (* BVH over tris: node bbox 6 floats, left child, right
+     child or leaf start, leaf count (0 = internal) *)
+  mutable bvh_bbox : float array;
+  mutable bvh_left : int array;
+  mutable bvh_right : int array;
+  mutable bvh_count : int array;
+  mutable bvh_order : int array;
+  mutable tri_bbox : float array;    (* 6 floats per triangle *)
+  mutable hint : int;
+  qstack : int array;
+  qout : float array;                (* closest point xyz *)
+  qvals : float array;               (* extract corner scratch *)
+  mutable qfeat : int;               (* 0 face, 1 vertex, 2 edge *)
+  mutable qid1 : int;
+  mutable qid2 : int;
+  mutable qbest : float;
+  mutable qsign : float;
+  mutable last_key : int;
+  mutable last_valid : bool;
+  mutable last_block : float array option;
 }
 
 let sblock = 8
 let sdiv a b = if a >= 0 then a / b else - ((-a + b - 1) / b)
 let smod a b = a - sdiv a b * b
+
+(* pack grid/block coords into one int key (21 bits/axis,
+   range +-1M cells -- far beyond any sculpt grid); int
+   keys hash far faster than tuple keys at this scale *)
+let spack x y z =
+  ((x + 1048576) lsl 42) lor ((y + 1048576) lsl 21)
+  lor (z + 1048576)
+let sunpack k =
+  ((k lsr 42) - 1048576,
+   ((k lsr 21) land 2097151) - 1048576,
+   (k land 2097151) - 1048576)
 
 let sparse_world f x y z =
   let (ox, oy, oz) = f.sorigin in
@@ -777,16 +828,11 @@ let sparse_world f x y z =
    oy +. float_of_int y *. f.scell,
    oz +. float_of_int z *. f.scell)
 
-let sparse_block_of f x y z =
-  let key = (sdiv x sblock, sdiv y sblock, sdiv z sblock) in
-  match Hashtbl.find_opt f.blocks key with
-  | Some b -> Some (key, b)
-  | None -> None
-
 (* ray parity at a point: +1 outside, -1 inside.  Three
-   jittered axis rays, majority vote: a single ray through
-   a shared edge/vertex double-counts and flips the sign
-   of a whole missing block (holes in extraction). *)
+   jittered axis rays, majority vote.  Fallback only: the
+   BVH sign below is exact and orders faster; parity scans
+   every triangle per call, which is what made a dab on a
+   440k-tri bust take minutes (one call per stored block). *)
 let sparse_parity f (px, py, pz) =
   let p = [| px; py; pz |] in
   let count axis =
@@ -820,120 +866,207 @@ let sparse_parity f (px, py, pz) =
             + (if count 2 then 1 else 0) in
   if votes >= 2 then -1. else 1.
 
-
-(* sign at an exact point from the closest bucket triangle
-   pseudo-normal; parity fallback far from the surface *)
-let sparse_sign_point f p =
-  let (ox, oy, oz) = f.sorigin in
-  let (px, py, pz) = p in
-  let bk v o = int_of_float (floor ((v -. o) /. f.band)) in
-  let cands = try Hashtbl.find f.buckets (bk px ox, bk py oy, bk pz oz)
-              with Not_found -> [] in
-  match cands with
-  | [] ->
-      (* far from surface: block-centre parity, cached --
-         exact parity per point is 3 rays x all triangles *)
-      let key = (int_of_float (floor ((px -. ox) /. (f.band *. 2.))),
-                 int_of_float (floor ((py -. oy) /. (f.band *. 2.))),
-                 int_of_float (floor ((pz -. oz) /. (f.band *. 2.)))) in
-      (match Hashtbl.find_opt f.parity key with
-       | Some s -> s
-       | None -> let s = sparse_parity f p in
-                 Hashtbl.replace f.parity key s; s)
-  | _ ->
-      let bd = ref 1e30 and bs = ref 1. in
-      List.iter (fun t ->
-        let a = (f.tris.(t*9), f.tris.(t*9+1), f.tris.(t*9+2)) in
-        let b = (f.tris.(t*9+3), f.tris.(t*9+4), f.tris.(t*9+5)) in
-        let c = (f.tris.(t*9+6), f.tris.(t*9+7), f.tris.(t*9+8)) in
-        let ab = vsub b a and ac = vsub c a and ap = vsub p a in
-        let d1 = vdot ab ap and d2 = vdot ac ap in
-        let enorm i j =
-          try Hashtbl.find f.enorm_acc
-                (if i < j then (i, j) else (j, i))
-          with Not_found -> f.fnorm.(t) in
-        let (q, pn) =
-          if d1 <= 0. && d2 <= 0.
-          then (a, f.vnorm_acc.(f.corner_id.(t*3)))
-          else begin
-            let bp = vsub p b in
-            let d3 = vdot ab bp and d4 = vdot ac bp in
-            if d3 >= 0. && d4 <= d3
-            then (b, f.vnorm_acc.(f.corner_id.(t*3+1)))
-            else begin
-              let vc = d1 *. d4 -. d3 *. d2 in
-              if vc <= 0. && d1 >= 0. && d3 <= 0. then
-                (vadd a (vscale (d1 /. (d1 -. d3)) ab),
-                 enorm f.corner_id.(t*3) f.corner_id.(t*3+1))
-              else begin
-                let cp = vsub p c in
-                let d5 = vdot ab cp and d6 = vdot ac cp in
-                if d6 >= 0. && d5 <= d6
-                then (c, f.vnorm_acc.(f.corner_id.(t*3+2)))
-                else begin
-                  let vb = d5 *. d2 -. d1 *. d6 in
-                  if vb <= 0. && d2 >= 0. && d6 <= 0. then
-                    (vadd a (vscale (d2 /. (d2 -. d6)) ac),
-                     enorm f.corner_id.(t*3) f.corner_id.(t*3+2))
-                  else begin
-                    let va = d3 *. d6 -. d5 *. d4 in
-                    if va <= 0. && (d4 -. d3) >= 0.
-                       && (d5 -. d6) >= 0. then
-                      (vadd b (vscale ((d4 -. d3)
-                                       /. ((d4 -. d3) +. (d5 -. d6)))
-                                 (vsub c b)),
-                       enorm f.corner_id.(t*3+1) f.corner_id.(t*3+2))
-                    else begin
-                      let denom = 1. /. (va +. vb +. vc) in
-                      (vadd a (vadd (vscale (vb *. denom) ab)
-                                    (vscale (vc *. denom) ac)),
-                       f.fnorm.(t))
-                    end
-                  end
-                end
-              end
+(* closest point on triangle t (Ericson), flat scalars;
+   writes q into f.qout, feature into f.qfeat/qid1/qid2,
+   returns squared distance *)
+let sparse_closest f px py pz t =
+  let tris = f.tris in
+  let o = t * 9 in
+  let ax = tris.(o) and ay = tris.(o+1) and az = tris.(o+2) in
+  let bx = tris.(o+3) and by = tris.(o+4) and bz = tris.(o+5) in
+  let cx = tris.(o+6) and cy = tris.(o+7) and cz = tris.(o+8) in
+  let abx = bx -. ax and aby = by -. ay and abz = bz -. az in
+  let acx = cx -. ax and acy = cy -. ay and acz = cz -. az in
+  let apx = px -. ax and apy = py -. ay and apz = pz -. az in
+  let d1 = abx *. apx +. aby *. apy +. abz *. apz in
+  let d2 = acx *. apx +. acy *. apy +. acz *. apz in
+  let set_q qx qy qz feat i1 i2 =
+    f.qout.(0) <- qx; f.qout.(1) <- qy; f.qout.(2) <- qz;
+    f.qfeat <- feat; f.qid1 <- i1; f.qid2 <- i2;
+    let dx = px -. qx and dy = py -. qy and dz = pz -. qz in
+    dx *. dx +. dy *. dy +. dz *. dz in
+  if d1 <= 0. && d2 <= 0. then
+    set_q ax ay az 1 f.corner_id.(t*3) 0
+  else begin
+    let bpx = px -. bx and bpy = py -. by and bpz = pz -. bz in
+    let d3 = abx *. bpx +. aby *. bpy +. abz *. bpz in
+    let d4 = acx *. bpx +. acy *. bpy +. acz *. bpz in
+    if d3 >= 0. && d4 <= d3 then
+      set_q bx by bz 1 f.corner_id.(t*3+1) 0
+    else begin
+      let vc = d1 *. d4 -. d3 *. d2 in
+      if vc <= 0. && d1 >= 0. && d3 <= 0. then begin
+        let s = d1 /. (d1 -. d3) in
+        set_q (ax +. s *. abx) (ay +. s *. aby) (az +. s *. abz)
+          2 t 0
+      end else begin
+        let cpx = px -. cx and cpy = py -. cy and cpz = pz -. cz in
+        let d5 = abx *. cpx +. aby *. cpy +. abz *. cpz in
+        let d6 = acx *. cpx +. acy *. cpy +. acz *. cpz in
+        if d6 >= 0. && d5 <= d6 then
+          set_q cx cy cz 1 f.corner_id.(t*3+2) 0
+        else begin
+          let vb = d5 *. d2 -. d1 *. d6 in
+          if vb <= 0. && d2 >= 0. && d6 <= 0. then begin
+            let s = d2 /. (d2 -. d6) in
+            set_q (ax +. s *. acx) (ay +. s *. acy) (az +. s *. acz)
+              2 t 1
+          end else begin
+            let va = d3 *. d6 -. d5 *. d4 in
+            if va <= 0. && (d4 -. d3) >= 0. && (d5 -. d6) >= 0.
+            then begin
+              let s = (d4 -. d3) /. ((d4 -. d3) +. (d5 -. d6)) in
+              set_q (bx +. s *. (cx -. bx)) (by +. s *. (cy -. by))
+                (bz +. s *. (cz -. bz))
+                2 t 2
+            end else begin
+              let denom = 1. /. (va +. vb +. vc) in
+              let s = vb *. denom and u = vc *. denom in
+              set_q (ax +. s *. abx +. u *. acx)
+                (ay +. s *. aby +. u *. acy)
+                (az +. s *. abz +. u *. acz) 0 0 0
             end
-          end in
-        let d2 = vdot (vsub p q) (vsub p q) in
-        if d2 < !bd then begin
-          bd := d2;
-          bs := if vdot (vsub p q) pn < 0. then -1. else 1.
-        end) cands;
-      !bs
+          end
+        end
+      end
+    end
+  end
+
+(* sign from the closest feature's angle-weighted
+   pseudo-normal (Baerentzen & Aanaes) *)
+let sparse_sign_of_feature f t px py pz =
+  let (nx, ny, nz) = match f.qfeat with
+    | 1 ->
+        let i = f.qid1 * 3 in
+        (f.vnorm_acc.(i), f.vnorm_acc.(i+1), f.vnorm_acc.(i+2))
+    | 2 ->
+        (* qid1 = triangle, qid2 = edge slot 0/1/2 *)
+        let o = f.qid1 * 9 + f.qid2 * 3 in
+        if o + 2 < Array.length f.enorm_tri
+        then (f.enorm_tri.(o), f.enorm_tri.(o+1),
+              f.enorm_tri.(o+2))
+        else let o = f.qid1 * 3 in
+             (f.fnorm.(o), f.fnorm.(o+1), f.fnorm.(o+2))
+    | _ ->
+        let o = t * 3 in
+        (f.fnorm.(o), f.fnorm.(o+1), f.fnorm.(o+2)) in
+  if (px -. f.qout.(0)) *. nx +. (py -. f.qout.(1)) *. ny
+     +. (pz -. f.qout.(2)) *. nz < 0. then -1. else 1.
+
+(* exact signed distance via BVH branch-and-bound, seeded
+   with the previous query's closest triangle (scanline
+   coherence: consecutive grid points share it) *)
+let sparse_query f px py pz =
+  if Array.length f.bvh_order = 0 then
+    sparse_parity f (px, py, pz) *. f.band
+  else begin
+    f.qbest <- 1e30; f.qsign <- 1.;
+    let consider t =
+      let d2 = sparse_closest f px py pz t in
+      if d2 < f.qbest then begin
+        f.qbest <- d2; f.hint <- t;
+        f.qsign <- sparse_sign_of_feature f t px py pz
+      end in
+    if f.hint >= 0 && f.hint < Array.length f.bvh_order
+    then consider f.hint;
+    let lb2 b o =
+      let dx = max (b.(o) -. px) (px -. b.(o+3)) in
+      let dy = max (b.(o+1) -. py) (py -. b.(o+4)) in
+      let dz = max (b.(o+2) -. pz) (pz -. b.(o+5)) in
+      let dx = max dx 0. and dy = max dy 0. and dz = max dz 0. in
+      dx *. dx +. dy *. dy +. dz *. dz in
+    let sp = ref 1 in
+    f.qstack.(0) <- 0;
+    while !sp > 0 do
+      decr sp;
+      let ni = f.qstack.(!sp) in
+      if lb2 f.bvh_bbox (ni * 6) < f.qbest then begin
+        let count = f.bvh_count.(ni) in
+        if count > 0 then begin
+          let start = f.bvh_right.(ni) in
+          for i = start to start + count - 1 do
+            let t = f.bvh_order.(i) in
+            if lb2 f.tri_bbox (t * 6) < f.qbest then consider t
+          done
+        end else begin
+          f.qstack.(!sp) <- f.bvh_left.(ni);
+          f.qstack.(!sp + 1) <- f.bvh_right.(ni);
+          sp := !sp + 2
+        end
+      end
+    done;
+    f.qsign *. sqrt f.qbest
+  end
+
+let sparse_sign_point f (px, py, pz) =
+  (* grid-aligned points usually hit the sign blocks *)
+  let (ox, oy, oz) = f.sorigin in
+  let gx = (px -. ox) /. f.scell and gy = (py -. oy) /. f.scell
+  and gz = (pz -. oz) /. f.scell in
+  let ix = int_of_float (Float.round gx)
+  and iy = int_of_float (Float.round gy)
+  and iz = int_of_float (Float.round gz) in
+  if abs_float (gx -. float_of_int ix) < 1e-6
+     && abs_float (gy -. float_of_int iy) < 1e-6
+     && abs_float (gz -. float_of_int iz) < 1e-6 then begin
+    let key = spack (sdiv ix sblock) (sdiv iy sblock)
+                (sdiv iz sblock) in
+    let idx = (smod iz sblock * sblock + smod iy sblock) * sblock
+              + smod ix sblock in
+    match Hashtbl.find_opt f.blocks key with
+    | Some b -> if b.(idx) < 0. then -1. else 1.
+    | None ->
+        (match Hashtbl.find_opt f.sign_blocks key with
+         | Some bs -> if Bytes.get bs idx = '\001' then -1. else 1.
+         | None ->
+             if sparse_query f px py pz < 0. then -1. else 1.)
+  end else
+    if sparse_query f px py pz < 0. then -1. else 1.
+
+let sparse_block_of f x y z =
+  let key = spack (sdiv x sblock) (sdiv y sblock) (sdiv z sblock) in
+  if f.last_valid && key = f.last_key then f.last_block
+  else begin
+    let b = Hashtbl.find_opt f.blocks key in
+    f.last_key <- key; f.last_valid <- true; f.last_block <- b;
+    b
+  end
 
 let sparse_get f x y z =
   match sparse_block_of f x y z with
-  | Some (_, b) ->
+  | Some b ->
       b.((smod z sblock * sblock + smod y sblock) * sblock
          + smod x sblock)
   | None ->
-      (* exact-point sign, cached: block-centre parity is
-         wrong for corners near concavities and inflates
-         the extracted shell *)
-      let s = match Hashtbl.find_opt f.sign_cache (x, y, z) with
+      let bkey = spack (sdiv x sblock) (sdiv y sblock)
+                   (sdiv z sblock) in
+      (match Hashtbl.find_opt f.sign_blocks bkey with
+       | Some bs ->
+           let idx = (smod z sblock * sblock + smod y sblock)
+                     * sblock + smod x sblock in
+           if Bytes.get bs idx = '\001' then -. f.band else f.band
+       | None ->
+      let key = spack x y z in
+      let s = match Hashtbl.find_opt f.sign_cache key with
         | Some s -> s
         | None ->
-            let p = sparse_world f x y z in
-            let s = sparse_sign_point f p in
-            Hashtbl.replace f.sign_cache (x, y, z) s;
+            let s = sparse_sign_point f (sparse_world f x y z) in
+            Hashtbl.replace f.sign_cache key s;
             s in
-      s *. f.band
+      s *. f.band)
 
 let sparse_alloc f key =
   match Hashtbl.find_opt f.blocks key with
   | Some b -> b
   | None ->
-      let (bx, by, bz) = key in
-      let s = match Hashtbl.find_opt f.parity key with
-        | Some s -> s
-        | None ->
-            let c = sparse_world f (bx * sblock + 4)
-                      (by * sblock + 4) (bz * sblock + 4) in
-            let s = sparse_parity f c in
-            Hashtbl.replace f.parity key s;
-            s in
+      let (bx, by, bz) = sunpack key in
+      let c = sparse_world f (bx * sblock + 4)
+                (by * sblock + 4) (bz * sblock + 4) in
+      let s = sparse_sign_point f c in
       let b = Array.make (sblock * sblock * sblock) (s *. f.band) in
       Hashtbl.replace f.blocks key b;
+      f.last_key <- key; f.last_valid <- true;
+      f.last_block <- Some b;
       let (lx, ly, lz) = f.slo and (hx, hy, hz) = f.shi in
       f.slo <- (min lx (bx * sblock), min ly (by * sblock),
                 min lz (bz * sblock));
@@ -943,15 +1076,77 @@ let sparse_alloc f key =
       b
 
 let sparse_set f x y z v =
-  let key = (sdiv x sblock, sdiv y sblock, sdiv z sblock) in
+  let key = spack (sdiv x sblock) (sdiv y sblock) (sdiv z sblock) in
   let b = sparse_alloc f key in
+  (* copy-on-write: a copied field shares block arrays
+     until a brush actually touches the block *)
+  let b = if Hashtbl.mem f.shared key then begin
+      let b' = Array.copy b in
+      Hashtbl.replace f.blocks key b';
+      Hashtbl.remove f.shared key;
+      f.last_key <- key; f.last_valid <- true;
+      f.last_block <- Some b';
+      b'
+    end else b in
+  Hashtbl.replace f.dirty key ();
   b.((smod z sblock * sblock + smod y sblock) * sblock
      + smod x sblock) <- v
+
+(* cheap copy for the sculpt chain cache: block arrays are
+   shared copy-on-write, sign blocks/cache and the extract
+   cache are immutable and shared outright, so a dab that
+   touches a few blocks copies only those *)
+let sparse_copy f =
+  let blocks = Hashtbl.copy f.blocks in
+  let shared = Hashtbl.create (Hashtbl.length blocks) in
+  Hashtbl.iter (fun k _ -> Hashtbl.replace shared k ()) blocks;
+  { f with blocks; shared;
+           dirty = Hashtbl.create 64;
+           last_valid = false; last_block = None }
+
+external sculpt_normals :
+  float array -> int array -> float array -> float array ->
+  float array -> float array -> unit
+  = "caml_sculpt_normals_byte" "caml_sculpt_normals"
+
+external weld_corners :
+  float array -> float array -> float -> int array * int
+  = "caml_weld_corners"
+external candidate_blocks :
+  float array -> float array -> int array
+  = "caml_candidate_blocks"
+external build_bvh :
+  float array -> float array ->
+  float array * int array * int array * int array * int array
+  = "caml_build_bvh"
+
+external extract_gen :
+  int array -> float array -> int array -> bytes ->
+  int array -> float array -> float array ->
+  int array * int array * float array * int array
+  = "caml_extract_gen_bc" "caml_extract_gen"
+
+external assemble_quads :
+  int array -> float array -> int array ->
+  float array * int array
+  = "caml_assemble_quads"
+
+external weld_split :
+  float array -> float -> float array * int array
+  = "caml_weld_split"
+
+external sculpt_fill :
+  float array -> int array -> float array -> float array ->
+  float array -> float array -> int array -> float array ->
+  int array -> unit
+  = "caml_sculpt_fill_byte" "caml_sculpt_fill"
 
 let sparse_of_tris tris ~cell =
   let n = Array.length tris / 9 in
   if n = 0 then invalid_arg "Sculpt.sparse_of_tris: empty mesh";
   if cell <= 0. then invalid_arg "Sculpt.sparse_of_tris: cell <= 0";
+  let dbg = Sys.getenv_opt "OCBL_DEBUG" <> None in
+  let t_start = Sys.time () in
   let lo = [| 1e30; 1e30; 1e30 |] and hi = [| -1e30; -1e30; -1e30 |] in
   for i = 0 to n * 3 - 1 do
     for a = 0 to 2 do
@@ -960,211 +1155,106 @@ let sparse_of_tris tris ~cell =
       if v > hi.(a) then hi.(a) <- v
     done
   done;
-  let band = cell *. 4. in
+  let band = cell *. 3. in
   let f = { scell = cell;
             sorigin = (lo.(0) -. band, lo.(1) -. band, lo.(2) -. band);
             band;
-            blocks = Hashtbl.create 1024;
-            parity = Hashtbl.create 256;
+            blocks = Hashtbl.create 4096;
+            sign_blocks = Hashtbl.create 4096;
+            dirty = Hashtbl.create 64;
+            shared = Hashtbl.create 16;
+            extract_cache = None;
             tris;
-            buckets = Hashtbl.create 16;
             corner_id = [||];
             vnorm_acc = [||];
-            enorm_acc = Hashtbl.create 16;
+            enorm_tri = [||];
             fnorm = [||];
             sign_cache = Hashtbl.create 4096;
             ring_done = false;
             slo = (max_int, max_int, max_int);
-            shi = (min_int, min_int, min_int) } in
-  (* splat triangles into band points: best distance + sign
-     from the closest triangle normal, as field_of_tris *)
-  let best = Hashtbl.create 4096 in
-  (* angle-weighted pseudo-normals (Baerentzen & Aanaes):
-     face-normal sign flips across edge extensions on
-     coarse meshes, creating false inside blobs/handles *)
-  let weld = Hashtbl.create 4096 in
-  let corner_id = Array.make (n * 3) 0 in
-  let nvid = ref 0 in
-  for i = 0 to n * 3 - 1 do
-    let k = (tris.(i*3), tris.(i*3+1), tris.(i*3+2)) in
-    corner_id.(i) <- (match Hashtbl.find_opt weld k with
-      | Some id -> id
-      | None -> let id = !nvid in incr nvid;
-                Hashtbl.replace weld k id; id)
-  done;
-  let vnorm_acc = Array.make !nvid (0., 0., 0.) in
-  let enorm_acc = Hashtbl.create 4096 in
-  let fnorm = Array.make n (0., 0., 0.) in
-  for t = 0 to n - 1 do
-    let a = (tris.(t*9), tris.(t*9+1), tris.(t*9+2)) in
-    let b = (tris.(t*9+3), tris.(t*9+4), tris.(t*9+5)) in
-    let c = (tris.(t*9+6), tris.(t*9+7), tris.(t*9+8)) in
-    let fn = let cr = vcross (vsub b a) (vsub c a) in
-             if vlen cr < 1e-12 then (0., 0., 0.) else vnorm cr in
-    fnorm.(t) <- fn;
-    let corner p q r id =
-      let u0 = vsub q p and v0 = vsub r p in
-      if vlen u0 > 1e-9 && vlen v0 > 1e-9 then begin
-        let u = vnorm u0 and v = vnorm v0 in
-        let ang = acos (max (-1.) (min 1. (vdot u v))) in
-        vnorm_acc.(id) <- vadd vnorm_acc.(id) (vscale ang fn)
-      end in
-    corner a b c corner_id.(t*3);
-    corner b c a corner_id.(t*3+1);
-    corner c a b corner_id.(t*3+2);
-    let edge i j =
-      let k = if i < j then (i, j) else (j, i) in
-      let cur = try Hashtbl.find enorm_acc k
-                with Not_found -> (0., 0., 0.) in
-      Hashtbl.replace enorm_acc k (vadd cur fn) in
-    edge corner_id.(t*3) corner_id.(t*3+1);
-    edge corner_id.(t*3+1) corner_id.(t*3+2);
-    edge corner_id.(t*3+2) corner_id.(t*3)
-  done;
-  let closest p t =
-    let a = (tris.(t*9), tris.(t*9+1), tris.(t*9+2)) in
-    let b = (tris.(t*9+3), tris.(t*9+4), tris.(t*9+5)) in
-    let c = (tris.(t*9+6), tris.(t*9+7), tris.(t*9+8)) in
-    let ab = vsub b a and ac = vsub c a and ap = vsub p a in
-    let d1 = vdot ab ap and d2 = vdot ac ap in
-    if d1 <= 0. && d2 <= 0. then (a, vnorm_acc.(corner_id.(t*3)))
-    else begin
-      let bp = vsub p b in
-      let d3 = vdot ab bp and d4 = vdot ac bp in
-      if d3 >= 0. && d4 <= d3 then (b, vnorm_acc.(corner_id.(t*3+1)))
-      else begin
-        let vc = d1 *. d4 -. d3 *. d2 in
-        if vc <= 0. && d1 >= 0. && d3 <= 0. then
-          let tt = d1 /. (d1 -. d3) in
-          (vadd a (vscale tt ab),
-           (let i = corner_id.(t*3) and j = corner_id.(t*3+1) in
-            try Hashtbl.find enorm_acc
-                  (if i < j then (i, j) else (j, i))
-            with Not_found -> fnorm.(t)))
-        else begin
-          let cp = vsub p c in
-          let d5 = vdot ab cp and d6 = vdot ac cp in
-          if d6 >= 0. && d5 <= d6 then (c, vnorm_acc.(corner_id.(t*3+2)))
-          else begin
-            let vb = d5 *. d2 -. d1 *. d6 in
-            if vb <= 0. && d2 >= 0. && d6 <= 0. then
-              let tt = d2 /. (d2 -. d6) in
-              (vadd a (vscale tt ac),
-               (let i = corner_id.(t*3) and j = corner_id.(t*3+2) in
-                try Hashtbl.find enorm_acc
-                      (if i < j then (i, j) else (j, i))
-                with Not_found -> fnorm.(t)))
-            else begin
-              let va = d3 *. d6 -. d5 *. d4 in
-              if va <= 0. && (d4 -. d3) >= 0. && (d5 -. d6) >= 0. then
-                let tt = (d4 -. d3) /. ((d4 -. d3) +. (d5 -. d6)) in
-                (vadd b (vscale tt (vsub c b)),
-                 (let i = corner_id.(t*3+1)
-                  and j = corner_id.(t*3+2) in
-                  try Hashtbl.find enorm_acc
-                        (if i < j then (i, j) else (j, i))
-                  with Not_found -> fnorm.(t)))
-              else begin
-                let denom = 1. /. (va +. vb +. vc) in
-                (vadd a (vadd (vscale (vb *. denom) ab)
-                              (vscale (vc *. denom) ac)),
-                 fnorm.(t))
-              end
-            end
-          end
-        end
-      end
-    end in
-  let (ox, oy, oz) = f.sorigin in
-  let buckets = Hashtbl.create 4096 in
-  f.buckets <- buckets;
+            shi = (min_int, min_int, min_int);
+            bvh_bbox = [||]; bvh_left = [||]; bvh_right = [||];
+            bvh_count = [||]; bvh_order = [||]; tri_bbox = [||];
+            hint = 0;
+            qstack = Array.make 256 0;
+            qout = Array.make 3 0.;
+            qvals = Array.make 8 0.;
+            qfeat = 0; qid1 = 0; qid2 = 0;
+            qbest = 1e30; qsign = 1.;
+            last_key = 0; last_valid = false; last_block = None } in
+  (* weld corners (quantised int key, ~0.5um) for
+     angle-weighted pseudo-normals (Baerentzen & Aanaes),
+     computed in C with tri bboxes *)
+  let range = max (hi.(0) -. lo.(0))
+                (max (hi.(1) -. lo.(1)) (hi.(2) -. lo.(2))) in
+  let qscale = 1048575. /. max range 1e-12 in
+  let (corner_id, nvid) = weld_corners tris lo qscale in
+  let vnorm_acc = Array.make (nvid * 3) 0. in
+  let fnorm = Array.make (n * 3) 0. in
+  let enorm_tri = Array.make (n * 9) 0. in
+  let tri_bbox = Array.make (n * 6) 0. in
+  sculpt_normals tris corner_id vnorm_acc fnorm enorm_tri
+    tri_bbox;
   f.corner_id <- corner_id;
   f.vnorm_acc <- vnorm_acc;
-  f.enorm_acc <- enorm_acc;
+  f.enorm_tri <- enorm_tri;
   f.fnorm <- fnorm;
-  for t = 0 to n - 1 do
-    let tlo = [| 1e30; 1e30; 1e30 |] and thi = [| -1e30; -1e30; -1e30 |] in
-    for j = 0 to 2 do
-      for a = 0 to 2 do
-        let v = tris.(t * 9 + j * 3 + a) in
-        if v < tlo.(a) then tlo.(a) <- v;
-        if v > thi.(a) then thi.(a) <- v
-      done
-    done;
-    let gx0 = int_of_float (floor ((tlo.(0) -. band -. ox) /. cell))
-    and gx1 = int_of_float (ceil ((thi.(0) +. band -. ox) /. cell)) in
-    let gy0 = int_of_float (floor ((tlo.(1) -. band -. oy) /. cell))
-    and gy1 = int_of_float (ceil ((thi.(1) +. band -. oy) /. cell)) in
-    let gz0 = int_of_float (floor ((tlo.(2) -. band -. oz) /. cell))
-    and gz1 = int_of_float (ceil ((thi.(2) +. band -. oz) /. cell)) in
-    (* cap pathological huge triangles: they still get their
-       surface points from neighbouring small triangles in
-       practice; a single giant tri falls back to band sign *)
-    let bk v o = int_of_float (floor ((v -. o) /. band)) in
-    for bz = bk (tlo.(2) -. band) oz to bk (thi.(2) +. band) oz do
-      for by = bk (tlo.(1) -. band) oy to bk (thi.(1) +. band) oy do
-        for bx = bk (tlo.(0) -. band) ox to bk (thi.(0) +. band) ox do
-          let l = try Hashtbl.find buckets (bx, by, bz)
-                  with Not_found -> [] in
-          if List.length l < 4096 then
-            Hashtbl.replace buckets (bx, by, bz) (t :: l)
-        done
-      done
-    done;
-    if (gx1 - gx0) * (gy1 - gy0) * (gz1 - gz0) < 2_000_000 then
-      for z = gz0 to gz1 do
-        for y = gy0 to gy1 do
-          for x = gx0 to gx1 do
-            let p = sparse_world f x y z in
-            let (q, pn) = closest p t in
-            let d2 = vdot (vsub p q) (vsub p q) in
-            if d2 < band *. band then begin
-              let key = (x, y, z) in
-              let cur = try Hashtbl.find best key
-                        with Not_found -> (1e30, 1.) in
-              if d2 < fst cur then begin
-                let sign = if vdot (vsub p q) pn < 0. then -1. else 1. in
-                Hashtbl.replace best key (d2, sign)
-              end
-            end
-          done
-        done
-      done
-  done;
-  Hashtbl.iter (fun (x, y, z) (d2, sign) ->
-    sparse_set f x y z (sign *. sqrt d2)) best;
-  (* stored points outside the band kept the block-centre
-     parity sign, which is wrong near concavities (false
-     inside blobs -> extra handles): fix their sign from
-     the closest bucket triangle *)
-  let bk v o = int_of_float (floor ((v -. o) /. band)) in
-  Hashtbl.iter (fun (bx, by, bz) blk ->
-    for lz = 0 to sblock - 1 do
-      for ly = 0 to sblock - 1 do
-        for lx = 0 to sblock - 1 do
-          let x = bx * sblock + lx and y = by * sblock + ly
-          and z = bz * sblock + lz in
-          if not (Hashtbl.mem best (x, y, z)) then begin
-            let p = sparse_world f x y z in
-            let (px, py, pz) = p in
-            let cands = try Hashtbl.find buckets
-                          (bk px ox, bk py oy, bk pz oz)
-                        with Not_found -> [] in
-            let bd = ref 1e30 and bs = ref 0. in
-            List.iter (fun t ->
-              let (q, pn) = closest p t in
-              let d2 = vdot (vsub p q) (vsub p q) in
-              if d2 < !bd then begin
-                bd := d2;
-                bs := if vdot (vsub p q) pn < 0. then -1. else 1.
-              end) cands;
-            if !bs <> 0. then
-              blk.((lz * sblock + ly) * sblock + lx) <-
-                !bs *. band
-          end
-        done
-      done
-    done) f.blocks;
+  f.tri_bbox <- tri_bbox;
+  let (bvh_bbox, bvh_left, bvh_right, bvh_count, order) =
+    build_bvh tris tri_bbox in
+  f.bvh_bbox <- bvh_bbox; f.bvh_left <- bvh_left;
+  f.bvh_right <- bvh_right; f.bvh_count <- bvh_count;
+  f.bvh_order <- order;
+  if dbg then Printf.eprintf "sparse_of_tris: bvh %.2fs\n%!"
+    (Sys.time () -. t_start);
+  (* candidate blocks: blocks touching a triangle, dilated
+     by two blocks (band = 4 cells < block = 8 cells, so
+     every band point lies in a dilated block; the second
+     ring becomes sign-only blocks for extract corners).
+     The C kernel fills them with exact BVH-equivalent
+     signed distance via a bucket grid; distance work is
+     bounded by surface blocks, never by triangles x
+     band-box volume. *)
+  let (ox, oy, oz) = f.sorigin in
+  let coords = candidate_blocks tri_bbox [| ox; oy; oz; cell |] in
+  let ncand = Array.length coords / 3 in
+  let cand = Array.init ncand (fun i ->
+    spack coords.(i*3) coords.(i*3+1) coords.(i*3+2)) in
+  if dbg then Printf.eprintf
+    "sparse_of_tris: candidate blocks %d %.2fs\n%!"
+    ncand (Sys.time () -. t_start);
+  let params = [| ox; oy; oz; cell; band |] in
+  let out = Array.make (ncand * 512) 0. in
+  let near = Array.make ncand 0 in
+  begin
+    sculpt_fill tris corner_id vnorm_acc fnorm enorm_tri
+      params coords out near;
+    for i = 0 to ncand - 1 do
+      let key = cand.(i) in
+      if near.(i) <> 0 then begin
+        Hashtbl.replace f.blocks key
+          (Array.sub out (i * 512) 512);
+        let (bx, by, bz) = sunpack key in
+        let (lx, ly, lz) = f.slo and (hx, hy, hz) = f.shi in
+        f.slo <- (min lx (bx * sblock), min ly (by * sblock),
+                  min lz (bz * sblock));
+        f.shi <- (max hx (bx * sblock + sblock - 1),
+                  max hy (by * sblock + sblock - 1),
+                  max hz (bz * sblock + sblock - 1))
+      end else begin
+        let bs = Bytes.make 512 '\000' in
+        for j = 0 to 511 do
+          if out.(i * 512 + j) < 0. then Bytes.set bs j '\001'
+        done;
+        Hashtbl.replace f.sign_blocks key bs
+      end
+    done
+  end;
+  f.last_valid <- false; f.last_block <- None;
+  if dbg then Printf.eprintf
+    "sparse_of_tris: stored blocks %d sign blocks %d total %.2fs\n%!"
+    (Hashtbl.length f.blocks) (Hashtbl.length f.sign_blocks)
+    (Sys.time () -. t_start);
   f
 
 let sparse_block_count f = Hashtbl.length f.blocks
@@ -1179,6 +1269,13 @@ let sparse_apply f ~lo:(lx, ly, lz) ~hi:(hx, hy, hz) fn =
   and y1 = int_of_float (ceil ((hy -. oy) /. f.scell)) in
   let z0 = int_of_float (floor ((lz -. oz) /. f.scell))
   and z1 = int_of_float (ceil ((hz -. oz) /. f.scell)) in
+  for bz = sdiv z0 sblock to sdiv z1 sblock do
+    for by = sdiv y0 sblock to sdiv y1 sblock do
+      for bx = sdiv x0 sblock to sdiv x1 sblock do
+        Hashtbl.replace f.dirty (spack bx by bz) ()
+      done
+    done
+  done;
   for z = z0 to z1 do
     for y = y0 to y1 do
       for x = x0 to x1 do
@@ -1258,105 +1355,130 @@ let sparse_extent f =
   let (lx, ly, lz) = f.slo and (hx, hy, hz) = f.shi in
   (sparse_world f lx ly lz, sparse_world f hx hy hz)
 
-(* surface nets over stored blocks; cells whose corners are
-   all missing are skipped, missing corners take the parity
-   band value, so the shell closes across block boundaries *)
+(* surface nets over stored blocks; missing corners take
+   the exact sign at band magnitude, so the shell closes
+   across block boundaries.  Incremental: only dirty
+   blocks (brush bbox) and their ring are regenerated,
+   other edge quads are reused from the last extract. *)
+(* Extract entries: per sign-changing edge a quad whose four
+   vertices are (cell, inside-component) pairs -- manifold
+   surface nets: a cell whose inside corners form several
+   components gets one vertex per component, so checkerboard
+   configurations do not create non-manifold edges.
+   Entries are flat arrays (ekeys, vkeys 8/entry, pos
+   12/entry, flips) for the incremental cache. *)
+let sparse_extract_entries f =
+  let dbg = Sys.getenv_opt "OCBL_DEBUG" <> None in
+  let t0 = Sys.time () in
+  let gen keep =
+    (* C generation over flat block/sign arrays *)
+    let bkeys = Array.of_list
+        (Hashtbl.fold (fun k _ acc -> k :: acc) f.blocks []) in
+    Array.sort compare bkeys;
+    let nb = Array.length bkeys in
+    let bcoords = Array.make (nb * 3) 0 in
+    let bdata = Array.make (nb * 512) 0. in
+    Array.iteri (fun i k ->
+      let (bx, by, bz) = sunpack k in
+      bcoords.(i*3) <- bx; bcoords.(i*3+1) <- by;
+      bcoords.(i*3+2) <- bz;
+      Array.blit (Hashtbl.find f.blocks k) 0 bdata (i * 512) 512)
+      bkeys;
+    let skeys = Array.of_list
+        (Hashtbl.fold (fun k _ acc -> k :: acc) f.sign_blocks []) in
+    Array.sort compare skeys;
+    let ns = Array.length skeys in
+    let scoords = Array.make (ns * 3) 0 in
+    let sdata = Bytes.make (ns * 512) '\000' in
+    Array.iteri (fun i k ->
+      let (bx, by, bz) = sunpack k in
+      scoords.(i*3) <- bx; scoords.(i*3+1) <- by;
+      scoords.(i*3+2) <- bz;
+      Bytes.blit (Hashtbl.find f.sign_blocks k) 0 sdata
+        (i * 512) 512) skeys;
+    let keep_keys = Array.of_list
+        (Hashtbl.fold (fun k _ acc ->
+           if keep k then k :: acc else acc) f.blocks []) in
+    Array.sort compare keep_keys;
+    let keep_coords = Array.make (Array.length keep_keys * 3) 0 in
+    Array.iteri (fun i k ->
+      let (bx, by, bz) = sunpack k in
+      keep_coords.(i*3) <- bx; keep_coords.(i*3+1) <- by;
+      keep_coords.(i*3+2) <- bz) keep_keys;
+    let (ox, oy, oz) = f.sorigin in
+    extract_gen bcoords bdata scoords sdata keep_coords
+      [| ox; oy; oz; f.scell; f.band |] f.tris in
+  let entries = match f.extract_cache with
+    | Some cached when Hashtbl.length f.dirty = 0 -> cached
+    | Some (ce, cv, cp, cf) ->
+        let expanded = Hashtbl.create 256 in
+        Hashtbl.iter (fun k () ->
+          let (bx, by, bz) = sunpack k in
+          for dz = -1 to 1 do for dy = -1 to 1 do
+            for dx = -1 to 1 do
+              Hashtbl.replace expanded
+                (spack (bx+dx) (by+dy) (bz+dz)) ()
+            done
+          done done) f.dirty;
+        let keep = Array.make (Array.length ce) false in
+        let nkeep = ref 0 in
+        for i = 0 to Array.length ce - 1 do
+          let (x3, y, z) = sunpack ce.(i) in
+          let x = sdiv x3 3 in
+          if not (Hashtbl.mem expanded
+                    (spack (sdiv x sblock) (sdiv y sblock)
+                       (sdiv z sblock)))
+          then begin keep.(i) <- true; incr nkeep end
+        done;
+        let (fe, fv, fp, ff) =
+          gen (fun k -> Hashtbl.mem expanded k) in
+        let nfresh = Array.length fe in
+        let total = !nkeep + nfresh in
+        let ekeys = Array.make total 0 in
+        let vkeys = Array.make (total * 8) 0 in
+        let pos = Array.make (total * 12) 0. in
+        let flips = Array.make total 0 in
+        let dst = ref 0 in
+        for i = 0 to Array.length ce - 1 do
+          if keep.(i) then begin
+            ekeys.(!dst) <- ce.(i);
+            Array.blit cv (i * 8) vkeys (!dst * 8) 8;
+            Array.blit cp (i * 12) pos (!dst * 12) 12;
+            flips.(!dst) <- cf.(i);
+            incr dst
+          end
+        done;
+        Array.blit fe 0 ekeys !dst nfresh;
+        Array.blit fv 0 vkeys (!dst * 8) (nfresh * 8);
+        Array.blit fp 0 pos (!dst * 12) (nfresh * 12);
+        Array.blit ff 0 flips !dst nfresh;
+        if dbg then Printf.eprintf
+          "sparse_extract: dirty %d expanded %d retained %d \
+           fresh %d %.2fs\n%!"
+          (Hashtbl.length f.dirty) (Hashtbl.length expanded)
+          !nkeep nfresh (Sys.time () -. t0);
+        (ekeys, vkeys, pos, flips)
+    | None -> gen (fun _ -> true) in
+  f.extract_cache <- Some entries;
+  Hashtbl.clear f.dirty;
+  if dbg then begin
+    let (ce, _, _, _) = entries in
+    Printf.eprintf "sparse_extract: entries %d total %.2fs\n%!"
+      (Array.length ce) (Sys.time () -. t0)
+  end;
+  entries
+
+let sparse_extract_indexed f =
+  let (_, vkeys, pos, flips) = sparse_extract_entries f in
+  assemble_quads vkeys pos flips
+
 let sparse_extract f =
-  let vert_id = Hashtbl.create 4096 in
-  let verts = ref [] and nv = ref 0 in
-  let corners =
-    [| (0,0,0); (1,0,0); (1,1,0); (0,1,0);
-       (0,0,1); (1,0,1); (1,1,1); (0,1,1) |] in
-  let edges =
-    [| (0,1); (1,2); (2,3); (3,0); (4,5); (5,6); (6,7); (7,4);
-       (0,4); (1,5); (2,6); (3,7) |] in
-  let cell_vert x y z =
-    match Hashtbl.find_opt vert_id (x, y, z) with
-    | Some i -> i
-    | None ->
-        let vals = Array.map
-          (fun (dx, dy, dz) -> sparse_get f (x+dx) (y+dy) (z+dz))
-          corners in
-        let inside = Array.exists (fun v -> v < 0.) vals in
-        let outside = Array.exists (fun v -> v >= 0.) vals in
-        if not (inside && outside) then begin
-          Hashtbl.replace vert_id (x, y, z) (-1); -1
-        end else begin
-          let sx = ref 0. and sy = ref 0. and sz = ref 0.
-          and cnt = ref 0 in
-          Array.iter (fun (a, b) ->
-            let va = vals.(a) and vb = vals.(b) in
-            if (va < 0.) <> (vb < 0.) then begin
-              let t = va /. (va -. vb) in
-              let (ax, ay, az) = corners.(a)
-              and (bx, by, bz) = corners.(b) in
-              sx := !sx +. float_of_int (x + ax)
-                    +. t *. float_of_int (bx - ax);
-              sy := !sy +. float_of_int (y + ay)
-                    +. t *. float_of_int (by - ay);
-              sz := !sz +. float_of_int (z + az)
-                    +. t *. float_of_int (bz - az);
-              incr cnt
-            end) edges;
-          let (ox, oy, oz) = f.sorigin in
-          let v = (ox +. (!sx /. float_of_int !cnt) *. f.scell,
-                   oy +. (!sy /. float_of_int !cnt) *. f.scell,
-                   oz +. (!sz /. float_of_int !cnt) *. f.scell) in
-          let i = !nv in incr nv;
-          verts := v :: !verts;
-          Hashtbl.replace vert_id (x, y, z) i;
-          i
-        end in
-  (* candidate cells: every cell touching a stored block,
-     plus the one-cell ring around them *)
-  let cells = Hashtbl.create 8192 in
-  Hashtbl.iter (fun (bx, by, bz) _ ->
-    for z = bz * sblock - 1 to bz * sblock + sblock do
-      for y = by * sblock - 1 to by * sblock + sblock do
-        for x = bx * sblock - 1 to bx * sblock + sblock do
-          Hashtbl.replace cells (x, y, z) ()
-        done
-      done
-    done) f.blocks;
-  Hashtbl.iter (fun (x, y, z) () -> ignore (cell_vert x y z)) cells;
-  let tris = ref [] in
-  let quad a b c d flip =
-    if a >= 0 && b >= 0 && c >= 0 && d >= 0 then begin
-      if flip then begin
-        tris := (a, c, b) :: (a, d, c) :: !tris
-      end else begin
-        tris := (a, b, c) :: (a, c, d) :: !tris
-      end
-    end in
-  (* lazy: quad cells just outside the candidate ring
-     (parity sign flips between missing blocks) must still
-     get their vertex, else the quad is dropped = hole *)
-  let vid x y z = cell_vert x y z in
-  (* quads around sign-changing grid edges whose cells are
-     candidates; iterate edges from candidate cells *)
-  Hashtbl.iter (fun (x, y, z) () ->
-    let a = sparse_get f x y z in
-    let bx = sparse_get f (x+1) y z in
-    if (a < 0.) <> (bx < 0.) then
-      quad (vid x (y-1) (z-1)) (vid x y (z-1))
-           (vid x y z) (vid x (y-1) z) (a >= 0.);
-    let by = sparse_get f x (y+1) z in
-    if (a < 0.) <> (by < 0.) then
-      quad (vid (x-1) y (z-1)) (vid x y (z-1))
-           (vid x y z) (vid (x-1) y z) (a < 0.);
-    let bz = sparse_get f x y (z+1) in
-    if (a < 0.) <> (bz < 0.) then
-      quad (vid (x-1) (y-1) z) (vid x (y-1) z)
-           (vid x y z) (vid (x-1) y z) (a >= 0.)) cells;
-  let verts = Array.of_list (List.rev !verts) in
-  let flat = Array.make (List.length !tris * 9) 0. in
-  List.iteri (fun i (a, b, c) ->
-    List.iteri (fun j id ->
-      let (x, y, z) = verts.(id) in
-      flat.(i * 9 + j * 3) <- x;
-      flat.(i * 9 + j * 3 + 1) <- y;
-      flat.(i * 9 + j * 3 + 2) <- z) [a; b; c])
-    (List.rev !tris);
+  let (verts, fidx) = sparse_extract_indexed f in
+  let flat = Array.make (Array.length fidx * 3) 0. in
+  Array.iteri (fun i vi ->
+    flat.(i*3) <- verts.(vi*3);
+    flat.(i*3+1) <- verts.(vi*3+1);
+    flat.(i*3+2) <- verts.(vi*3+2)) fidx;
   flat
 
 let sparse_sample f (x, y, z) =
@@ -1445,6 +1567,16 @@ let sparse_carve_crease f ~a ~b ~width ~strength =
    the parity band value): morphological closing in SDF
    form, fills tunnels narrower than the blur radius *)
 let sparse_blur f passes =
+  (* blur mutates block arrays directly: unshare first,
+     and the extract cache no longer applies *)
+  Hashtbl.iter (fun k () ->
+    match Hashtbl.find_opt f.blocks k with
+    | Some b -> Hashtbl.replace f.blocks k (Array.copy b)
+    | None -> ()) f.shared;
+  Hashtbl.clear f.shared;
+  f.extract_cache <- None;
+  Hashtbl.clear f.dirty;
+  f.last_valid <- false; f.last_block <- None;
   (* allocate a ring of blocks around the stored band so
      diffusion can move the surface into previously
      missing space (small tunnels actually fill) *)
@@ -1452,9 +1584,10 @@ let sparse_blur f passes =
   f.ring_done <- true;
   for _ = 1 to rings do
     let keys = Hashtbl.fold (fun k _ acc -> k :: acc) f.blocks [] in
-    List.iter (fun (bx, by, bz) ->
-      for dz = -1 to 1 do for dy = -1 to 1 do for dx = -1 to 1 do
-        let key = (bx + dx, by + dy, bz + dz) in
+    List.iter (fun k ->
+      let (bx, by, bz) = sunpack k in
+      for dz = -2 to 2 do for dy = -2 to 2 do for dx = -2 to 2 do
+        let key = spack (bx + dx) (by + dy) (bz + dz) in
         if not (Hashtbl.mem f.blocks key) then begin
           let blk = sparse_alloc f key in
           for lz = 0 to sblock - 1 do
@@ -1472,9 +1605,13 @@ let sparse_blur f passes =
         end
       done done done) keys
   done;
+  if Sys.getenv_opt "OCBL_DEBUG" <> None then
+    Printf.eprintf "blur: ring done blocks %d passes %d\n%!"
+      (Hashtbl.length f.blocks) passes;
   for _ = 1 to passes do
     let updates = ref [] in
-    Hashtbl.iter (fun (bx, by, bz) b ->
+    Hashtbl.iter (fun k b ->
+      let (bx, by, bz) = sunpack k in
       for lz = 0 to sblock - 1 do
         for ly = 0 to sblock - 1 do
           for lx = 0 to sblock - 1 do
@@ -1489,5 +1626,7 @@ let sparse_blur f passes =
           done
         done
       done) f.blocks;
-    List.iter (fun (x, y, z, v) -> sparse_set f x y z v) !updates
+    List.iter (fun (x, y, z, v) -> sparse_set f x y z v) !updates;
+    if Sys.getenv_opt "OCBL_DEBUG" <> None then
+      Printf.eprintf "blur: pass done\n%!"
   done
