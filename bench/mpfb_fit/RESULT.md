@@ -349,3 +349,27 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: crown silhouette still somewhat beanie-like,
   forehead largish, face longish/masculine, ponytail slab,
   nape/jaw skin flap spikes; not at 95 gate, not complete.
+
+## 2026-12-29 night 13: shorter lower third, softer jaw, narrower cap sides
+- Measured first vs 76: chin 0.860W below pupil (76 thirds
+  imply 0.698W), jaw band half-width 0.445W (76 bigonial half
+  0.384W), cap shell 11-14mm off skin at temple z 0.06-0.10.
+- White-model params only (no sculpt/CSG): chin-height
+  +0.15 -> -0.35 (it was lengthening the lower third; chin
+  up ~6mm, now 0.810W below pupil), head-round 0.15 -> 0.05,
+  head-fat 0.05 -> -0.05, chin-bones -0.5 frozen out of DIFF
+  (jaw half 0.445W -> 0.427W). Bisected: head-inverted-
+  triangular 0.25 broke lip-peak detection (mouth moved),
+  head-scale-vert 0.05 left lip_closure_recess marginal
+  0.0027W; both reverted, recorded not hidden.
+- Hair cap sides narrowed to temple: x taper -9% above
+  z 0.035 (ear coverage below untouched), temple bulge
+  0.055 -> 0.030, side panels x 0.0895 -> 0.0882.
+- Validator 0 warn at anchor W 0.1504; auto W 1 warn
+  (lip_closure_recess, pre-existing); iter20 control still
+  chin_neck_fusion_warn (13 warn). IoU train 0.8024 /
+  holdout 0.8144 (cropped head+neck; shorter face trades
+  silhouette IoU for 76 thirds).
+- Residuals: crown still somewhat beanie-like, forehead
+  largish, face still longish vs 76 thirds, ponytail slab,
+  nape/jaw skin flap spikes; not at 95 gate, not complete.

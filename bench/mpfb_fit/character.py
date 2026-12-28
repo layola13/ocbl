@@ -96,11 +96,15 @@ def cap_point(d, lift=0.0):
     # front-side quadrant out over the temples
     temple = np.exp(-((abs(d[0]) - 0.78) / 0.28) ** 2) \
         * max(0.0, -d[1]) * np.clip((0.11 - p[2]) / 0.09, 0, 1)
-    p[0] *= 1 + 0.055 * temple
+    p[0] *= 1 + 0.030 * temple
     # flatten/narrow the crown: full-width dome read as a beanie;
     # taper x/y above z 0.08 (ear-level sides untouched), top
     # stays ~1mm over the scalp dome (skin top fitted 0.1458,
     # cap top fitted ~0.1468)
+    # narrow the sides to the temple: cap shell sat 11-14mm
+    # off the skin at z 0.06-0.10 (wide helmet sides); taper
+    # x above ear level only, ear coverage below untouched
+    p[0] *= 1 - 0.09 * np.clip((p[2] - 0.035) / 0.045, 0, 1) * abs(d[0])
     taper = np.clip((p[2] - 0.08) / 0.085, 0, 1)
     p[0] *= 1 - 0.030 * taper
     p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.02 * taper)
@@ -357,10 +361,11 @@ def main():
     setp("forehead-trans", 0.1)
     setp("cheek-bones", -0.50); setp("cheek-volume", -0.25)  # bizyg 0.44W->76 0.428 half
     setp("chin-width", -0.60); setp("chin-triangle", 0.35)
-    setp("chin-prominent", -0.15); setp("chin-height", 0.15); setp("forehead-temple", -0.2)
+    setp("chin-prominent", -0.15); setp("chin-height", -0.35); setp("forehead-temple", -0.2)  # chin-height was +0.15 lengthening lower third
     setp("head-oval", 0.38); setp("neck-scale-horiz", -0.35)  # neck slimmer
     setp("head-scale-vert", 0.10); setp("head-scale-horiz", -0.30)  # H/W vs 76 1.358
-    setp("head-round", 0.15); setp("head-fat", 0.05)
+    setp("head-round", 0.05); setp("head-fat", -0.05)  # jaw soften: round/fat widened jaw band
+    setp("chin-bones", -0.5)  # narrower jaw
     setp("chin-jaw-drop", -0.35); setp("forehead-scale-vert", -0.15)
     setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)  # fuller lips, heights stay 76
     setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)
@@ -379,7 +384,7 @@ def main():
            "head-invertedtriangular", "cheek-", "chin-width",
            "chin-triangle", "chin-prominent", "chin-height", "neck-", "forehead-temple",
            "head-scale-vert", "head-scale-horiz", "head-fat",
-           "chin-jaw-drop", "forehead-scale-vert")
+           "chin-jaw-drop", "forehead-scale-vert", "chin-bones")
     face = [i for i, n in enumerate(pname) if (n.split("-")[0] in
             ("nose", "chin", "head", "cheek", "l", "r")
             or "young" in n) and not n.startswith(ban) and not n.endswith("-young")]
@@ -510,7 +515,7 @@ def main():
                 # hug the head ellipsoid: x falls toward front/
                 # top (steep fall + floor clamp made a flat sheet
                 # reading as a white rectangle from the side)
-                _x = 0.0895 - 0.055 * ((_y + 0.049) / 0.070) ** 2 \
+                _x = 0.0882 - 0.055 * ((_y + 0.049) / 0.070) ** 2 \
                     - 0.030 * ((_z - 0.038) / 0.060) ** 2
                 _pv.append(xf([_side * max(_x, 0.052), _y, _z]))
         for _j in range(8):
