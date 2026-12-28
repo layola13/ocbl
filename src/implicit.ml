@@ -1069,27 +1069,32 @@ let load_views path =
 
 (* ================= csg_fit (P0-2) ================= *)
 
-(* Greedy sphere/box CSG fit against the masks:
-   1. visual hull on a voxel grid (train views only),
-   2. greedy add spheres (centre = uncovered voxel weighted
-      by distance-to-boundary^2, radius = dist * 0.9/1/1.2,
-      best voxel-IoU gain wins; only non-decreasing IoU),
-   3. every 10 spheres try a subtractive box over the excess
-      region; fine phase allows subtractive spheres.
-   Returns the implicit tree and a report line. *)
-let csg_fit views ~cell ~max_spheres ~min_radius =
+type visual_hull = {
+  side : int;
+  spacing : float;
+  inside : bool array;
+  occupied : int array;
+}
+
+(* Keep the original grid registration across all fitting modes. Views
+   reserved for evaluation never enter the vote count, even with misses. *)
+let visual_hull ?(misses=0) views ~cell =
+  if not (Float.is_finite cell && cell > 0. && Float.is_finite views.ortho_h
+          && views.ortho_h > 0.) then
+    invalid_arg "csg_fit: cell and ortho_h must be finite and positive";
   let train = List.filter (fun v -> not v.holdout) views.list in
   if train = [] then invalid_arg "Implicit.csg_fit: no train views";
+  if misses < 0 || misses >= List.length train then
+    invalid_arg "csg_fit: misses must be nonnegative and smaller than train count";
+  if views.ortho_h /. cell > 220. then
+    invalid_arg "Implicit.csg_fit: cell too small for ortho_h";
   let half = views.ortho_h *. 0.5 in
   let n = max 8 (int_of_float (ceil (views.ortho_h /. cell))) in
-  if n > 220 then
-    invalid_arg "Implicit.csg_fit: cell too small for ortho_h";
   let total = n * n * n in
   let idx x y z = (z * n + y) * n + x in
   let wx x = views.center.x -. half +. (float_of_int x +. 0.5) *. cell in
   let wy y = views.center.y -. half +. (float_of_int y +. 0.5) *. cell in
   let wz z = views.center.z -. half +. (float_of_int z +. 0.5) *. cell in
-  let world x y z = v3 (wx x) (wy y) (wz z) in
   (* per-view projection coefficients, inlined in the hull
      loop: px = (ca*qx - sa*qy + tx) * k + w/2,
      py = h/2 - (sb*(sa*qx+ca*qy) + cb*qz + ty) * k *)
@@ -1111,8 +1116,8 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
       let qy = wy y -. views.center.y in
       for x = 0 to n - 1 do
         let qx = wx x -. views.center.x in
-        let inside = ref true and vi = ref 0 in
-        while !inside && !vi < nv do
+        let rejected = ref 0 and vi = ref 0 in
+        while !rejected <= misses && !vi < nv do
           let (ca, sa, sb, cb, k, ox, oy, w, h, mask) =
             vcoef.(!vi) in
           let px = int_of_float (floor
@@ -1121,10 +1126,10 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
             (oy -. (sb *. (sa *. qx +. ca *. qy) +. cb *. qz) *. k)) in
           if px < 0 || px >= w || py < 0 || py >= h
              || not mask.(py * w + px)
-          then inside := false;
+          then incr rejected;
           incr vi
         done;
-        if !inside then begin
+        if !rejected <= misses then begin
           let i = idx x y z in
           hull.(i) <- true;
           hull_list.(!hull_count) <- i;
@@ -1133,7 +1138,25 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
       done
     done
   done;
-  let hull_count = !hull_count in
+  if !hull_count = 0 then invalid_arg "csg_fit: empty training hull";
+  { side = n; spacing = cell; inside = hull;
+    occupied = Array.sub hull_list 0 !hull_count }
+
+(* Fit only against training occupancy. Keep the final edit order:
+   a later addition can legitimately refill a previous cut. *)
+let fit_hull views vh ~max_spheres ~min_radius =
+  if max_spheres <= 0 || not (Float.is_finite min_radius && min_radius > 0.)
+  then invalid_arg "csg_fit: spheres and min_radius must be positive";
+  let train = List.filter (fun v -> not v.holdout) views.list in
+  let cell = vh.spacing and n = vh.side in
+  let hull = vh.inside and hull_list = vh.occupied in
+  let total = Array.length hull and hull_count = Array.length hull_list in
+  let half = views.ortho_h *. 0.5 in
+  let idx x y z = (z * n + y) * n + x in
+  let wx x = views.center.x -. half +. (float_of_int x +. 0.5) *. cell in
+  let wy y = views.center.y -. half +. (float_of_int y +. 0.5) *. cell in
+  let wz z = views.center.z -. half +. (float_of_int z +. 0.5) *. cell in
+  let world x y z = v3 (wx x) (wy y) (wz z) in
   (* chamfer distance to hull boundary (in cells), iterated
      over hull voxels only *)
   let dist = Array.make total 0. in
@@ -1292,7 +1315,15 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
       done
     done;
     cur := iou_of !inter !occ_count in
-  let spheres = ref [] and subs = ref [] in
+  let pending = ref [] and cuts = ref 0 and result = ref (Union []) in
+  let flush () =
+    if !pending <> [] then begin
+      result := (match !result with
+        | Union [] -> Union (List.rev !pending)
+        | prev -> Union (prev :: List.rev !pending));
+      pending := []
+    end in
+  let cut p = flush (); result := Sub (!result, Prim p); incr cuts in
   (* deterministic LCG for candidate sampling *)
   let rng = ref 0x2545F491 in
   let rand () =
@@ -1334,7 +1365,7 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
     | None -> incr stall
     | Some (c, r) ->
         apply_add c r;
-        spheres := Prim (Sphere (c, r)) :: !spheres;
+        pending := Prim (Sphere (c, r)) :: !pending;
         incr added; stall := 0;
         (* every 10: try subtracting a box over the excess
            bbox (scanned from the occupied set, not the grid) *)
@@ -1368,7 +1399,7 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
             if iou_of (!inter - !di) (!occ_count - !do_) >= !cur
             then begin
               List.iter apply_sub_voxel !victims;
-              subs := Prim (Box (centre, hext)) :: !subs;
+              cut (Box (centre, hext));
               cur := iou_of !inter !occ_count
             end
           end
@@ -1390,13 +1421,12 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
       let r = max min_radius (cell *. 2.) in
       if eval_sub_sphere c r >= !cur then begin
         apply_sub_sphere c r;
-        subs := Prim (Sphere (c, r)) :: !subs
+        cut (Sphere (c, r))
       end
     end
   done;
-  let tree =
-    let base = Union (List.rev !spheres) in
-    List.fold_left (fun acc s -> Sub (acc, s)) base (List.rev !subs) in
+  flush ();
+  let tree = !result in
   (* silhouette IoU of the voxel occupancy (occupied set
      only), train/holdout *)
   let score v =
@@ -1426,11 +1456,152 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
          /. float_of_int (List.length vs) in
   let tr = mean train in
   let ho = mean (List.filter (fun v -> v.holdout) views.list) in
-  (tree, Printf.sprintf
+  (tree, occ, Printf.sprintf
      "csg_fit: %d spheres, %d subtractive, hull %d voxels, \
-      voxel IoU %.4f, silhouette train %.4f holdout %.4f"
-     (List.length !spheres) (List.length !subs) hull_count
-     !cur tr ho)
+      voxel IoU %.4f, voxel silhouette train %.4f holdout %.4f"
+     !added !cuts hull_count !cur tr ho)
+
+let csg_fit views ~cell ~max_spheres ~min_radius =
+  let tree, _, report =
+    fit_hull views (visual_hull views ~cell) ~max_spheres ~min_radius in
+  (tree, report)
+
+(* Put occupancy on the same cell centres as the silhouette votes.
+   The positive collar closes the base where a bust meets the image edge.
+   A hybrid retains the fitted indicator away from disagreement voxels. *)
+let hull_field ?base ?(residual=1.) views vh ~smooth =
+  if smooth < 0 || smooth > 32 then invalid_arg "csg_fit: smooth must be 0..32";
+  if not (residual >= 0. && residual <= 1.) then
+    invalid_arg "csg_fit: residual must be in [0,1]";
+  let cell = vh.spacing and n = vh.side and pad = 2 in
+  let m = n + 2 * pad in
+  let origin v = v -. views.ortho_h *. 0.5 +. (0.5 -. float pad) *. cell in
+  let c = views.center in
+  let f = Sculpt.make ~nx:m ~ny:m ~nz:m ~cell
+      ~origin:(origin c.x, origin c.y, origin c.z) in
+  let d = f.d in
+  Array.fill d 0 (Array.length d) 1.;
+  let sign yes = if yes then -1. else 1. in
+  for z = 0 to n-1 do
+    for y = 0 to n-1 do
+      let start = Sculpt.index f pad (y+pad) (z+pad) in
+      for x = 0 to n-1 do
+        let i = (z*n+y)*n+x in
+        let target = sign vh.inside.(i) in
+        d.(start+x) <- (match base with
+          | None -> target
+          | Some occ ->
+              let a = sign occ.(i) in
+              a +. residual *. (target -. a))
+      done
+    done
+  done;
+  (* Separable binomial blur. A rolling sample keeps this in-place. *)
+  let line start stride =
+    let prev = ref d.(start) in
+    for j = 1 to m-2 do
+      let i = start + j * stride in
+      let v = d.(i) in
+      d.(i) <- (!prev +. 2. *. v +. d.(i+stride)) *. 0.25;
+      prev := v
+    done in
+  for _round = 1 to smooth do
+    for a = 1 to m-2 do
+      for b = 1 to m-2 do
+        line ((a*m+b)*m) 1;
+        line (a*m*m+b) m;
+        line (a*m+b) (m*m)
+      done
+    done
+  done;
+  f
+
+(* Surface nets emits four faces around an edge for a checkerboard
+   plaquette. Erode only its weaker negative sample. One-way changes
+   terminate and never create a bridge between disjoint solids. *)
+let resolve_diagonals (f : Sculpt.field) =
+  let d = f.d and m = f.nx in
+  let changed = ref 0 in
+  let face i a b =
+    let u = i+a and v = i+b and w = i+a+b in
+    if (d.(i) < 0.) <> (d.(u) < 0.) &&
+       (d.(i) < 0.) = (d.(w) < 0.) && (d.(u) < 0.) = (d.(v) < 0.) then begin
+      let p, q = if d.(i) < 0. then i,w else u,v in
+      let j = if d.(p) > d.(q) then p else q in
+      d.(j) <- -. d.(j);
+      incr changed
+    end in
+  let rec pass () =
+    let old = !changed in
+    for z = 1 to m-2 do
+      for y = 1 to m-2 do
+        for x = 1 to m-2 do
+          let i = (z*m+y)*m+x in
+          face i 1 m; face i 1 (m*m); face i m (m*m)
+        done
+      done
+    done;
+    if !changed <> old then pass () in
+  pass (); !changed
+
+(* Convert the smoothed indicator to distances in metres for subsequent
+   sculpt/carve operations. Seed at sub-cell zero crossings and extend
+   distances with upwind sweeps of the discrete Eikonal equation. *)
+let redistance (f : Sculpt.field) =
+  let d = f.d and m = f.nx in
+  let mm = m*m in
+  let dist = Array.make (Array.length d) 1e6 in
+  let edge i j =
+    let a = d.(i) and b = d.(j) in
+    if (a < 0.) <> (b < 0.) then begin
+      let t = max 0.04 (min 0.96 (a /. (a -. b))) in
+      dist.(i) <- min dist.(i) t;
+      dist.(j) <- min dist.(j) (1. -. t)
+    end in
+  for z = 0 to m-2 do
+    for y = 0 to m-2 do
+      for x = 0 to m-2 do
+        let i = z*mm+y*m+x in
+        edge i (i+1); edge i (i+m); edge i (i+mm)
+      done
+    done
+  done;
+  let update i a b c =
+    let a,b = min a b, max a b in
+    let b,c = min b c, max b c in
+    let a,b = min a b, max a b in
+    if a < dist.(i) then begin
+      let ab = b -. a in
+      let t = if ab >= 1. then a +. 1.
+        else (a +. b +. sqrt (2. -. ab *. ab)) *. 0.5 in
+      let t = if t <= c then t else
+        let ac = c -. a and bc = c -. b in
+        (a +. b +. c +. sqrt (max 0. (3. -. ab*.ab -. ac*.ac -. bc*.bc))) /. 3. in
+      dist.(i) <- min dist.(i) t
+    end in
+  let last = Array.length d - 1 in
+  for pass = 0 to 3 do
+    for j = 0 to last do
+      let i = if pass mod 2 = 0 then j else last-j in
+      if dist.(i) >= 1. then begin
+        let x = i mod m and y = (i/m) mod m in
+        let near k lo hi =
+          min (if lo then 1e6 else dist.(i-k))
+              (if hi then 1e6 else dist.(i+k)) in
+        update i (near 1 (x=0) (x=m-1)) (near m (y=0) (y=m-1))
+          (near mm (i<mm) (i>last-mm))
+      end
+    done
+  done;
+  Array.iteri (fun i v ->
+    d.(i) <- (if v < 0. then -.f.cell else f.cell) *. dist.(i)) d
+
+let finish_hull f =
+  let fixed = resolve_diagonals f in
+  if not (Array.exists (fun v -> v < 0.) f.Sculpt.d) then
+    invalid_arg "csg_fit: empty surface after smoothing, reduce smooth";
+  redistance f;
+  fixed
 
 (* ================= multiview tighten (P1-5) ================= *)
 

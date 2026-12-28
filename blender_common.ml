@@ -1993,7 +1993,8 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("fit_params", [s "path"],
      ["path"; "spheres"; "ellipsoids"; "capsules"; "boxes";
       "landmarks"; "k"; "iters"; "cell"]);
-    ("csg_fit", [s "path"], ["path"; "cell"; "spheres"; "min_radius"]);
+    ("csg_fit", [s "path"], ["path"; "cell"; "spheres"; "min_radius";
+      "mode"; "smooth"; "misses"; "residual"]);
     ("multiview", [s "path"], ["path"; "steps"; "align"; "shade"]);
     ("mv_score", [s "path"],
      ["path"; "shade"; "regions"; "heatmap"; "overlay";
@@ -5843,12 +5844,41 @@ and call name (args, kwargs) : value =
       let cell = kwnum kwargs "cell" 0.003 in
       let spheres = int_of_float (kwnum kwargs "spheres" 300.) in
       let min_r = kwnum kwargs "min_radius" 0.0045 in
-      let (tree, report) = (try Implicit.csg_fit views ~cell
-                              ~max_spheres:spheres ~min_radius:min_r
-                            with Invalid_argument msg ->
-                              failwith (pos_str !call_at ^ ": " ^ msg)) in
-      scene.log <- scene.log @ [report];
-      implicit_part_of_tree tree cell
+      let mode = match kw kwargs "mode" (VStr "spheres") with
+        | VStr ("spheres" | "hull" | "hybrid" as v) -> v
+        | _ -> failwith (pos_str !call_at ^ ": csg_fit: unknown mode") in
+      let integer name fallback =
+        let v = kwnum kwargs name fallback in
+        if not (Float.is_integer v) then
+          failwith (pos_str !call_at ^ ": csg_fit: integer required for " ^ name);
+        int_of_float v in
+      let misses = integer "misses" 0. in
+      let smooth = integer "smooth" 2. in
+      let residual = kwnum kwargs "residual" 0.85 in
+      (try
+         if mode <> "hybrid" && List.mem_assoc "residual" kwargs then
+           invalid_arg "csg_fit: residual requires hybrid mode";
+         if mode = "spheres" && List.mem_assoc "smooth" kwargs then
+           invalid_arg "csg_fit: smooth requires hull or hybrid mode";
+         let vh = Implicit.visual_hull ~misses views ~cell in
+         let build () =
+           let tree, occ, report = Implicit.fit_hull views vh
+               ~max_spheres:spheres ~min_radius:min_r in
+           scene.log <- scene.log @ [report];
+           tree, occ in
+         if mode = "spheres" then implicit_part_of_tree (fst (build ())) cell
+         else begin
+           let base = if mode = "hull" then None else Some (snd (build ())) in
+           let f = Implicit.hull_field ?base ~residual views vh ~smooth in
+           let fixed = Implicit.finish_hull f in
+           scene.log <- scene.log @ [Printf.sprintf
+             "csg_fit: %s, hull %d voxels, misses %d, smooth %d, resolved %d diagonals"
+             mode (Array.length vh.occupied) misses smooth fixed];
+           match mk_part (Sculpt.sample f) with
+           | VPart p -> VPart (clay_part_of_field p f)
+           | v -> v
+         end
+       with Invalid_argument msg -> failwith (pos_str !call_at ^ ": " ^ msg))
   | "fit_params", _ ->
       let path = match args with
         | VStr s :: _ -> s
