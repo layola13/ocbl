@@ -22,8 +22,6 @@ newmtl hair
 Kd 0.17 0.13 0.1
 newmtl hair
 Kd 0.17 0.13 0.1
-newmtl hair
-Kd 0.17 0.13 0.1
 newmtl skin_diffuse
 Kd 1 1 1
 map_Kd diffuse.jpg

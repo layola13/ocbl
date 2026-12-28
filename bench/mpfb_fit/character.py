@@ -69,8 +69,15 @@ def tube(points, radii, seg=14, squash_y=0.7):
     return V, F
 
 def hair_cap():
-    # scalp shell: ellipsoid section, hairline above brow, down the back
-    c = np.array([0, -0.045, 0.062]); rad = np.array([0.087, 0.121, 0.112])
+    # scalp shell hugging the skull (base frame): skin bbox fitted
+    # x +-0.091 y[-0.122,0.096] z top 0.147; cap top fitted 0.151
+    # (was 0.158, egg; 0.148 let scalp poke through), front fitted
+    # -0.112 (was -0.134 protruding shell), sides fitted +-0.096.
+    # Hairline front centre fitted
+    # z 0.086 vs measured-76 thirds target 0.093 (glabella pupil
+    # +0.106W + upper third 0.358W); temple raise flattens the arc
+    # whose centre peak read as a high hairline / huge forehead.
+    c = np.array([0, -0.042, 0.060]); rad = np.array([0.092, 0.103, 0.109])
     V, F, grid = [], [], {}
     for j, phi in enumerate(np.linspace(0, np.pi, 97)):       # phi from top
         for i, th in enumerate(np.linspace(0, 2 * np.pi, 129)[:-1]):
@@ -79,7 +86,8 @@ def hair_cap():
             # hairline by azimuth: front high, sides above ear, back low
             yd = d[1]  # -1 front .. +1 back
             zmin = 0.052 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-                + 0.027 * max(0.0, -yd) * (1 - abs(d[0])) \
+                + 0.024 * max(0.0, -yd) * (1 - abs(d[0])) \
+                + 0.012 * abs(d[0]) * max(0.0, -yd) \
                 - 0.068 * abs(d[0]) ** 3 * (1 - abs(yd))  # sides over ears
             if p[2] > zmin:
                 grid[(j, i)] = len(V); V.append(p)
@@ -346,13 +354,9 @@ def main():
                      [0.029, 0.033, 0.028, 0.020, 0.011])
     tv, tf = tube([xf(q) for q in pts], [r * sc for r in _rad], seg=20)
     parts.append(("hair", tv, tf, CFG["hair"]))
-    # no fringe / no side locks (character: swept-back hairline,
-    # ponytail); one thick tapered ponytail strand over the
-    # shoulder, visible from the front
-    _pts = [xf(q) for q in ([0.055, 0.045, 0.075], [0.078, 0.005, 0.02],
-                            [0.080, -0.045, -0.05], [0.074, -0.062, -0.125])]
-    _v, _f = tube(_pts, [r * sc for r in (0.016, 0.015, 0.012, 0.006)], seg=16, squash_y=0.6)
-    parts.append(("hair", _v, _f, CFG["hair"]))
+    # no fringe / no side locks / no shoulder strand (read as a
+    # straight slab from the front); ponytail hangs at the back
+    # only, visible side/back.
     with open(os.path.join(HERE, "character.mtl"), "w") as f:
         for name, _, _, col in parts:
             f.write(f"newmtl {name}\nKd {col[0]} {col[1]} {col[2]}\n")

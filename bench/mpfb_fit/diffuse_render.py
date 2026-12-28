@@ -73,6 +73,27 @@ COL = dict(eye_white=(0.96, 0.95, 0.93), iris=(0.16, 0.10, 0.06),
            lid=(0.70, 0.48, 0.38), neck=(0.70, 0.48, 0.38),  # diffuse skin median, no white band
            skin=(0.93, 0.76, 0.66))
 
+def vertex_normals(V, F):
+    """Area-weighted smooth vertex normals (kills low-poly facets)."""
+    N = np.zeros_like(V)
+    for f in F:
+        for k in range(1, len(f) - 1):
+            i0, i1, i2 = f[0], f[k], f[k + 1]
+            n = np.cross(V[i1] - V[i0], V[i2] - V[i0])
+            N[i0] += n; N[i1] += n; N[i2] += n
+    ln = np.linalg.norm(N, axis=1, keepdims=True)
+    return N / np.maximum(ln, 1e-12)
+
+def bilinear(img, uu, vv):
+    """Bilinear sample img[H,W,3] at float uv in [0,1] (v down)."""
+    h, w = img.shape[:2]
+    x = np.clip(uu, 0, 1) * (w - 1); y = np.clip(vv, 0, 1) * (h - 1)
+    x0 = np.floor(x).astype(int); y0 = np.floor(y).astype(int)
+    x1 = np.minimum(x0 + 1, w - 1); y1 = np.minimum(y0 + 1, h - 1)
+    fx = (x - x0)[..., None]; fy = (y - y0)[..., None]
+    return (img[y0, x0] * (1 - fx) * (1 - fy) + img[y0, x1] * fx * (1 - fy)
+            + img[y1, x0] * (1 - fx) * fy + img[y1, x1] * fx * fy)
+
 def render(parts, yaw, W=480, H=600, textured=True):
     """Z-buffer rasteriser, barycentric texture interpolation."""
     c, s = np.cos(yaw), np.sin(yaw)
@@ -83,6 +104,7 @@ def render(parts, yaw, W=480, H=600, textured=True):
     light = np.array([-0.4, -0.8, 0.45]); light /= np.linalg.norm(light)
     for name, V, F in parts:
         P = V @ R.T
+        VN = vertex_normals(V, F) @ R.T
         xy = np.stack([P[:, 0] * scale + W / 2, H / 2 - P[:, 2] * scale], 1)
         uv = uv_of(V) if name == "skin" else None
         cen = V.mean(0); rad = np.linalg.norm(V - cen, axis=1).max() if len(V) else 1
@@ -91,9 +113,7 @@ def render(parts, yaw, W=480, H=600, textured=True):
                 idx = [f[0], f[k], f[k + 1]]
                 tri = P[idx]; pts = xy[idx]
                 n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
-                nn = np.linalg.norm(n)
-                if nn < 1e-12: continue
-                shade = 0.35 + 0.65 * abs(n / nn @ light)
+                if np.linalg.norm(n) < 1e-12: continue
                 x0, x1 = int(max(0, pts[:, 0].min())), int(min(W - 1, pts[:, 0].max()))
                 y0, y1 = int(max(0, pts[:, 1].min())), int(min(H - 1, pts[:, 1].max()))
                 if x1 < x0 or y1 < y0: continue
@@ -112,11 +132,15 @@ def render(parts, yaw, W=480, H=600, textured=True):
                 sub_z = zbuf[y0:y1 + 1, x0:x1 + 1]
                 m &= depth < sub_z
                 if not m.any(): continue
+                # smooth shading: barycentric vertex-normal interpolation
+                nrm = (a[..., None] * VN[idx[0]] + b[..., None] * VN[idx[1]]
+                       + cc[..., None] * VN[idx[2]])
+                nrm /= np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-12)
+                shade = 0.35 + 0.65 * np.abs(nrm @ light)
                 if textured and name == "skin":
                     uu = a * uv[idx[0], 0] + b * uv[idx[1], 0] + cc * uv[idx[2], 0]
                     vv = a * uv[idx[0], 1] + b * uv[idx[1], 1] + cc * uv[idx[2], 1]
-                    col = tex[np.clip(((1 - vv) * TH).astype(int), 0, TH - 1),
-                              np.clip((uu * TW).astype(int), 0, TW - 1)]
+                    col = bilinear(tex, uu, 1 - vv)
                 elif textured and name == "eye_white":
                     loc = (a[..., None] * V[idx[0]] + b[..., None] * V[idx[1]] +
                            cc[..., None] * V[idx[2]] - cen) / rad
@@ -151,7 +175,7 @@ def render(parts, yaw, W=480, H=600, textured=True):
                 else:
                     col = np.full(gx.shape + (3,), [0.92, 0.91, 0.90])
                 sub = img[y0:y1 + 1, x0:x1 + 1]
-                sub[m] = np.clip(col[m] * shade, 0, 1) * 255
+                sub[m] = np.clip(col[m] * shade[m][:, None], 0, 1) * 255
                 sub_z[m] = depth[m]
     return Image.fromarray(img.astype(np.uint8))
 

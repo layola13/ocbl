@@ -186,3 +186,24 @@ skin IoU, eye/brow measured errors, plaster sheet.
   holdout 0.8181 (unchanged params, assembly/render only).
 - Residuals: hair cap still smooth helmet edge, ponytail
   straight slab, face still longish; not at 95 gate, not complete.
+
+## 2026-12-29 night 6: hairline/thirds, hug cap, smooth shading
+- Measured-76 thirds: glabella pupil+0.106W + upper third
+  0.358W -> hairline z 0.093 fitted; cap front centre was
+  0.089 but read high from the egg cap (top fitted 0.158 vs
+  scalp 0.147) and centre-peak arc. Cap ellipsoid now hugs
+  skull: c(0,-0.042,0.060) rad(0.092,0.103,0.109) base, top
+  fitted 0.151, front -0.112 (was -0.134), front-centre lift
+  0.027->0.024 + temple raise 0.012 flattening the arc.
+  (0.148 top let scalp poke through; +3mm shell fixed it.)
+- Shoulder ponytail strand deleted (straight slab from
+  front); ponytail hangs at back only, visible side/back.
+- diffuse_render.py: area-weighted smooth vertex normals,
+  barycentric interpolation per pixel (plaster + diffuse),
+  bilinear diffuse sampling. Low-poly facet blotches gone.
+- Validator 0 warn at anchor W 0.1504; auto W still 1 warn
+  (lip_closure_recess, pre-existing). IoU train 0.8052 /
+  holdout 0.8181 (params unchanged, assembly/render only).
+- Residuals: cap still smooth helmet edge, forehead still
+  largish, ponytail slab at back, neck skin flap spikes
+  side/back, face still longish; not at 95 gate, not complete.
