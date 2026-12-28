@@ -1064,6 +1064,9 @@ let ply_off b (a : acc) =
 let obj b (a : acc) =
   let verts = ref [] in
   let uvs = ref [] in
+  (* Negative OBJ indices are relative to the counts at this face.
+     Recounting both lists here cost O(faces * (vertices + UVs)). *)
+  let nv = ref 0 and nt = ref 0 in
   let groups = ref [] in  (* name, faces, face uvs *)
   let cur_name = ref "part" and cur_faces = ref [] in
   let cur_uvs = ref [] in
@@ -1079,17 +1082,16 @@ let obj b (a : acc) =
     | "v" :: x :: y :: z :: _ ->
       (match float_of_string_opt x, float_of_string_opt y,
              float_of_string_opt z with
-       | Some x, Some y, Some z -> verts := v3 x y z :: !verts
+       | Some x, Some y, Some z -> incr nv; verts := v3 x y z :: !verts
        | _ -> a.bad <- true)
     | "vt" :: x :: y :: _ ->
       (match float_of_string_opt x, float_of_string_opt y with
-       | Some x, Some y -> uvs := (x, y) :: !uvs
+       | Some x, Some y -> incr nt; uvs := (x, y) :: !uvs
        | _ -> a.bad <- true)
     | "o" :: name :: _ | "g" :: name :: _ ->
       flush (); cur_name := name
     | "f" :: rest ->
-      let nv = List.length !verts in
-      let nt = List.length !uvs in
+      let nv = !nv and nt = !nt in
       let corners = List.filter_map (fun w ->
         match String.split_on_char '/' w with
         | head :: rest ->

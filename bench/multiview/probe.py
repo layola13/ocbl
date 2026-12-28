@@ -30,6 +30,22 @@ def png(path, w, h, pixel, bits=8, color=0):
                      chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+def obj_indices(d):
+    # Relative indices use counts at the face, before the last v/vt.
+    obj, src, result = d/"mesh.obj", d/"load.pipe", d/"loaded.glb"
+    src.write_text(f'p=load("{obj}")\n')
+    def export(first, second):
+        obj.write_text("o square\nv 0 0 0\nv 1 0 0\nv 1 0 1\n"
+                       "vt 0 0\nvt 1 0\nvt 1 1\n"
+                       f"f {first}\nv 0 0 1\nvt 0 1\nf {second}\n")
+        run("eval", "--scene", "--out", result, src)
+        return result.read_bytes()
+    reference = export("1/1 2/2 3/3", "1/1 3/3 4/4")
+    assert b"TEXCOORD_0" in reference
+    assert export("-3/-3 -2/-2 -1/-1", "1/1 -2/-2 -1/-1") == reference
+    print("PASS interleaved OBJ vertices, UVs and negative indices")
+
+
 def sheets(d):
     a, b = d/"mask.png", d/"depth.png"
     png(a, 16, 8, lambda x, y: bytes([255, 129 if (x % 8, y) == (2, 2)
@@ -129,6 +145,7 @@ def channels_and_follow(d):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
+        obj_indices(Path(tmp))
         sheets(Path(tmp))
         geometry(Path(tmp))
         channels_and_follow(Path(tmp))
