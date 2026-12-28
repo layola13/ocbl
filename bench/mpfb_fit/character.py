@@ -65,38 +65,51 @@ def tube(points, radii, seg=14, squash_y=0.7):
 
 def hair_cap():
     # scalp shell: ellipsoid section, hairline above brow, down the back
-    c = np.array([0, -0.045, 0.062]); rad = np.array([0.084, 0.118, 0.110])
+    c = np.array([0, -0.045, 0.062]); rad = np.array([0.087, 0.121, 0.112])
     V, F, grid = [], [], {}
-    for j, phi in enumerate(np.linspace(0, np.pi, 49)):       # phi from top
-        for i, th in enumerate(np.linspace(0, 2 * np.pi, 65)[:-1]):
+    for j, phi in enumerate(np.linspace(0, np.pi, 97)):       # phi from top
+        for i, th in enumerate(np.linspace(0, 2 * np.pi, 129)[:-1]):
             d = np.array([np.sin(phi) * np.cos(th), np.sin(phi) * np.sin(th), np.cos(phi)])
             p = c + rad * d
             # hairline by azimuth: front high, sides above ear, back low
             yd = d[1]  # -1 front .. +1 back
             zmin = 0.052 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-                + 0.020 * max(0.0, -yd) * (1 - abs(d[0]))
+                + 0.020 * max(0.0, -yd) * (1 - abs(d[0])) \
+                - 0.068 * abs(d[0]) ** 3 * (1 - abs(yd))  # sides over ears
             if p[2] > zmin:
                 grid[(j, i)] = len(V); V.append(p)
+            elif p[2] > zmin - 0.014:  # snap edge ring to hairline
+                q = p.copy(); q[2] = zmin
+                grid[(j, i)] = len(V); V.append(q)
     for (j, i), a in list(grid.items()):
-        quad = [grid.get((j, i)), grid.get((j, (i + 1) % 64)),
-                grid.get((j + 1, (i + 1) % 64)), grid.get((j + 1, i))]
+        quad = [grid.get((j, i)), grid.get((j, (i + 1) % 128)),
+                grid.get((j + 1, (i + 1) % 128)), grid.get((j + 1, i))]
         if all(q is not None for q in quad): F.append(quad)
     return np.array(V), F
 
 def lid_shell(c, r):
-    """Eyelid shell wrapping eyeball: skin-colour partial sphere
-    r*1.07 keeping top/bottom caps, almond aperture |z|<0.42r."""
+    """Eyelid shell wrapping eyeball: ellipsoid (1.08,1.04,1.10)r
+    centred on the eyeball so its front surface sits 0.04r in
+    front of the cornea everywhere (previous 0.62 squash put the
+    lid 1.5mm BEHIND the ball, which covered it).  Almond
+    aperture: upper margin +0.20r at centre (covers top ~1/3 of
+    the iris disc), lower margin -0.45r; fissure height
+    0.65r = 0.056W (76: 0.067W, expression over exact height), width
+    2.16r = 0.186W (76: 0.181W), corners taper to points."""
     V, F, grid = [], [], {}
-    seg, rings = 28, 18
+    seg, rings = 48, 32
     for j in range(rings + 1):
         phi = np.pi * j / rings            # from front pole (-y)
         for i in range(seg):
             th = 2 * np.pi * i / seg
             d = np.array([np.sin(phi) * np.cos(th), -np.cos(phi),
                           np.sin(phi) * np.sin(th)])
-            ap = (0.30 if d[2] > 0 else 0.24) * (1 - 0.5 * abs(d[0]))
-            if abs(d[2]) > ap and d[1] < 0.35:
-                grid[(j, i)] = len(V); V.append(c + np.array([0, -0.30 * r, 0]) + r * d * np.array([1.05, 0.62, 1.18]))
+            loc = r * d * np.array([1.08, 1.04, 1.10])
+            t = min(1.0, abs(loc[0]) / (1.02 * r))
+            taper = max(0.0, 1 - t * t) ** 0.35
+            if d[1] < 0.30 and (loc[2] > 0.20 * r * taper
+                                or loc[2] < -0.45 * r * taper):
+                grid[(j, i)] = len(V); V.append(c + loc)
     for (j, i), a in list(grid.items()):
         quad = [grid.get((j, i)), grid.get((j, (i + 1) % seg)),
                 grid.get((j + 1, (i + 1) % seg)), grid.get((j + 1, i))]
@@ -200,6 +213,7 @@ def main():
     setp("chin-width", -0.45); setp("chin-triangle", 0.35)
     setp("chin-prominent", -0.15); setp("chin-height", 0.15); setp("forehead-temple", -0.2)
     setp("head-oval", 0.35); setp("neck-scale-horiz", -0.2)
+    setp("head-scale-vert", 0.10); setp("head-scale-horiz", -0.30)  # H/W vs 76 1.358
     def loss(p):
         out = build(p)
         # measured-76 penalty: head width (temple band) vs 0.1504 m anchor
@@ -212,7 +226,8 @@ def main():
     ban = ("head-trans", "head-angle", "head-diamond", "head-square",
            "head-rectangular", "head-oval", "head-round", "head-triangular",
            "head-invertedtriangular", "cheek-", "chin-width",
-           "chin-triangle", "chin-prominent", "chin-height", "neck-", "forehead-temple")
+           "chin-triangle", "chin-prominent", "chin-height", "neck-", "forehead-temple",
+           "head-scale-vert", "head-scale-horiz")
     face = [i for i, n in enumerate(pname) if (n.split("-")[0] in
             ("nose", "chin", "head", "cheek", "l", "r")
             or "young" in n) and not n.startswith(ban) and not n.endswith("-young")]
@@ -272,11 +287,21 @@ def main():
         v = np.asarray(v, float) * sc; v[1] += ty; v[2] += tz; return v
     for side in (1, -1):
         # eyeball forward + up for gaze; lid shell wraps it
-        c = xf([side * MEAS["front_ipd"]["rel"] * W / 2, -0.1225, 0.044])
+        c = xf([side * MEAS["front_ipd"]["rel"] * W / 2, -0.1210, 0.044])  # recessed 1.5mm
         ev, ef = sphere(c, 0.0125 * sc)
         parts.append(("eye_white", ev, ef, (0.96, 0.95, 0.93)))
         lv, lf = lid_shell(c, 0.0125 * sc)
         parts.append(("lid", lv, lf, CFG["skin"]))
+        _r = 0.0125 * sc
+        _lpts = []
+        for _t in np.linspace(-0.95, 0.95, 9):
+            _tap = max(0.0, 1 - _t * _t) ** 0.35
+            _lx, _lz = _t * 1.02 * _r, 0.20 * _r * _tap
+            _ly = -1.04 * _r * np.sqrt(max(0.05, 1 - (_lx / (1.08 * _r)) ** 2
+                                           - (_lz / (1.10 * _r)) ** 2))
+            _lpts.append(c + np.array([_lx, _ly - 0.0006, _lz]))
+        _lv, _lf = tube(_lpts, [0.0011 * sc] * 9, seg=8)
+        parts.append(("brow", _lv, _lf, CFG["brow"]))  # lash line
         bz = 0.044 + MEAS["front_brow_height_to_pupil_R"]["rel"] * W
         bpts = [xf([side * (0.062 + t * MEAS["front_brow_length_R"]["rel"]) * W,
                     -0.154 + 0.016 * t * t,
@@ -284,20 +309,30 @@ def main():
                 for t in (0, 0.25, 0.5, 0.75, 1.0)]
         bv, bf = tube(bpts, [r * sc for r in (0.0018, 0.0026, 0.0028, 0.0022, 0.0012)], seg=10)
         parts.append(("brow", bv, bf, CFG["brow"]))
-    _nc = xf([0, -0.075, 0]); _nv, _nf = [], []
-    for _z in (-0.078, -0.125):
+    # tapered neck/shoulders assembly (skin colour): covers the
+    # jagged white-model cut, flares to shoulders, no pedestal
+    _nv, _nf = [], []
+    for _z, _rx, _ry in ((-0.065, 0.038, 0.032), (-0.095, 0.042, 0.035),
+                         (-0.125, 0.052, 0.042), (-0.150, 0.068, 0.048)):
         for _i in range(24):
             _th = 2 * np.pi * _i / 24
-            _p = xf([0.042 * np.cos(_th), -0.075 + 0.036 * np.sin(_th), _z])
-            _nv.append(_p)
-    for _i in range(24):
-        _nf.append([_i, (_i + 1) % 24, 24 + (_i + 1) % 24, 24 + _i])
+            _nv.append(xf([_rx * np.cos(_th), -0.075 + _ry * np.sin(_th), _z]))
+    for _j in range(3):
+        for _i in range(24):
+            _nf.append([_j * 24 + _i, _j * 24 + (_i + 1) % 24,
+                        (_j + 1) * 24 + (_i + 1) % 24, (_j + 1) * 24 + _i])
     parts.append(("neck", np.array(_nv), _nf, CFG["skin"]))
     hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv]); parts.append(("hair", hv, hf, CFG["hair"]))
-    pts = [np.array([0, 0.055, 0.090]), np.array([0, 0.075, 0.045]),
-           np.array([0, 0.085, -0.01]), np.array([0, 0.082, -0.06]),
-           np.array([0, 0.078, -0.10])]
-    tv, tf = tube([xf(q) for q in pts], [r * sc for r in (0.024, 0.027, 0.023, 0.017, 0.010)])
+    _ctrl = np.array([[0, 0.055, 0.090], [0, 0.075, 0.045],
+                      [0, 0.085, -0.01], [0, 0.082, -0.06],
+                      [0, 0.078, -0.10]])
+    _tt = np.linspace(0, 1, 17)
+    pts = [np.array([0, np.interp(t, [0, .25, .5, .75, 1], _ctrl[:, 1]),
+                     np.interp(t, [0, .25, .5, .75, 1], _ctrl[:, 2])])
+           for t in _tt]
+    _rad = np.interp(_tt, [0, .25, .5, .75, 1],
+                     [0.024, 0.027, 0.023, 0.017, 0.010])
+    tv, tf = tube([xf(q) for q in pts], [r * sc for r in _rad], seg=20)
     parts.append(("hair", tv, tf, CFG["hair"]))
     with open(os.path.join(HERE, "character.mtl"), "w") as f:
         for name, _, _, col in parts:

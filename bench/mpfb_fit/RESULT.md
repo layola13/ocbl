@@ -119,3 +119,29 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: plaster eyes still ball-like (lid same colour), hair
   cap helmet edge, neck collar pedestal-like, face still long;
   hair is cap+ponytail, no strands; not at the 95 gate.
+
+## 2026-12-29 night 3: lid coverage, hairline, neck, face length
+- Root cause eyes still round: lid shell front surface sat
+  behind the eyeball (0.62 y-squash, 1.5mm), ball covered lid.
+  New lid shell ellipsoid (1.08,1.04,1.10)r centred on eyeball,
+  almond aperture upper +0.20r / lower -0.45r (covers top ~1/3
+  of iris, fissure 0.65r), eyeball recessed 1.5mm, dark lash
+  line tube along upper margin defines the almond in plaster.
+- Hair cap 97x128 grid, edge ring snapped to hairline curve
+  (no pixel stair), sides lowered over ears; side-lock slabs
+  removed; ponytail curve densified (17 pts, seg 20).
+- Neck pedestal cylinder replaced by tapered neck/shoulders
+  assembly in skin colour (diffuse COL neck added).
+- Face length: head-scale-vert 0.25->0.10, head-scale-horiz
+  -0.50->-0.30, frozen out of DIFF undo (H/W toward 76 1.358).
+- validate_morph.py: W auto from skin-only temple band p90
+  (assemblies no longer drift calibration; matches 0.1504
+  anchor), lip peaks = first local extremum outward from seam
+  (global frontmost was nose-underside slope). Character
+  warn 0 at anchor W 0.1504; iter20 control still
+  chin_neck_fusion_warn=1. Auto-W lip warn remains (wider head
+  scales landmark windows) -- recorded, not hidden.
+- IoU train 0.8102 / holdout 0.8172 (cropped head+neck).
+- Residuals: hair cap still smooth helmet (no strands), eyes
+  sleepy, jaw-side skin cut spikes at neck, face still longish;
+  not at the 95 gate, not complete.

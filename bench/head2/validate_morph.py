@@ -134,8 +134,19 @@ def main():
     if a.W:
         W = a.W
     else:
-        band = v[(v[:, 2] > 0.02 * span) & (v[:, 2] < 0.22 * span)]  # temple band rel. tip
-        W = float(np.percentile(np.abs(band[:, 0]), 95) * 2) if len(band) > 50 else 0.165
+        # temple band from skin only (assemblies must not drift W);
+        # p90 excludes ears, matches measured head width anchor
+        try:
+            v_skin = load_obj(a.mesh, a.axes, skip=(), only='skin')
+            v_skin[:, 2] -= tip[2]
+            band = v_skin[(v_skin[:, 2] > 0.02 * span) &
+                          (v_skin[:, 2] < 0.22 * span)]
+            W = float(np.percentile(np.abs(band[:, 0]), 90) * 2) \
+                if len(band) > 50 else 0.165
+        except Exception:
+            band = v[(v[:, 2] > 0.02 * span) & (v[:, 2] < 0.22 * span)]
+            W = float(np.percentile(np.abs(band[:, 0]), 95) * 2) \
+                if len(band) > 50 else 0.165
     F = Front(v, cell=0.02 * W)  # MPFB vertex spacing ~0.03W
     try:
         v_nolid = load_obj(a.mesh, a.axes, skip=('brow', 'hair', 'lid', 'neck'))
@@ -325,8 +336,20 @@ def main():
 
     # ---- mouth from profile peaks: closure seam between lip peaks ----
     mz = lm['mouth_z']
-    up_z, up_y = peak(mz + 0.005, mz + 0.055)
-    lo_z, lo_y = peak(mz - 0.07, mz - 0.005)
+    def lip_peak(z0, z1):
+        # first local front extremum scanning outward from the seam;
+        # global frontmost in the window is the nose underside slope
+        m = (zs >= min(z0, z1)) & (zs <= max(z0, z1)) & ~np.isnan(ys)
+        idx = np.where(m)[0]
+        if z0 > z1:
+            idx = idx[::-1]
+        for k in range(1, len(idx) - 1):
+            i = idx[k]
+            if ys[i] <= ys[i - 1] and ys[i] <= ys[i + 1]:
+                return float(zs[i]), float(ys[i])
+        return peak(min(z0, z1), max(z0, z1))
+    up_z, up_y = lip_peak(mz + 0.005, mz + 0.055)
+    lo_z, lo_y = lip_peak(mz - 0.005, mz - 0.07)
     if None in (up_y, lo_y) or up_z <= lo_z:
         add('lip_closure_recess', None, '>0.002', True, note='lip peaks not found')
     else:
