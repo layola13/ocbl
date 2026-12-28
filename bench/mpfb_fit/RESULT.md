@@ -487,3 +487,33 @@ skin IoU, eye/brow measured errors, plaster sheet.
   crown in diffuse, face still longish vs 76 thirds,
   ponytail slab, nape/jaw skin flap spikes; not at 95 gate,
   not complete.
+
+## 2026-12-29 night 18: full-head strands, thin arched brows, nose/eyes
+- Hair: strand bundles cover the whole head (1200 tubes,
+  ~45% hairline-rooted, ~55% crown/side-rooted, all sweeping
+  to the gather; per-strand radius 0.7-1.6mm, lift 0.4-3.8mm
+  varying along the strand, length jitter). Cap shell darkened
+  to a gap under-layer; azimuthal lump noise in cap_point
+  (+-2% radius waves, mostly outward -- inward lumps and a
+  shrunk cap both poked scalp spots through the crown, seen
+  in render and reverted) breaks the smooth ellipsoid outline.
+- Brows: tube radii ~40% thinner (max 2.8 -> 1.7mm), flatter
+  squash_y 0.45, arch raised (sin term 0.038W -> 0.052W, tail
+  drop -0.020W -> -0.030W); no longer thick/straight/masculine.
+- Nose (white-model params only): measured width already
+  0.196W vs 76 0.197W -- visual width was alae flare. All nose
+  params frozen at baseline weights (any refit path broke
+  lip/nostril estimators: flaring -0.25/volume -0.25 gave
+  nostril+lip warns, recorded) with only nose-flaring
+  0.25 -> 0.125; final width 0.197W, protrusion 0.0896W.
+- Eyes: eyeball+lid recessed 2.5mm (socket depth 0.023 ->
+  0.040W, target 0.078), lid upper margin +0.36r -> +0.30r;
+  diffuse bulge reduced, lid wrap still positive.
+- Validator 0 warn at anchor W 0.1504. IoU train 0.8011 /
+  holdout 0.8127. Plaster four views + diffuse personally
+  viewed: full strand coverage, thin arched brows, eyes
+  seated deeper.
+- Residuals: crown silhouette still somewhat beanie-like,
+  face still longish vs 76 thirds, ponytail slab, nape/jaw
+  skin flap spikes, side panel disc in side plaster; not at
+  95 gate, not complete.

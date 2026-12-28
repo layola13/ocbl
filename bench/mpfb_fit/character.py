@@ -71,7 +71,7 @@ def tube(points, radii, seg=14, squash_y=0.7):
 CAP_C = np.array([0, -0.042, 0.062])
 # R x/y enlarged ~2% so the harder crown/side taper below
 # keeps the same silhouette without scalp poking through
-CAP_R = np.array([0.0905, 0.1035, 0.104])
+CAP_R = np.array([0.0905, 0.1035, 0.104])  # shrink poked scalp spots through crown
 
 def hairline_z(d):
     # hairline by azimuth: front high, sides above ear, back low.
@@ -129,6 +129,13 @@ def cap_point(d, lift=0.0):
     p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.015 * taper)
     if p[2] > 0.12:
         p[2] = 0.12 + (p[2] - 0.12) * 0.985
+    # azimuthal lump noise: a perfect ellipsoid outline reads
+    # as a beanie in every view; +-2% radius waves (strands use
+    # cap_point too, so they follow the lumps)
+    az = np.arctan2(d[1], d[0])
+    lump = 1.008 + 0.016 * np.sin(11 * az + 2.0 * np.sin(5 * d[2] + 1.3)) \
+        + 0.010 * np.sin(23 * az - 3.0 * d[2])  # mostly outward: inward poked scalp spots
+    p = CAP_C + (p - CAP_C) * lump
     return p
 
 def hair_cap():
@@ -169,14 +176,14 @@ def pony_centre(t):
                      np.interp(t, tt, PONY_CTRL[:, 2])]), \
         float(np.interp(t, tt, PONY_RAD))
 
-def hair_strands(xf, sc, n=900, seed=20261229):
-    """Strand-bundle assembly, hairline ring only: 900 fine
-    tapered tubes rooted at the hairline (tips irregularly past
-    the cap edge, so the smooth beanie rim disappears), running
-    only the first ~1/3 of the way toward the gather and
-    tapering out; the crown itself is the cap shell with a
-    procedural strand texture in the renderer (full-length
-    bundles over the crown added volume and read as a beanie).
+def hair_strands(xf, sc, n=1200, seed=20261229):
+    """Strand-bundle assembly over the whole head: 1200 fine
+    tapered tubes, ~45% rooted at the hairline (tips irregularly
+    past the cap edge) and ~55% rooted over the crown/sides,
+    all sweeping back toward the gather with per-strand radius,
+    lift and length jitter so the silhouette breaks up instead
+    of the cap shell's smooth beanie outline.  The cap shell
+    (shrunk, darkened) is only a gap under-layer now.
     4 shade groups hair_s1..s4 (validator and renderer treat
     hair* as assembly, not skin)."""
     rng = np.random.default_rng(seed)
@@ -202,7 +209,8 @@ def hair_strands(xf, sc, n=900, seed=20261229):
         else:
             th = rng.uniform(-np.pi, np.pi)
         ph = float(np.interp(th, ths, phi_h))
-        if True:   # rooted at the hairline edge (ring only)
+        ring = rng.random() < 0.45
+        if ring:   # rooted at the hairline edge
             # tips irregular along the curve: smooth per-azimuth
             # wave (clusters of longer/shorter tips) + per-strand
             # jitter, so the edge reads as hair, not a cut rim
@@ -215,14 +223,14 @@ def hair_strands(xf, sc, n=900, seed=20261229):
             # behind the edge and sweep back
             phi0 = ph + float(np.clip(
                 wave * 0.6 + rng.normal(-0.020, 0.018), -0.070, 0.0))
-        else:                     # scalp interior, top density
-            phi0 = ph * rng.uniform(0.3, 0.85)
+        else:                     # crown/side interior roots
+            phi0 = ph * rng.uniform(0.12, 0.92)
         d0 = np.array([np.sin(phi0) * np.cos(th),
                        np.sin(phi0) * np.sin(th), np.cos(phi0)])
         ang = float(np.arccos(np.clip(d0 @ dg, -1, 1)))
         k1 = int(np.clip(round(ang / 0.15), 4, 10))
-        lift = rng.uniform(0.0003, 0.0018)
-        wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.001, 0.004)
+        lift = rng.uniform(0.0004, 0.0038)  # irregular lift breaks outline
+        wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.001, 0.007)
         # swept back: no side part.  Every strand runs straight
         # back toward the gather (azimuth drift removed; the
         # diagonal side-part sweep draped hair across the
@@ -231,9 +239,9 @@ def hair_strands(xf, sc, n=900, seed=20261229):
         perp = np.cross(d0, dg)
         perp = perp / np.linalg.norm(perp) if np.linalg.norm(perp) > 0.05 \
             else np.array([1.0, 0, 0])
-        r0 = rng.uniform(0.0008, 0.0013)
+        r0 = rng.uniform(0.0007, 0.0016)  # irregular bundle radius
         pts, radii = [], []
-        t_max = rng.uniform(0.38, 0.58)  # ring only, longer back flow
+        t_max = rng.uniform(0.38, 0.62) if ring else rng.uniform(0.55, 1.0)
         for j in range(k1 + 1):
             t = t_max * j / k1
             if ang < 1e-6:
@@ -249,7 +257,7 @@ def hair_strands(xf, sc, n=900, seed=20261229):
             ca, sa = np.cos(az), np.sin(az)
             d = np.array([ca * d[0] - sa * d[1],
                           sa * d[0] + ca * d[1], d[2]])
-            pts.append(cap_point(d, lift * (0.35 + 0.65 * t)))
+            pts.append(cap_point(d, lift * (0.35 + 0.65 * t) * (1 + 0.5 * np.sin(wig + t * 9))))
             radii.append(r0 * min(1.0, 0.65 + 0.20 * j) * (1 - 0.55 * (j / k1) ** 2))
         V, F = tube([xf(p) for p in pts], [r * sc for r in radii],
                     seg=5, squash_y=0.75)
@@ -279,7 +287,7 @@ def lid_shell(c, r):
             loc = r * d * np.array([1.08, 1.04, 1.10])
             t = min(1.0, abs(loc[0]) / (1.02 * r))
             taper = max(0.0, 1 - t * t) ** 0.35
-            if d[1] < 0.30 and (loc[2] > 0.36 * r * taper
+            if d[1] < 0.30 and (loc[2] > 0.30 * r * taper
                                 or loc[2] < -0.45 * r * taper):
                 grid[(j, i)] = len(V); V.append(c + loc)
     for (j, i), a in list(grid.items()):
@@ -391,6 +399,17 @@ def main():
     setp("chin-jaw-drop", -0.55); setp("forehead-scale-vert", -0.15)
     setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)  # fuller lips, heights stay 76
     setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)
+    # baseline nose weights frozen (fit path unstable: any
+    # refit breaks lip/nostril estimators); only flaring
+    # 0.25 -> 0.125 narrows the alae vs baseline width 0.196W
+    for _n, _w in dict(nose_base=0.25, nose_compression_uncompress=0.0625,
+                       nose_curve=-0.0625, nose_flaring=0.125, nose_greek=0.1875,
+                       nose_hump=-0.0625, nose_nostrils_width=-0.25,
+                       nose_point=-0.125, nose_scale_depth=-0.0625,
+                       nose_scale_horiz=-0.375, nose_scale_vert=0.1,
+                       nose_septumangle=0.25, nose_trans=0.125,
+                       nose_volume=0.125).items():
+        setp(_n.replace("_", "-"), _w)  # alae/volume narrower (width already 0.196W vs 76 0.197, visual width is flare)
     setp("mouth-lowerlip-height", -0.30)  # lower lip height 76 0.067W, DIFF had +0.375  # fuller lips, heights stay 76
     def loss(p):
         out = build(p)
@@ -406,7 +425,8 @@ def main():
            "head-invertedtriangular", "cheek-", "chin-width",
            "chin-triangle", "chin-prominent", "chin-height", "neck-", "forehead-temple",
            "head-scale-vert", "head-scale-horiz", "head-fat",
-           "chin-jaw-drop", "forehead-scale-vert", "chin-bones")
+           "chin-jaw-drop", "forehead-scale-vert", "chin-bones",
+           "nose-")  # all nose params frozen at baseline, flaring narrowed
     face = [i for i, n in enumerate(pname) if (n.split("-")[0] in
             ("nose", "chin", "head", "cheek", "l", "r")
             or "young" in n) and not n.startswith(ban) and not n.endswith("-young")]
@@ -441,9 +461,11 @@ def main():
         return e + 2.0 * (1 - iou(build(p))), mf
     nl, mf = nose_loss(p); print("nose before", {k: round(v, 3) for k, v in mf.items()}, round(nl, 3))
     nose_i = [i for i, n in enumerate(pname)
-              if n.split("-")[0] in ("nose", "mouth")
+              if n.split("-")[0] in ("mouth",)  # nose frozen
               and n not in ("mouth-scale-vert", "mouth-upperlip-height",
-                          "mouth-upperlip-volume", "mouth-lowerlip-volume")]
+                          "mouth-upperlip-volume", "mouth-lowerlip-volume",
+                          "nose-flaring", "nose-volume", "nose-scale-horiz",
+                          "nose-nostrils-width")]  # frozen narrower (fit compensated width back)
     for step in (0.25, 0.125, 0.0625):
         for i in nose_i:
             for sgn in (step, -step):
@@ -471,7 +493,7 @@ def main():
         v = np.asarray(v, float) * sc; v[1] += ty; v[2] += tz; return v
     for side in (1, -1):
         # eyeball forward + up for gaze; lid shell wraps it
-        c = xf([side * MEAS["front_ipd"]["rel"] * W / 2, -0.1210, 0.044])  # recessed 1.5mm
+        c = xf([side * MEAS["front_ipd"]["rel"] * W / 2, -0.1185, 0.044])  # recessed 4mm total vs diffuse bulge
         ev, ef = sphere(c, 0.0125 * sc)
         parts.append(("eye_white", ev, ef, (0.96, 0.95, 0.93)))
         lv, lf = lid_shell(c, 0.0125 * sc)
@@ -480,7 +502,7 @@ def main():
         _lpts = []
         for _t in np.linspace(-0.95, 0.95, 9):
             _tap = max(0.0, 1 - _t * _t) ** 0.35
-            _lx, _lz = _t * 1.02 * _r, 0.36 * _r * _tap
+            _lx, _lz = _t * 1.02 * _r, 0.30 * _r * _tap
             _ly = -1.04 * _r * np.sqrt(max(0.05, 1 - (_lx / (1.08 * _r)) ** 2
                                            - (_lz / (1.10 * _r)) ** 2))
             _lpts.append(c + np.array([_lx, _ly - 0.0006, _lz]))
@@ -489,9 +511,9 @@ def main():
         bz = 0.044 + MEAS["front_brow_height_to_pupil_R"]["rel"] * W
         bpts = [xf([side * (0.062 + t * MEAS["front_brow_length_R"]["rel"]) * W,
                     -0.154 + 0.016 * t * t,
-                    bz + 0.038 * W * np.sin(np.pi * t) - 0.020 * W * t])
+                    bz + 0.052 * W * np.sin(np.pi * t) - 0.030 * W * t])
                 for t in (0, 0.25, 0.5, 0.75, 1.0)]
-        bv, bf = tube(bpts, [r * sc for r in (0.0018, 0.0026, 0.0028, 0.0022, 0.0012)], seg=10)
+        bv, bf = tube(bpts, [r * sc for r in (0.0010, 0.0016, 0.0017, 0.0013, 0.0007)], seg=10, squash_y=0.45)
         parts.append(("brow", bv, bf, CFG["brow"]))
     # neck skin rings + round-shoulder collar/clothing assembly:
     # crew-neck rim scooped at the front, shoulder dome curving
@@ -544,12 +566,12 @@ def main():
             for _i in range(12):
                 _pf.append([_j * 13 + _i, _j * 13 + _i + 1,
                             (_j + 1) * 13 + _i + 1, (_j + 1) * 13 + _i])
-        parts.append(("hair", np.array(_pv), _pf, (0.150, 0.117, 0.092)))
+        parts.append(("hair", np.array(_pv), _pf, (0.105, 0.082, 0.064)))
     # cap shell (strand texture in renderer) + hairline strand
     # ring breaking the smooth edge; ponytail core near-full
     # radius, textured like the cap
     hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv])
-    parts.append(("hair", hv, hf, (0.150, 0.117, 0.092)))
+    parts.append(("hair", hv, hf, (0.105, 0.082, 0.064)))
     _tt = np.linspace(0, 1, 17)
     pts = [pony_centre(t)[0] for t in _tt]
     _rad = [pony_centre(t)[1] * 0.95 for t in _tt]
