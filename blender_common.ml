@@ -973,7 +973,7 @@ let explain_suffix () =
    pair counting as one edit. *)
 let spec_names = lazy (
   String.split_on_char ' '
-    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align")
+    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params")
 let known_names = lazy (
   Lazy.force spec_names @ String.split_on_char ' '
     "abs acos asin atan atan2 bbox chamfer2d check connected ease ellipse2d exp flick float floor keys len light linspace log max min noise offset2d photo pivot pow range rect2d regpoly2d round scale scatter section section_area section_loops size_x size_y size_z slot2d sqrt str subdivide sum tan union2d volume zip")
@@ -1186,6 +1186,12 @@ let mirror_cache : (Mesh.mesh * string * Mesh.mesh) list ref =
    thin relief a fraction of a cell each time) *)
 let clay_field_cache : (Mesh.mesh * Sculpt.field) list ref =
   ref []
+(* sparse narrow-band field memo by mesh identity + cell:
+   a sculpt chain reuses the cached field (copy-on-write
+   blocks, dirty-block extract) instead of re-voxelising
+   the whole part every dab *)
+let sparse_field_cache :
+  (Mesh.mesh * float * Sculpt.sparse) list ref = ref []
 (* sheet() mesh memo by rows identity + thickness + wrap:
    sheet(rows=_leaf) likewise rebuilds the same mesh per
    frame (its input list identity is stable via the static
@@ -1982,11 +1988,16 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("ibox", [a "size"], ["size"; "at"; "cell"]);
     ("icapsule", [a "a"; a "b"; n "r"], ["a"; "b"; "r"; "cell"]);
     ("iellipsoid", [a "size"], ["size"; "at"; "cell"]);
-    ("smin", [p "b"; n "k"], ["k"; "cell"]);
-    ("smax", [p "b"; n "k"], ["k"; "cell"]);
+    ("smin", [p "b"; n "k"], ["k"; "cell"; "form"; "k_rel"]);
+    ("smax", [p "b"; n "k"], ["k"; "cell"; "form"; "k_rel"]);
+    ("fit_params", [s "path"],
+     ["path"; "spheres"; "ellipsoids"; "capsules"; "boxes";
+      "landmarks"; "k"; "iters"; "cell"]);
     ("csg_fit", [s "path"], ["path"; "cell"; "spheres"; "min_radius"]);
     ("multiview", [s "path"], ["path"; "steps"; "align"; "shade"]);
-    ("mv_score", [s "path"], ["path"]);
+    ("mv_score", [s "path"],
+     ["path"; "shade"; "regions"; "heatmap"; "overlay";
+      "landmarks"; "shared"; "composite"]);
     ("mv_align", [s "path"], ["path"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
@@ -3389,23 +3400,38 @@ and clay_apply op p args kwargs =
        (* sparse narrow-band shared grid over the whole part:
           only surface blocks stored, extraction is one shell,
           no weld seam *)
-       let f = (try Sculpt.sparse_of_tris (clay_tris_of_mesh m) ~cell
-                with Invalid_argument msg ->
-                  failwith (pos_str !call_at ^ ": " ^ msg)) in
+       let (f, cache_hit) =
+         match List.find_opt (fun (m0, c0, _) ->
+                 m0 == m && abs_float (c0 -. cell) < cell *. 0.001)
+                 !sparse_field_cache with
+         | Some (_, _, f0) -> (Sculpt.sparse_copy f0, true)
+         | None ->
+             ((try Sculpt.sparse_of_tris (clay_tris_of_mesh m) ~cell
+               with Invalid_argument msg ->
+                 failwith (pos_str !call_at ^ ": " ^ msg)), false) in
        apply_tools_sparse f;
-       let tris = Sculpt.sparse_extract f in
-       let nv = Array.length tris / 9 in
-       let verts = Array.init (nv * 3) (fun i ->
-         Math.v3 tris.(i * 3) tris.(i * 3 + 1) tris.(i * 3 + 2)) in
-       let faces = List.init nv (fun i ->
-         [i * 3; i * 3 + 1; i * 3 + 2]) in
-       let merged = Mesh.weld { Mesh.verts; faces } (cell *. 0.01) in
+       let (vflat, fidx) = Sculpt.sparse_extract_indexed f in
+       let nv = Array.length vflat / 3 in
+       let verts = Array.init nv (fun i ->
+         Math.v3 vflat.(i * 3) vflat.(i * 3 + 1)
+           vflat.(i * 3 + 2)) in
+       let faces = List.init (Array.length fidx / 3) (fun i ->
+         [fidx.(i * 3); fidx.(i * 3 + 1); fidx.(i * 3 + 2)]) in
+       let merged = { Mesh.verts; faces } in
        if merged.Mesh.faces = [] then
          failwith (pos_str !call_at
                    ^ ": clay: the tool removed the whole part");
+       sparse_field_cache := (merged, cell, f)
+         :: List.filter (fun (m0, _, _) -> not (m0 == merged))
+              !sparse_field_cache;
+       if List.length !sparse_field_cache > 1 then
+         sparse_field_cache := List.filteri (fun i _ -> i < 1)
+           !sparse_field_cache;
+       Gc.major ();
        scene.log <- scene.log @ [Printf.sprintf
-         "%s sparse: cell %.4g blocks %d (whole part too large)"
-         op cell (Sculpt.sparse_block_count f)];
+         "%s sparse: cell %.4g blocks %d cache %s (whole part too large)"
+         op cell (Sculpt.sparse_block_count f)
+         (if cache_hit then "hit" else "miss")];
        VPart (part_with_mesh_soup
                 { p with sdf = (fun pt -> Sculpt.sparse_sample f pt);
                          inst_src = None; skin = [];
@@ -3441,7 +3467,9 @@ and implicit_prim op args kwargs =
           | _ -> kwnum kwargs "r" 0.1 in
         Implicit.Prim (Implicit.Sphere (centre, r))
     | "ibox" ->
-        let (sx, sy, sz) = clay_vec kwargs "size" (0.2, 0.2, 0.2) in
+        let (sx, sy, sz) = match args with
+          | VVec v :: _ -> v
+          | _ -> clay_vec kwargs "size" (0.2, 0.2, 0.2) in
         Implicit.Prim (Implicit.Box (centre,
           Math.v3 (sx *. 0.5) (sy *. 0.5) (sz *. 0.5)))
     | "icapsule" ->
@@ -3451,7 +3479,9 @@ and implicit_prim op args kwargs =
         Implicit.Prim (Implicit.Capsule
           (Math.v3 ax2 ay2 az2, Math.v3 bx by bz, r))
     | _ ->
-        let (sx, sy, sz) = clay_vec kwargs "size" (0.2, 0.2, 0.2) in
+        let (sx, sy, sz) = match args with
+          | VVec v :: _ -> v
+          | _ -> clay_vec kwargs "size" (0.2, 0.2, 0.2) in
         Implicit.Prim (Implicit.Ellipsoid (centre,
           Math.v3 (sx *. 0.5) (sy *. 0.5) (sz *. 0.5))) in
   implicit_part_of_tree tree cell
@@ -3473,9 +3503,51 @@ and implicit_apply op p args kwargs =
       let tris = clay_tris_of_mesh m in
       if op = "mv_score" then begin
         let (tr, ho) = Implicit.score_tris views tris () in
+        let srmse = Implicit.shading_rmse views m in
         scene.log <- scene.log @ [Printf.sprintf
-          "mv_score: train IoU %.4f holdout %.4f shading RMSE %.4f"
-          tr ho (Implicit.shading_rmse views m)];
+          "mv_score: train IoU %.4f holdout %.4f shading RMSE %s"
+          tr ho
+          (if srmse = srmse then Printf.sprintf "%.4f" srmse
+           else "INVALID (no valid shading samples)")];
+        let lm_path = match kw kwargs "regions" VNone with
+          | VStr s -> Some s
+          | _ -> (match kw kwargs "landmarks" VNone with
+                  | VStr s -> Some s | _ -> None) in
+        let landmarks = Option.map (fun lp ->
+          try Implicit.load_landmarks lp
+          with Invalid_argument msg ->
+            failwith (pos_str !call_at ^ ": " ^ msg)) lm_path in
+        (match landmarks with
+         | Some lm ->
+             scene.log <- scene.log
+                          @ Implicit.landmark_report views lm
+         | None -> ());
+        let shade = match kw kwargs "shade" VNone with
+          | VNum v -> v <> 0. | VStr "true" -> true | _ -> false in
+        let heatmap = match kw kwargs "heatmap" VNone with
+          | VStr s -> Some s | _ -> None in
+        let overlay = match kw kwargs "overlay" VNone with
+          | VStr s -> Some s | _ -> None in
+        let shared = match kw kwargs "shared" VNone with
+          | VNum v -> v <> 0. | VStr "false" -> false
+          | _ -> true in
+        if shade || heatmap <> None || overlay <> None then begin
+          let met = Implicit.shade_score ?landmarks ?heatmap
+              ?overlay ~shared_light:shared views m in
+          scene.log <- scene.log @ Implicit.shade_report met
+        end;
+        (match landmarks with
+         | Some lm ->
+             scene.log <- scene.log
+               @ snd (Implicit.landmark_score views lm)
+         | None -> ());
+        let composite = shade || landmarks <> None
+          || (match kw kwargs "composite" VNone with
+              | VNum v -> v <> 0. | VStr "true" -> true
+              | _ -> false) in
+        if composite then
+          scene.log <- scene.log
+            @ Implicit.composite_report views tris m landmarks;
         VPart p
       end else if op = "mv_align" then begin
         let ((dyaw, dpitch, dscale, dtx, dty), s) =
@@ -5777,6 +5849,86 @@ and call name (args, kwargs) : value =
                               failwith (pos_str !call_at ^ ": " ^ msg)) in
       scene.log <- scene.log @ [report];
       implicit_part_of_tree tree cell
+  | "fit_params", _ ->
+      let path = match args with
+        | VStr s :: _ -> s
+        | _ -> (match kw kwargs "path" VNone with
+                | VStr s -> s
+                | _ -> failwith (pos_str !call_at
+                          ^ ": fit_params: needs a views.json path")) in
+      let views = (try Implicit.load_views path
+                   with Invalid_argument msg ->
+                     failwith (pos_str !call_at ^ ": " ^ msg)) in
+      let tuples name =
+        let nums_of = function
+          | VVec (x, y, z) -> Some [x; y; z]
+          | VItems nums ->
+              let ns = List.filter_map (function
+                | VNum v -> Some v | _ -> None) nums in
+              if ns = [] then None else Some ns
+          | _ -> None in
+        match kw kwargs name VNone with
+        | VList pts ->
+            List.map (fun (x, y, z) -> [x; y; z]) pts
+        | VItems items -> List.filter_map nums_of items
+        | _ -> [] in
+      let prims =
+        List.map (fun ns -> match ns with
+          | [x; y; z; r] ->
+              { Implicit.fp_kind = 0; fp_c = Math.v3 x y z;
+                fp_r = Math.v3 r r r; fp_b = Math.v3 x y z;
+                fp_sign = 1. }
+          | [x; y; z; r; sgn] ->
+              { Implicit.fp_kind = 0; fp_c = Math.v3 x y z;
+                fp_r = Math.v3 r r r; fp_b = Math.v3 x y z;
+                fp_sign = sgn }
+          | _ -> failwith (pos_str !call_at
+                    ^ ": fit_params: spheres entries (x,y,z,r)"))
+          (tuples "spheres")
+        @ List.map (fun ns -> match ns with
+          | [x; y; z; rx; ry; rz] ->
+              { Implicit.fp_kind = 1; fp_c = Math.v3 x y z;
+                fp_r = Math.v3 rx ry rz; fp_b = Math.v3 x y z;
+                fp_sign = 1. }
+          | _ -> failwith (pos_str !call_at
+                    ^ ": fit_params: ellipsoids (x,y,z,rx,ry,rz)"))
+          (tuples "ellipsoids")
+        @ List.map (fun ns -> match ns with
+          | [ax; ay; az; bx; by; bz; r] ->
+              { Implicit.fp_kind = 2; fp_c = Math.v3 ax ay az;
+                fp_r = Math.v3 r r r; fp_b = Math.v3 bx by bz;
+                fp_sign = 1. }
+          | _ -> failwith (pos_str !call_at
+                    ^ ": fit_params: capsules (ax,ay,az,bx,by,bz,r)"))
+          (tuples "capsules")
+        @ List.map (fun ns -> match ns with
+          | [x; y; z; hx; hy; hz] ->
+              { Implicit.fp_kind = 3; fp_c = Math.v3 x y z;
+                fp_r = Math.v3 hx hy hz; fp_b = Math.v3 x y z;
+                fp_sign = 1. }
+          | _ -> failwith (pos_str !call_at
+                    ^ ": fit_params: boxes (x,y,z,hx,hy,hz)"))
+          (tuples "boxes") in
+      if prims = [] then
+        failwith (pos_str !call_at
+          ^ ": fit_params: needs spheres=/ellipsoids=/capsules=/boxes=");
+      let landmarks = match kw kwargs "landmarks" VNone with
+        | VStr lp -> Some (try Implicit.load_landmarks lp
+                           with Invalid_argument msg ->
+                             failwith (pos_str !call_at
+                                       ^ ": " ^ msg))
+        | _ -> None in
+      let (fitted, k, report) =
+        try Implicit.fit_params ?landmarks
+              ~k0:(kwnum kwargs "k" 0.02)
+              ~iters:(int_of_float (kwnum kwargs "iters" 25.))
+              views prims
+        with Invalid_argument msg ->
+          failwith (pos_str !call_at ^ ": " ^ msg) in
+      scene.log <- scene.log @ [report];
+      let cell = kwnum kwargs "cell" 0.003 in
+      implicit_part_of_tree (Implicit.tree_of_fit_prims fitted k)
+        cell
   | ("multiview" | "mv_score" | "mv_align" as op),
       (VPart _ as part) :: rest ->
       apply_pipe op part (rest, kwargs)
@@ -8923,11 +9075,54 @@ and apply_pipe op v (args, kwargs) : value =
   | ("smin" | "smax" as op), _ ->
       (match args with
        | VPart q :: _ ->
-           let k = kwnum kwargs "k" 0.02 in
+           let form = match kw kwargs "form" VNone with
+             | VStr "exp" -> `Exp
+             | VStr "poly" | VNone -> `Poly
+             | _ -> failwith (pos_str !call_at
+                      ^ ": smin/smax: form must be poly or exp") in
+           let k_rel = kwnum kwargs "k_rel" 0. in
+           let k = if k_rel > 0. then begin
+               match p.mesh, q.mesh with
+               | Some m1, Some m2 ->
+                   let (lo1, hi1) = Mesh.bbox m1 in
+                   let (lo2, hi2) = Mesh.bbox m2 in
+                   let diag = Math.len (Math.sub
+                     (Math.vmax hi1 hi2) (Math.vmin lo1 lo2)) in
+                   k_rel *. diag
+               | _ -> kwnum kwargs "k" 0.02
+             end else kwnum kwargs "k" 0.02 in
+           (* overlap warning: bbox intersection covering most
+              of the smaller part usually means a misplaced
+              primitive, and smin will swallow it *)
+           (match p.mesh, q.mesh with
+            | Some m1, Some m2 ->
+                let (lo1, hi1) = Mesh.bbox m1 in
+                let (lo2, hi2) = Mesh.bbox m2 in
+                let vol lo hi =
+                  max 0. (hi.Math.x -. lo.Math.x)
+                  *. max 0. (hi.Math.y -. lo.Math.y)
+                  *. max 0. (hi.Math.z -. lo.Math.z) in
+                let inter = vol (Math.vmax lo1 lo2)
+                                (Math.vmin hi1 hi2) in
+                let smaller = min (vol lo1 hi1) (vol lo2 hi2) in
+                if smaller > 0. && inter /. smaller > 0.5 then
+                  scene.log <- scene.log @ [Printf.sprintf
+                    "warning: %s parts overlap %.0f%% of the                      smaller bbox; check placement (k=%.4g)"
+                    op (100. *. inter /. smaller) k]
+            | _ -> ());
            let cell = kwnum kwargs "cell" 0.005 in
-           let sdf = if op = "smin"
-             then (fun pt -> Sculpt.smin k (p.sdf pt) (q.sdf pt))
-             else (fun pt -> Sculpt.smax k (p.sdf pt) (-. q.sdf pt)) in
+           let sdf = match op, form with
+             | "smin", `Poly ->
+                 (fun pt -> Sculpt.smin k (p.sdf pt) (q.sdf pt))
+             | "smin", `Exp ->
+                 (fun pt -> Sculpt.smin_exp k (p.sdf pt)
+                              (q.sdf pt))
+             | _, `Poly ->
+                 (fun pt -> Sculpt.smax k (p.sdf pt)
+                              (-. q.sdf pt))
+             | _, `Exp ->
+                 (fun pt -> Sculpt.smax_exp k (p.sdf pt)
+                              (-. q.sdf pt)) in
            (match p.mesh, q.mesh with
             | Some m1, Some m2 ->
                 let (lo1, hi1) = Mesh.bbox m1 in

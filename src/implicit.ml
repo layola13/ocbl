@@ -301,7 +301,7 @@ type views = {
    subject facing -y; image x = world x, image up = world z.
    yaw rotates the subject about z, pitch about x. *)
 let project ~yaw ~pitch q =
-  let a = yaw *. pi /. 180. and b = pitch *. pi /. 180. in
+  let a = -. yaw *. pi /. 180. and b = pitch *. pi /. 180. in
   let (ca, sa) = (cos a, sin a) and (cb, sb) = (cos b, sin b) in
   let x1 = ca *. q.x -. sa *. q.y in
   let y1 = sa *. q.x +. ca *. q.y in
@@ -317,42 +317,32 @@ let pixel_of views v (ix, iy) =
            -. (iy +. v.ty) /. oh *. float_of_int v.h in
   (px, py)
 
-(* rasterise triangle soup silhouette into a bool mask *)
+external mv_raster_soup :
+  float array -> float array -> bytes -> unit
+  = "caml_mv_raster_soup"
+external mv_raster_indexed :
+  float array -> float array -> int array -> int array ->
+  float array -> bytes -> float array -> float array -> unit
+  = "caml_mv_raster_indexed_bc" "caml_mv_raster_indexed"
+external mv_splat :
+  float array -> float array -> float -> bytes -> unit
+  = "caml_mv_splat"
+external mv_normals :
+  float array -> int array -> int array -> float array -> unit
+  = "caml_mv_normals"
+
+let cam_params views v =
+  let a = -. v.yaw *. pi /. 180. and b = v.pitch *. pi /. 180. in
+  [| views.center.x; views.center.y; views.center.z;
+     cos a; sin a; cos b; sin b;
+     views.ortho_h *. v.scale; v.tx; v.ty;
+     float_of_int v.w; float_of_int v.h |]
+
+(* rasterise triangle soup silhouette into a bool mask (C) *)
 let silhouette views v tris =
-  let out = Array.make (v.w * v.h) false in
-  let n = Array.length tris / 9 in
-  for t = 0 to n - 1 do
-    let pts = Array.init 3 (fun j ->
-      let q = sub (v3 tris.(t * 9 + j * 3)
-                      tris.(t * 9 + j * 3 + 1)
-                      tris.(t * 9 + j * 3 + 2)) views.center in
-      let (ix, iy, _) = project ~yaw:v.yaw ~pitch:v.pitch q in
-      pixel_of views v (ix, iy)) in
-    let (x0, y0) = pts.(0) and (x1, y1) = pts.(1)
-    and (x2, y2) = pts.(2) in
-    let minx = max 0 (int_of_float (floor (min x0 (min x1 x2)))) in
-    let maxx = min (v.w - 1)
-        (int_of_float (ceil (max x0 (max x1 x2)))) in
-    let miny = max 0 (int_of_float (floor (min y0 (min y1 y2)))) in
-    let maxy = min (v.h - 1)
-        (int_of_float (ceil (max y0 (max y1 y2)))) in
-    let den = (y1 -. y2) *. (x0 -. x2) +. (x2 -. x1) *. (y0 -. y2) in
-    if abs_float den > 1e-12 then
-      for py = miny to maxy do
-        for px = minx to maxx do
-          let fx = float_of_int px +. 0.5
-          and fy = float_of_int py +. 0.5 in
-          let a = ((y1 -. y2) *. (fx -. x2)
-                   +. (x2 -. x1) *. (fy -. y2)) /. den in
-          let b = ((y2 -. y0) *. (fx -. x2)
-                   +. (x0 -. x2) *. (fy -. y2)) /. den in
-          let c = 1. -. a -. b in
-          if a >= 0. && b >= 0. && c >= 0. then
-            out.(py * v.w + px) <- true
-        done
-      done
-  done;
-  out
+  let mask = Bytes.make (v.w * v.h) '\000' in
+  mv_raster_soup tris (cam_params views v) mask;
+  Array.init (v.w * v.h) (fun i -> Bytes.get mask i <> '\000')
 
 let iou a b =
   let inter = ref 0 and union = ref 0 in
@@ -365,10 +355,11 @@ let iou a b =
 (* mean IoU over train / holdout views; tris loaded once by
    the caller, candidates are camera offsets *)
 let score_tris views tris ?(dyaw = 0.) ?(dpitch = 0.)
-    ?(dscale = 1.) ?(dtx = 0.) ?(dty = 0.) () =
+    ?(dscale = 1.) ?(dtx = 0.) ?(dty = 0.) ?(train_only = false) () =
   let train = ref 0. and ntr = ref 0
   and hold = ref 0. and nho = ref 0 in
   List.iter (fun v ->
+    if train_only && v.holdout then () else
     let v = { v with yaw = v.yaw +. dyaw; pitch = v.pitch +. dpitch;
                       scale = v.scale *. dscale;
                       tx = v.tx +. dtx; ty = v.ty +. dty } in
@@ -388,11 +379,52 @@ let batch_score views tris cands =
    included at the refine stage), then coordinate-descent
    refinement with halving steps.  Returns the best offset
    and its train IoU. *)
-let align views tris =
+let align views_full tris_full =
+  (* coarse search: splat strided triangle corners as points
+     on half-res masks (dense-mesh silhouette survives), final
+     score on the full mesh *)
+  let ntri = Array.length tris_full / 9 in
+  let stride = max 1 (ntri / 20000) in
+  let npts = ((ntri + stride - 1) / stride) * 3 in
+  let pts = Array.make (npts * 3) 0. in
+  for i = 0 to npts / 3 - 1 do
+    Array.blit tris_full (i * stride * 9) pts (i * 9) 9
+  done;
+  let views =
+    { views_full with list = List.map (fun v ->
+        if v.w < 64 || v.h < 64 then v
+        else begin
+          let w = v.w / 2 and h = v.h / 2 in
+          let mask = Array.make (w * h) false in
+          for y = 0 to h - 1 do
+            for x = 0 to w - 1 do
+              mask.(y * w + x) <-
+                v.mask.((2*y) * v.w + 2*x)
+                || v.mask.((2*y) * v.w + 2*x + 1)
+                || v.mask.((2*y+1) * v.w + 2*x)
+                || v.mask.((2*y+1) * v.w + 2*x + 1)
+            done
+          done;
+          { v with w; h; mask; bright = None }
+        end) views_full.list } in
+  let score_pts dyaw dpitch dscale dtx dty =
+    let train = ref 0. and ntr = ref 0 in
+    List.iter (fun v ->
+      if not v.holdout then begin
+        let v = { v with yaw = v.yaw +. dyaw;
+                          pitch = v.pitch +. dpitch;
+                          scale = v.scale *. dscale;
+                          tx = v.tx +. dtx; ty = v.ty +. dty } in
+        let mask = Bytes.make (v.w * v.h) '\000' in
+        mv_splat pts (cam_params views v) 1. mask;
+        let got = Array.init (v.w * v.h)
+            (fun i -> Bytes.get mask i <> '\000') in
+        train := !train +. iou got v.mask; incr ntr
+      end) views.list;
+    if !ntr = 0 then 0. else !train /. float_of_int !ntr in
   let best = ref (0., 0., 1., 0., 0.) and best_s = ref (-1.) in
   let try_cand (dyaw, dpitch, dscale, dtx, dty) =
-    let (s, _) = score_tris views tris ~dyaw ~dpitch ~dscale
-        ~dtx ~dty () in
+    let s = score_pts dyaw dpitch dscale dtx dty in
     if s > !best_s then begin
       best_s := s; best := (dyaw, dpitch, dscale, dtx, dty)
     end;
@@ -427,7 +459,13 @@ let align views tris =
       steps := (sy *. 0.5, sp *. 0.5, ss *. 0.5,
                 stx *. 0.5, sty *. 0.5)
   done;
-  (!best, !best_s)
+  let (dyaw, dpitch, dscale, dtx, dty) = !best in
+  let (full_s, _) = score_tris views_full tris_full ~dyaw ~dpitch
+      ~dscale ~dtx ~dty () in
+  (* never report an alignment worse than identity *)
+  let (id_s, _) = score_tris views_full tris_full () in
+  if full_s >= id_s then (!best, full_s)
+  else ((0., 0., 1., 0., 0.), id_s)
 
 (* ---- views.json loading ----
    {"ortho_h":0.44,"center":[0,0,0],"views":[
@@ -517,10 +555,14 @@ let load_pnm_lum path =
     let bytes_per = if maxv > 255 then 2 else 1 in
     for i = 0 to w * h - 1 do
       let o = !pos + i * chans * bytes_per in
+      let sample o =
+        if bytes_per = 2
+        then Char.code data.[o] * 256 + Char.code data.[o + 1]
+        else Char.code data.[o] in
       let lum =
-        if chans = 1 then Char.code data.[o]
-        else (Char.code data.[o] + Char.code data.[o + bytes_per]
-              + Char.code data.[o + 2 * bytes_per]) / 3 in
+        if chans = 1 then sample o
+        else (sample o + sample (o + bytes_per)
+              + sample (o + 2 * bytes_per)) / 3 in
       lum_arr.(i) <- float_of_int lum /. float_of_int (max 1 maxv);
       mask.(i) <- lum * 255 / max 1 maxv > 45
     done
@@ -572,6 +614,265 @@ let vec_after text key =
         match List.rev !nums with
         | [x; y; z] -> Some (v3 x y z)
         | _ -> None
+      end
+
+
+(* PNG luminance decode for old-format views sheets
+   (pos/look/tile/roi + PNG mask); inflate ported from
+   uv.ml, which compiles after this module *)
+let png_byte b i = if i >= 0 && i < Bytes.length b then Char.code (Bytes.get b i) else 0
+let png_bytela b i = if i >= 0 && i < Array.length b then b.(i) else 0
+
+let png_be b i =
+  let n = ref 0 in
+  for k = 0 to 3 do n := !n * 256 + png_byte b (i + k) done;
+  !n
+
+let png_bits b i n =
+  let v = ref 0 and k = ref n in
+  while !k > 0 do
+    decr k;
+    let at = !i + !k in
+    v := !v * 2 + (png_byte b (at / 8) lsr (at mod 8) land 1)
+  done;
+  i := !i + n;
+  !v
+
+let png_code lens out =
+  for l = 0 to 15 do
+    let cnt = ref 0 in
+    Array.iter (fun x -> if x = l && l > 0 then incr cnt) lens;
+    out := !cnt :: !out
+  done;
+  for l = 1 to 15 do
+    Array.iteri (fun i x -> if x = l then out := i :: !out) lens
+  done
+
+let png_pick x i = if i >= 0 && i < Array.length x then x.(i) else 999
+
+let png_symbol c at b i =
+  let code_ = ref 0 and first = ref 0 and from = ref (at + 16) in
+  let result = ref 999 in
+  let l = ref at in
+  while !result = 999 && !l < at + 16 do
+    let n = png_pick c !l in
+    if !code_ < !first + n then
+      result := png_pick c (!from + !code_ - !first)
+    else begin
+      from := !from + n;
+      first := (!first + n) * 2;
+      code_ := !code_ * 2 + png_bits b i 1;
+      incr l
+    end
+  done;
+  !result
+
+let png_lbase = [|3;4;5;6;7;8;9;10;11;13;15;17;19;23;27;31;35;43;51;59;67;83;99;115;131;163;195;227;258|]
+let png_dbase = [|1;2;3;4;5;7;9;13;17;25;33;49;65;97;129;193;257;385;513;769;1025;1537;2049;3073;4097;6145;8193;12289;16385;24577|]
+
+let png_extra i per =
+  if per > 2 && i > 27 then 0 else max (min i 29 / max per 2) 1 - 1
+
+let png_adler data =
+  let a = ref 1 and b = ref 0 in
+  Array.iter (fun x ->
+    a := (!a + x) mod 65521;
+    b := (!b + !a) mod 65521) data;
+  (!b lsl 16) lor !a
+
+(* Unpacks [size] bytes of zlib data (RFC 1950, 1951). *)
+let png_inflate b size =
+  let out = Bytes.make (max 1 size) '\000' in
+  let out_len = ref 0 in
+  let push v =
+    if !out_len < size then
+      Bytes.set out !out_len (Char.chr (v land 255));
+    incr out_len in
+  let out_arr () =
+    Array.init (min !out_len size)
+      (fun i -> Char.code (Bytes.get out i)) in
+  let i = ref 16 in
+  let more () = !out_len < size && !i / 8 <= Bytes.length b in
+  while more () do
+    let kind = png_bits b i 3 / 2 in
+    if kind = 0 then begin
+      i := (!i + 7) / 8 * 8;
+      let n = png_bits b i 32 land 65535 in
+      for _ = 1 to n do push (png_bits b i 8 land 255) done
+    end else begin
+      let nl = ref 288 and all = ref 320 in
+      let lens = ref [] in
+      if kind = 1 then begin
+        while List.length !lens < !all do
+          let k = List.length !lens in
+          lens := (if k < 144 then 8 else if k < 256 then 9
+                   else if k < 280 then 7 else if k < 288 then 8 else 5)
+                  :: !lens
+        done;
+        lens := List.rev !lens
+      end else begin
+        nl := png_bits b i 5 + 257;
+        all := png_bits b i 5 + 1 + !nl;
+        let n = png_bits b i 4 + 4 in
+        let order = [3;17;15;13;11;9;7;5;4;6;8;10;12;14;16;18;0;1;2] in
+        (* order is the inverse permutation: lens.(j) is the field
+           at position order.(j) in the stream *)
+        let tmp = Array.of_list (List.map (fun k ->
+          if k < n then begin
+            let j = ref (!i + k * 3) in png_bits b j 3 land 7
+          end else 0) order) in
+        i := !i + n * 3;
+        let c = ref [] in
+        png_code tmp c;
+        let c = Array.of_list (List.rev !c) in
+        let acc = ref [] and acc_len = ref 0 in
+        while !acc_len < !all do
+          let s = png_symbol c 0 b i in
+          let n = if s < 16 then 1
+                  else if s = 16 then png_bits b i 2 + 3
+                  else if s = 17 then png_bits b i 3 + 3
+                  else png_bits b i 7 + 11 in
+          let v = if s < 16 then s land 15
+                  else if s = 16 then (match !acc with x :: _ -> x | [] -> 0)
+                  else 0 in
+          for _ = 1 to n do acc := v :: !acc; incr acc_len done
+        done;
+        lens := List.rev !acc
+      end;
+      let lens_a = Array.of_list !lens in
+      let c = ref [] in
+      png_code (Array.sub lens_a 0 (min !nl (Array.length lens_a))) c;
+      let c1 = List.rev !c in
+      let far = List.length c1 in
+      let c2 = ref [] in
+      let rest = if !all > !nl && Array.length lens_a > !nl
+                 then Array.sub lens_a !nl
+                        (min (!all - !nl) (Array.length lens_a - !nl))
+                 else [||] in
+      png_code rest c2;
+      let c = Array.of_list (c1 @ List.rev !c2) in
+      let stop = ref false in
+      while more () && not !stop do
+        let s = png_symbol c 0 b i in
+        if s < 256 then push (s land 255)
+        else if s = 256 || s > 285 then stop := true
+        else begin
+          let n = png_bytela png_lbase (s - 257) + png_bits b i (png_extra (s - 257) 4) in
+          let s2 = png_symbol c far b i in
+          let back = (if s2 < Array.length png_dbase then png_dbase.(s2) else 999)
+                     + png_bits b i (png_extra s2 2) in
+          for _ = 1 to n do
+            let idx = !out_len - back in
+            let v = if idx >= 0 && idx < size
+                    then Char.code (Bytes.get out idx) else 0 in
+            push v
+          done
+        end
+      done
+    end
+  done;
+  out_arr ()
+
+
+let load_png_lum path =
+  let data = Bytes.of_string (read_file path) in
+  let byte i = png_byte data i in
+  if Bytes.length data < 29 || byte 0 <> 0x89
+     || Bytes.sub_string data 1 3 <> "PNG" then
+    invalid_arg ("Implicit: mask not PNG/PNM: " ^ path);
+  let w = png_be data 16 and h = png_be data 20 in
+  let depth = byte 24 and kind = byte 25 in
+  let size = depth / 8 in
+  let ch = [|1;0;3;1;2;0;4|].(kind) in
+  let bpp = ch * size in
+  let row = w * bpp + 1 in
+  let z = Buffer.create 1024 and pal = ref (-1) and i = ref 8 in
+  while !i + 8 <= Bytes.length data do
+    let n = png_be data !i in
+    let tag = Bytes.sub_string data (!i + 4) 4 in
+    i := !i + 8;
+    if tag = "IDAT" then
+      Buffer.add_subbytes z data !i
+        (min n (Bytes.length data - !i))
+    else if tag = "PLTE" then pal := !i;
+    i := !i + n + 4
+  done;
+  let z = Bytes.of_string (Buffer.contents z) in
+  let d = png_inflate z (row * h) in
+  if bpp = 0 || depth <> size * 8 || size > 2 || byte 28 <> 0
+     || w <= 0 || h <= 0 || Array.length d <> row * h then
+    invalid_arg ("Implicit: unsupported PNG mask: " ^ path);
+  (* unfilter *)
+  for i = 0 to Array.length d - 1 do
+    let x = i mod row in
+    if x <> 0 then begin
+      let left = if x > bpp then bpp else Array.length d + row in
+      let f = png_bytela d (i - x) in
+      let a = png_bytela d (i - left) in
+      let u = png_bytela d (i - row) in
+      let c = png_bytela d (i - row - left) in
+      let p = abs (u - c) and q = abs (a - c)
+      and s = abs (a + u - c * 2) in
+      let v = if f = 0 then 0 else if f = 1 then a
+              else if f = 2 then u
+              else if f = 3 then (a + u) / 2
+              else if p <= q && p <= s then a
+              else if q <= s then u else c in
+      d.(i) <- (png_bytela d i + v) land 255
+    end
+  done;
+  let lum = Array.make (w * h) 0. in
+  let maxv = if size = 2 then 65535. else 255. in
+  for i = 0 to w * h - 1 do
+    let at = row * (i / w) + 1 + (i mod w) * bpp in
+    let chan k =
+      if size = 2
+      then float_of_int (png_bytela d (at + k * 2) * 256
+                         + png_bytela d (at + k * 2 + 1))
+      else float_of_int (png_bytela d (at + k)) in
+    lum.(i) <- (if kind = 3 && !pal >= 0 then begin
+        let o = !pal + png_bytela d at * 3 in
+        (float_of_int (byte o) +. float_of_int (byte (o+1))
+         +. float_of_int (byte (o+2))) /. 3. /. 255.
+      end else if ch >= 3 then
+        (chan 0 +. chan 1 +. chan 2) /. 3. /. maxv
+      else chan 0 /. maxv)
+  done;
+  (w, h, lum)
+
+let nums_after text key count =
+  let pat = "\"" ^ key ^ "\"" in
+  let lp = String.length pat and ls = String.length text in
+  let rec search i =
+    if i + lp > ls then None
+    else if String.sub text i lp = pat then Some (i + lp)
+    else search (i + 1) in
+  match search 0 with
+  | None -> []
+  | Some i ->
+      let j = ref i in
+      while !j < ls && text.[!j] <> '[' do incr j done;
+      if !j >= ls then []
+      else begin
+        let seg = String.sub text !j (min 120 (ls - !j)) in
+        let nums = ref [] in
+        let k = ref 0 in
+        while !k < String.length seg
+              && List.length !nums < count do
+          (match seg.[!k] with
+           | '0'..'9' | '-' ->
+               let st = !k in
+               while !k < String.length seg
+                     && (match seg.[!k] with
+                         | '0'..'9' | '-' | '+' | '.' | 'e' | 'E'
+                           -> true
+                         | _ -> false) do incr k done;
+               (try nums := float_of_string
+                      (String.sub seg st (!k - st)) :: !nums
+                with _ -> ())
+           | _ -> incr k)
+        done;
+        List.rev !nums
       end
 
 let load_views path =
@@ -626,12 +927,35 @@ let load_views path =
         end
     | _ -> ()
   done;
+  let png_cache = Hashtbl.create 4 in
+  let load_png_cached p =
+    match Hashtbl.find_opt png_cache p with
+    | Some v -> v
+    | None -> let v = load_png_lum p in
+              Hashtbl.replace png_cache p v; v in
   let view_of obj =
-    let yaw = find_num_after obj "yaw" 0. in
-    let pitch = find_num_after obj "pitch" 0. in
-    let scale = find_num_after obj "scale" 1. in
-    let tx = find_num_after obj "tx" 0. in
-    let ty = find_num_after obj "ty" 0. in
+    (* old format: pos/look camera instead of yaw/pitch.
+       yaw is camera azimuth: front camera (0,-d,0) yaw 0,
+       camera at +x yaw +90; yaw = atan2(dx,-dy),
+       pitch = atan2(dz, hypot dx dy).  New-format yaw uses
+       the same convention (project rotates by -yaw). *)
+    let (yaw, pitch) =
+      match vec_after obj "pos", vec_after obj "look" with
+      | Some pos, Some look ->
+          let d = sub pos look in
+          let r = sqrt (d.x *. d.x +. d.y *. d.y) in
+          (atan2 d.x (-. d.y) *. 180. /. pi,
+           atan2 d.z r *. 180. /. pi)
+      | _ -> (find_num_after obj "yaw" 0.,
+              find_num_after obj "pitch" 0.) in
+    let scale =
+      let s0 = find_num_after obj "scale" 1. in
+      let vo = find_num_after obj "ortho_h" 0. in
+      if vo > 0. && ortho_h > 0. then s0 *. vo /. ortho_h
+      else s0 in
+    let tx = ref (find_num_after obj "tx" 0.) in
+    let ty = ref (find_num_after obj "ty" 0.) in
+    let scale = ref scale in
     let holdout =
       let pat = "\"holdout\"" in
       let lp = String.length pat and lo = String.length obj in
@@ -645,12 +969,68 @@ let load_views path =
           has 0
         else search (i + 1) in
       search 0 in
-    let (w, h, mask) =
+    let (w, h, mask, crop_lum) =
       match find_str_after obj "mask" with
       | Some rel ->
           let p = if Filename.is_relative rel
                   then Filename.concat dir rel else rel in
-          load_pnm p
+          let is_png =
+            let lp = String.length p in
+            lp >= 4 && String.lowercase_ascii
+                         (String.sub p (lp - 4) 4) = ".png" in
+          if is_png then begin
+            let (iw, ih, lum) = load_png_cached p in
+            (* old format: tile [cols,rows,idx1] sheet +
+               roi [x,y,w,h] crop inside the tile *)
+            let (tx0, ty0, tw, th) =
+              match nums_after obj "tile" 3 with
+              | [cols; rows; idx] ->
+                  let cols = max 1 (int_of_float cols)
+                  and rows = max 1 (int_of_float rows) in
+                  let idx = max 1 (int_of_float idx) - 1 in
+                  let tw = iw / cols and th = ih / rows in
+                  ((idx mod cols) * tw, (idx / cols) * th, tw, th)
+              | _ -> (0, 0, iw, ih) in
+            let (rx, ry, rw, rh) =
+              match nums_after obj "roi" 4 with
+              | [x; y; w; h] ->
+                  (int_of_float x, int_of_float y,
+                   int_of_float w, int_of_float h)
+              | _ -> (0, 0, tw, th) in
+            let x0 = max 0 (min (iw - 1) (tx0 + rx))
+            and y0 = max 0 (min (ih - 1) (ty0 + ry)) in
+            let w = max 1 (min rw (iw - x0))
+            and h = max 1 (min rh (ih - y0)) in
+            (* roi crop: ortho_h covers the whole tile, so
+               the crop covers ortho_h*rh/tile_h and its centre
+               is offset from the tile centre *)
+            (match nums_after obj "roi" 4 with
+             | [_; _; _; _] ->
+                 let vo = find_num_after obj "ortho_h" ortho_h in
+                 let px_m = vo /. float_of_int th in
+                 scale := !scale *. float_of_int rh
+                          /. float_of_int th;
+                 tx := !tx -. (float_of_int rx
+                   +. float_of_int rw *. 0.5
+                   -. float_of_int tw *. 0.5) *. px_m;
+                 ty := !ty -. (float_of_int th *. 0.5
+                   -. (float_of_int ry
+                       +. float_of_int rh *. 0.5)) *. px_m
+             | _ -> ());
+            let mask = Array.make (w * h) false in
+            let cl = Array.make (w * h) 0. in
+            for yy = 0 to h - 1 do
+              for xx = 0 to w - 1 do
+                let v = lum.((y0 + yy) * iw + (x0 + xx)) in
+                cl.(yy * w + xx) <- v;
+                mask.(yy * w + xx) <- v *. 255. > 45.
+              done
+            done;
+            (w, h, mask, Some cl)
+          end else begin
+            let (w, h, mask) = load_pnm p in
+            (w, h, mask, None)
+          end
       | None ->
           (* inline rows of #/. *)
           let rows = ref [] in
@@ -676,9 +1056,12 @@ let load_views path =
                List.iteri (fun y r ->
                  String.iteri (fun x c ->
                    if x < w then mask.(y * w + x) <- (c = '#')) r) rows;
-               (w, h, mask)) in
+               (w, h, mask, None)) in
     let bright =
-      match find_str_after obj "image" with
+      match crop_lum with
+      | Some cl -> Some cl
+      | None ->
+      (match find_str_after obj "image" with
       | Some rel ->
           let p = if Filename.is_relative rel
                   then Filename.concat dir rel else rel in
@@ -686,12 +1069,21 @@ let load_views path =
           if iw = w && ih = h then Some lum
           else invalid_arg
             "Implicit.load_views: image size != mask size"
-      | None -> None in
+      | None -> None) in
     let light = vec_after obj "light" in
-    { yaw; pitch; scale; tx; ty; mask; w; h; holdout;
+    { yaw; pitch; scale = !scale; tx = !tx; ty = !ty;
+      mask; w; h; holdout;
       bright; light } in
   let list = List.rev_map view_of !objs in
   if list = [] then invalid_arg "Implicit.load_views: no views";
+  let center =
+    if center = zero then
+      (match !objs with
+       | _ :: _ ->
+           (match vec_after text "look" with
+            | Some l -> l | None -> center)
+       | [] -> center)
+    else center in
   { ortho_h; center;
     albedo = find_num_after text "albedo" 1.; list }
 
@@ -722,7 +1114,7 @@ let csg_fit views ~cell ~max_spheres ~min_radius =
      loop: px = (ca*qx - sa*qy + tx) * k + w/2,
      py = h/2 - (sb*(sa*qx+ca*qy) + cb*qz + ty) * k *)
   let vcoef = Array.of_list (List.map (fun v ->
-    let a = v.yaw *. pi /. 180. and b = v.pitch *. pi /. 180. in
+    let a = -. v.yaw *. pi /. 180. and b = v.pitch *. pi /. 180. in
     let k = float_of_int v.h /. (views.ortho_h *. v.scale) in
     (cos a, sin a, sin b, cos b, k,
      v.tx *. k +. float_of_int v.w *. 0.5,
@@ -1075,7 +1467,7 @@ let light_world v =
   match v.light with
   | None -> None
   | Some l ->
-      let a = v.yaw *. pi /. 180. and b = v.pitch *. pi /. 180. in
+      let a = -. v.yaw *. pi /. 180. and b = v.pitch *. pi /. 180. in
       let (ca, sa) = (cos a, sin a) and (cb, sb) = (cos b, sin b) in
       (* camera depth axis points away from camera: -z_cam *)
       Some (norm (add (add (mul (v3 ca (-. sa) 0.) l.x)
@@ -1090,29 +1482,51 @@ let has_shading views =
 (* mean squared brightness residual over mesh vertices
    projecting inside train masks: (b - albedo*max(0,n.l))^2 *)
 let shading_rmse views (m : Mesh.mesh) =
-  let ns = Array.make (Array.length m.Mesh.verts) zero in
+  (* visible surface only: z-buffer raster with interpolated
+     normals; nan (loudly invalid) when no view has both a
+     brightness channel and a light, or brightness is flat *)
+  let nv = Array.length m.Mesh.verts in
+  let verts = Array.make (nv * 3) 0. in
+  Array.iteri (fun i q ->
+    verts.(i*3) <- q.x; verts.(i*3+1) <- q.y;
+    verts.(i*3+2) <- q.z) m.Mesh.verts;
+  let fidx = ref [] and foff = ref [0] and nc = ref 0 in
   List.iter (fun f ->
-    let nrm = Mesh.face_normal m f in
-    List.iter (fun i -> ns.(i) <- add ns.(i) nrm) f) m.Mesh.faces;
-  let ns = Array.map norm ns in
+    List.iter (fun i -> fidx := i :: !fidx; incr nc) f;
+    foff := !nc :: !foff) m.Mesh.faces;
+  let fidx = Array.of_list (List.rev !fidx) in
+  let foff = Array.of_list (List.rev !foff) in
+  let normals = Array.make (nv * 3) 0. in
+  mv_normals verts fidx foff normals;
   let acc = ref 0. and cnt = ref 0 in
+  let bsum = ref 0. and bsq = ref 0. in
   List.iter (fun v ->
     match v.bright, light_world v with
     | Some bright, Some lw when not v.holdout ->
-        Array.iteri (fun i q ->
-          let (ix, iy, _) = project ~yaw:v.yaw ~pitch:v.pitch
-              (sub q views.center) in
-          let (px, py) = pixel_of views v (ix, iy) in
-          let (pxi, pyi) = (int_of_float (floor px),
-                            int_of_float (floor py)) in
-          if pxi >= 0 && pxi < v.w && pyi >= 0 && pyi < v.h
-             && v.mask.(pyi * v.w + pxi) then begin
-            let pred = views.albedo *. max 0. (dot ns.(i) lw) in
-            let d = bright.(pyi * v.w + pxi) -. pred in
-            acc := !acc +. d *. d; incr cnt
-          end) m.Mesh.verts
+        let mask = Bytes.make (v.w * v.h) '\000' in
+        let depth = Array.make (v.w * v.h) 1e30 in
+        let nrm = Array.make (v.w * v.h * 3) 0. in
+        mv_raster_indexed verts normals fidx foff
+          (cam_params views v) mask depth nrm;
+        for i = 0 to v.w * v.h - 1 do
+          if Bytes.get mask i <> '\000' && v.mask.(i) then begin
+            let n = v3 nrm.(i*3) nrm.(i*3+1) nrm.(i*3+2) in
+            let pred = views.albedo
+                       *. max 0. (dot (norm n) lw) in
+            let d = bright.(i) -. pred in
+            acc := !acc +. d *. d; incr cnt;
+            bsum := !bsum +. bright.(i);
+            bsq := !bsq +. bright.(i) *. bright.(i)
+          end
+        done
     | _ -> ()) views.list;
-  if !cnt = 0 then 0. else sqrt (!acc /. float_of_int !cnt)
+  if !cnt = 0 then nan
+  else begin
+    let mean = !bsum /. float_of_int !cnt in
+    let var = !bsq /. float_of_int !cnt -. mean *. mean in
+    if var < 1e-8 then nan
+    else sqrt (!acc /. float_of_int !cnt)
+  end
 
 let tighten ?(shade = 0.5) views (m : Mesh.mesh) ~steps =
   let verts = Array.copy m.Mesh.verts in
@@ -1180,8 +1594,8 @@ let tighten ?(shade = 0.5) views (m : Mesh.mesh) ~steps =
           if v.mask.(pyi * v.w + pxi) then begin
             (* inside: push out only near the silhouette edge,
                i.e. normal sideways to the view direction *)
-            let a = v.yaw *. pi /. 180. in
-            let view_dir = v3 (sin a) (-. cos a) 0. in
+            let a = -. v.yaw *. pi /. 180. in
+            let view_dir = v3 (-. sin a) (-. cos a) 0. in
             if abs_float (dot ns.(i) view_dir) < 0.35 then
               votes := !votes +. 1.;
             (* shape-from-shading: brighter than the normal
@@ -1487,3 +1901,1347 @@ let cleanup ?(min_frac = 0.01) ?max_genus (m : Mesh.mesh) =
           %d cavity faces, genus %d, watertight %b, handle cuts %d"
          (List.length comps) !dropped_frag !dropped_cavity
          rep.Mesh.genus rep.Mesh.watertight cuts)
+
+(* ================= shade comparison + landmarks =================
+   mv_score shade=true: inside mask intersection, fit per-view
+   order-2 spherical harmonics (9 coeff, albedo absorbed) to
+   reference brightness by least squares over model normals,
+   re-shade, then NCC / SSIM / gradient-direction consistency
+   (primary).  Relighting changes the fitted coefficients, not
+   the score.  Landmarks give regions (eyes/nose/mouth/chin),
+   reprojection RMSE and reference-vs-model dz. *)
+
+type landmarks = {
+  lm_points : (string * v3) list;
+  lm_reference : (string * v3) list;
+  lm_model : (string * v3) list;
+  lm_obs : (int * string * float * float) list;
+  lm_regions : (string * string list) list;
+}
+
+let scan_named_vecs text =
+  (* every "name": [n, n, ...] occurrence *)
+  let ls = String.length text in
+  let out = ref [] in
+  let i = ref 0 in
+  while !i < ls do
+    if text.[!i] = '"' then begin
+      let j = ref (!i + 1) in
+      while !j < ls && text.[!j] <> '"' do incr j done;
+      let name = String.sub text (!i + 1) (!j - !i - 1) in
+      let k = ref (!j + 1) in
+      while !k < ls && (text.[!k] = ' ' || text.[!k] = ':'
+                        || text.[!k] = '\t' || text.[!k] = '\n')
+        do incr k done;
+      if !k < ls && text.[!k] = '[' then begin
+        let seg = String.sub text !k (min 160 (ls - !k)) in
+        let nums = ref [] and q = ref 1 in
+        while !q < String.length seg && seg.[!q] <> ']' do
+          (match seg.[!q] with
+           | '0'..'9' | '-' ->
+               let st = !q in
+               while !q < String.length seg
+                     && (match seg.[!q] with
+                         | '0'..'9' | '-' | '+' | '.' | 'e' | 'E'
+                           -> true | _ -> false) do incr q done;
+               (try nums := float_of_string
+                      (String.sub seg st (!q - st)) :: !nums
+                with _ -> ())
+           | _ -> incr q)
+        done;
+        out := (name, List.rev !nums) :: !out;
+        i := !k + !q
+      end else i := !j + 1
+    end else incr i
+  done;
+  List.rev !out
+
+let section_text text key =
+  (* {...} or [...] following "key", brace-matched *)
+  let pat = "\"" ^ key ^ "\"" in
+  let lp = String.length pat and ls = String.length text in
+  let rec search i =
+    if i + lp > ls then None
+    else if String.sub text i lp = pat then Some (i + lp)
+    else search (i + 1) in
+  match search 0 with
+  | None -> None
+  | Some i ->
+      let j = ref i in
+      while !j < ls && text.[!j] <> '{' && text.[!j] <> '['
+        do incr j done;
+      if !j >= ls then None
+      else begin
+        let depth = ref 0 and k = ref !j in
+        let stop = ref false in
+        while !k < ls && not !stop do
+          (match text.[!k] with
+           | '{' | '[' -> incr depth
+           | '}' | ']' -> decr depth; if !depth = 0 then stop := true
+           | _ -> ());
+          incr k
+        done;
+        Some (String.sub text !j (!k - !j))
+      end
+
+let vecs_of_section text key =
+  match section_text text key with
+  | None -> []
+  | Some seg ->
+      List.filter_map (fun (n, ns) -> match ns with
+        | [x; y; z] -> Some (n, v3 x y z) | _ -> None)
+        (scan_named_vecs seg)
+
+let load_landmarks path =
+  let text = read_file path in
+  let check_dup label pts =
+    let seen = Hashtbl.create 16 in
+    List.iter (fun (n, _) ->
+      if Hashtbl.mem seen n then
+        invalid_arg ("Implicit.load_landmarks: duplicate "
+                     ^ label ^ " landmark " ^ n
+                     ^ " (permutation?)");
+      Hashtbl.add seen n ()) pts in
+  let points = vecs_of_section text "points" in
+  let reference = vecs_of_section text "reference" in
+  let model = vecs_of_section text "model" in
+  check_dup "points" points;
+  check_dup "reference" reference;
+  check_dup "model" model;
+  if reference <> [] && model <> [] then begin
+    let names l = List.sort compare (List.map fst l) in
+    if names reference <> names model then
+      invalid_arg "Implicit.load_landmarks: reference/model                    landmark name sets differ (permutation?)"
+  end;
+  let points =
+    if points <> [] then points
+    else if model <> [] then model
+    else List.filter_map (fun (n, ns) -> match ns with
+      | [x; y; z] -> Some (n, v3 x y z) | _ -> None)
+      (scan_named_vecs text) in
+  (* per-view 2D observations: "views":[{"points":{"eye":[x,y]}}] *)
+  let obs = ref [] in
+  (match section_text text "views" with
+   | None -> ()
+   | Some seg ->
+       let objs = ref [] in
+       let depth = ref 0 and start = ref (-1) in
+       for i = 0 to String.length seg - 1 do
+         match seg.[i] with
+         | '{' -> if !depth = 1 then start := i; incr depth
+         | '}' -> decr depth;
+             if !depth = 1 && !start >= 0 then begin
+               objs := String.sub seg !start (i - !start + 1)
+                       :: !objs;
+               start := -1
+             end
+         | _ -> ()
+       done;
+       List.iteri (fun vi obj ->
+         List.iter (fun (n, ns) -> match ns with
+           | [x; y] -> obs := (vi, n, x, y) :: !obs
+           | [x; y; conf] when conf >= 0.5 ->
+               obs := (vi, n, x, y) :: !obs
+           | _ -> ()) (scan_named_vecs obj))
+         (List.rev !objs));
+  let regions =
+    match section_text text "regions" with
+    | Some seg ->
+        (* "eyes": ["eye_l", "eye_r"] *)
+        let ls = String.length seg in
+        let out = ref [] and i = ref 0 in
+        while !i < ls do
+          if seg.[!i] = '"' then begin
+            let j = ref (!i + 1) in
+            while !j < ls && seg.[!j] <> '"' do incr j done;
+            let name = String.sub seg (!i + 1) (!j - !i - 1) in
+            let k = ref (!j + 1) in
+            while !k < ls && (seg.[!k] = ' ' || seg.[!k] = ':')
+              do incr k done;
+            if !k < ls && seg.[!k] = '[' then begin
+              let e = ref !k in
+              while !e < ls && seg.[!e] <> ']' do incr e done;
+              let inner = String.sub seg !k (!e - !k) in
+              let names = ref [] and q = ref 0 in
+              while !q < String.length inner do
+                if inner.[!q] = '"' then begin
+                  let e2 = ref (!q + 1) in
+                  while !e2 < String.length inner
+                        && inner.[!e2] <> '"' do incr e2 done;
+                  names := String.sub inner (!q + 1)
+                             (!e2 - !q - 1) :: !names;
+                  q := !e2 + 1
+                end else incr q
+              done;
+              out := (name, List.rev !names) :: !out;
+              i := !e + 1
+            end else i := !j + 1
+          end else incr i
+        done;
+        List.rev !out
+    | None -> [] in
+  let regions =
+    if regions <> [] then regions
+    else begin
+      let has sub n =
+        let ln = String.length n and lsub = String.length sub in
+        let rec go i =
+          i + lsub <= ln
+          && (String.sub n i lsub = sub || go (i + 1)) in
+        go 0 in
+      let pick subs =
+        List.filter_map (fun (n, _) ->
+          if List.exists (fun s -> has s n) subs then Some n
+          else None) points in
+      List.filter (fun (_, ns) -> ns <> [])
+        [ ("eyes", pick ["eye"; "brow"]);
+          ("nose", pick ["nose"; "tip"; "nasion"; "ala"; "sub"]);
+          ("mouth", pick ["lip"; "mouth"]);
+          ("chin", pick ["chin"; "jaw"]) ]
+    end in
+  { lm_points = points; lm_reference = reference;
+    lm_model = model; lm_obs = List.rev !obs;
+    lm_regions = regions }
+
+let landmark_report views lm =
+  let lines = ref [] in
+  (* reference vs model dz / distance, per point and region *)
+  if lm.lm_reference <> [] && lm.lm_model <> [] then begin
+    List.iter (fun (n, r) ->
+      match List.assoc_opt n lm.lm_model with
+      | Some m ->
+          lines := Printf.sprintf
+            "landmark %s dz %.1fmm dist %.1fmm" n
+            ((m.z -. r.z) *. 1000.)
+            (len (sub m r) *. 1000.) :: !lines
+      | None -> ()) lm.lm_reference;
+    List.iter (fun (region, names) ->
+      let dzs = List.filter_map (fun n ->
+        match List.assoc_opt n lm.lm_reference,
+              List.assoc_opt n lm.lm_model with
+        | Some r, Some m -> Some ((m.z -. r.z) *. 1000.)
+        | _ -> None) names in
+      if dzs <> [] then
+        lines := Printf.sprintf "region %s mean dz %.1fmm"
+          region
+          (List.fold_left (+.) 0. dzs
+           /. float_of_int (List.length dzs)) :: !lines)
+      lm.lm_regions
+  end;
+  (* reprojection RMSE against 2D observations *)
+  if lm.lm_obs <> [] then begin
+    let se = ref 0. and semm = ref 0. and cnt = ref 0 in
+    let per_name = Hashtbl.create 16 in
+    List.iter (fun (vi, n, ox, oy) ->
+      match List.nth_opt views.list vi,
+            List.assoc_opt n lm.lm_points with
+      | Some v, Some p ->
+          let (ix, iy, _) = project ~yaw:v.yaw ~pitch:v.pitch
+              (sub p views.center) in
+          let (px, py) = pixel_of views v (ix, iy) in
+          let dx = px -. ox and dy = py -. oy in
+          let e2 = dx *. dx +. dy *. dy in
+          se := !se +. e2;
+          let mm = sqrt e2 *. (views.ortho_h *. v.scale)
+                   /. float_of_int v.h *. 1000. in
+          semm := !semm +. mm *. mm; incr cnt;
+          let (a, c) = try Hashtbl.find per_name n
+                       with Not_found -> (0., 0) in
+          Hashtbl.replace per_name n (a +. e2, c + 1)
+      | _ -> ()) lm.lm_obs;
+    if !cnt > 0 then begin
+      lines := Printf.sprintf
+        "landmarks reprojection RMSE %.2fpx %.2fmm (n=%d)"
+        (sqrt (!se /. float_of_int !cnt))
+        (sqrt (!semm /. float_of_int !cnt)) !cnt :: !lines;
+      Hashtbl.iter (fun n (a, c) ->
+        lines := Printf.sprintf "landmark %s RMSE %.2fpx" n
+          (sqrt (a /. float_of_int c)) :: !lines) per_name
+    end
+  end;
+  List.rev !lines
+
+(* ---- PNG writer (stored deflate) ---- *)
+let crc32_table =
+  Array.init 256 (fun n ->
+    let c = ref n in
+    for _ = 1 to 8 do
+      c := if !c land 1 <> 0
+           then 0xEDB88320 lxor (!c lsr 1) else !c lsr 1
+    done;
+    !c)
+
+let write_png_rgb path w h rgb =
+  let crc data =
+    let c = ref 0xFFFFFFFF in
+    Bytes.iter (fun ch ->
+      c := crc32_table.((!c lxor Char.code ch) land 255)
+           lxor (!c lsr 8)) data;
+    !c lxor 0xFFFFFFFF in
+  let chunk oc tag data =
+    let n = Bytes.length data in
+    output_byte oc (n lsr 24 land 255);
+    output_byte oc (n lsr 16 land 255);
+    output_byte oc (n lsr 8 land 255);
+    output_byte oc (n land 255);
+    output_string oc tag;
+    output_bytes oc data;
+    let td = Bytes.create (4 + n) in
+    Bytes.blit_string tag 0 td 0 4;
+    Bytes.blit data 0 td 4 n;
+    let c = crc td in
+    output_byte oc (c lsr 24 land 255);
+    output_byte oc (c lsr 16 land 255);
+    output_byte oc (c lsr 8 land 255);
+    output_byte oc (c land 255) in
+  let raw = Bytes.create (h * (1 + w * 3)) in
+  for y = 0 to h - 1 do
+    Bytes.set raw (y * (1 + w * 3)) '\000';
+    Bytes.blit rgb (y * w * 3) raw (y * (1 + w * 3) + 1) (w * 3)
+  done;
+  let z = Buffer.create (Bytes.length raw + 1024) in
+  Buffer.add_string z "\120\001";
+  let pos = ref 0 in
+  while !pos < Bytes.length raw do
+    let n = min 65535 (Bytes.length raw - !pos) in
+    let last = if !pos + n >= Bytes.length raw then 1 else 0 in
+    Buffer.add_char z (Char.chr last);
+    Buffer.add_char z (Char.chr (n land 255));
+    Buffer.add_char z (Char.chr (n lsr 8 land 255));
+    let nn = n lxor 0xFFFF in
+    Buffer.add_char z (Char.chr (nn land 255));
+    Buffer.add_char z (Char.chr (nn lsr 8 land 255));
+    Buffer.add_subbytes z raw !pos n;
+    pos := !pos + n
+  done;
+  let a = ref 1 and b = ref 0 in
+  Bytes.iter (fun ch ->
+    a := (!a + Char.code ch) mod 65521;
+    b := (!b + !a) mod 65521) raw;
+  let adler = (!b lsl 16) lor !a in
+  List.iter (fun sh ->
+    Buffer.add_char z (Char.chr (adler lsr sh land 255)))
+    [24; 16; 8; 0];
+  let oc = open_out_bin path in
+  output_string oc "\137PNG\r\n\026\n";
+  let ihdr = Bytes.create 13 in
+  let put32 o v =
+    for k = 0 to 3 do
+      Bytes.set ihdr (o + k)
+        (Char.chr (v lsr (24 - 8 * k) land 255))
+    done in
+  put32 0 w; put32 4 h;
+  Bytes.set ihdr 8 '\008'; Bytes.set ihdr 9 '\002';
+  chunk oc "IHDR" ihdr;
+  chunk oc "IDAT" (Bytes.of_string (Buffer.contents z));
+  chunk oc "IEND" (Bytes.create 0);
+  close_out oc
+
+let sh_basis nx ny nz =
+  [| 1.; nx; ny; nz; nx *. ny; ny *. nz; nz *. nx;
+     nx *. nx -. ny *. ny; 3. *. nz *. nz -. 1. |]
+
+let solve_linear a b =
+  let n = Array.length b in
+  let m = Array.init n (fun i ->
+    Array.append (Array.copy a.(i)) [| b.(i) |]) in
+  for col = 0 to n - 1 do
+    let piv = ref col in
+    for r = col + 1 to n - 1 do
+      if abs_float m.(r).(col) > abs_float m.(!piv).(col)
+      then piv := r
+    done;
+    if !piv <> col then begin
+      let tmp = m.(col) in
+      m.(col) <- m.(!piv); m.(!piv) <- tmp
+    end;
+    let d = m.(col).(col) in
+    if abs_float d > 1e-300 then
+      for r = 0 to n - 1 do
+        if r <> col then begin
+          let f = m.(r).(col) /. d in
+          if f <> 0. then
+            for k = col to n do
+              m.(r).(k) <- m.(r).(k) -. f *. m.(col).(k)
+            done
+        end
+      done
+  done;
+  Array.init n (fun i ->
+    if abs_float m.(i).(i) > 1e-300
+    then m.(i).(n) /. m.(i).(i) else 0.)
+
+type shade_metrics = {
+  sh_ncc : float; sh_ssim : float; sh_grad : float;
+  sh_rmse : float; sh_views : int;
+  sh_regions : (string * float * float * float) list;
+  (* region, ncc, grad, rmse *)
+}
+
+let mesh_flat (m : Mesh.mesh) =
+  let nv = Array.length m.Mesh.verts in
+  let verts = Array.make (nv * 3) 0. in
+  Array.iteri (fun i q ->
+    verts.(i*3) <- q.x; verts.(i*3+1) <- q.y;
+    verts.(i*3+2) <- q.z) m.Mesh.verts;
+  let nf = List.length m.Mesh.faces in
+  let nc = List.fold_left (fun a f -> a + List.length f) 0
+      m.Mesh.faces in
+  let fidx = Array.make nc 0 and foff = Array.make (nf + 1) 0 in
+  let fi = ref 0 and ci = ref 0 in
+  List.iter (fun f ->
+    foff.(!fi) <- !ci; incr fi;
+    List.iter (fun i -> fidx.(!ci) <- i; incr ci) f) m.Mesh.faces;
+  foff.(nf) <- !ci;
+  (verts, fidx, foff)
+
+(* shade comparison; optionally write triptych heatmap PNG
+   (ref | reshade | diff) and/or overlay PNG (ref green,
+   model red, overlap yellow, landmarks cyan crosses) *)
+let shade_score ?landmarks ?heatmap ?overlay
+    ?(shared_light = true) ?only_holdout views (m : Mesh.mesh) =
+  let views = match only_holdout with
+    | None -> views
+    | Some ho -> { views with list =
+        List.filter (fun v -> v.holdout = ho) views.list } in
+  let (verts, fidx, foff) = mesh_flat m in
+  let normals = Array.make (Array.length verts) 0. in
+  mv_normals verts fidx foff normals;
+  (* shared lighting: one SH coefficient set for all views
+     (albedo fixed 1, absorbed); per-view independent light
+     can mask shape error, so shared is the default *)
+  let shared_coeff =
+    if not shared_light then None
+    else begin
+      let ata = Array.make_matrix 9 9 0. in
+      let atb = Array.make 9 0. in
+      List.iter (fun v ->
+        match v.bright with
+        | None -> ()
+        | Some bright ->
+            let mask = Bytes.make (v.w * v.h) '\000' in
+            let depth = Array.make (v.w * v.h) 1e30 in
+            let nrm = Array.make (v.w * v.h * 3) 0. in
+            mv_raster_indexed verts normals fidx foff
+              (cam_params views v) mask depth nrm;
+            for i = 0 to v.w * v.h - 1 do
+              if Bytes.get mask i <> '\000' && v.mask.(i) then begin
+                let nx = nrm.(i*3) and ny = nrm.(i*3+1)
+                and nz = nrm.(i*3+2) in
+                let l = sqrt (nx*.nx +. ny*.ny +. nz*.nz) in
+                if l > 1e-9 then begin
+                  let basis = sh_basis (nx/.l) (ny/.l) (nz/.l) in
+                  for a = 0 to 8 do
+                    atb.(a) <- atb.(a) +. basis.(a) *. bright.(i);
+                    for b = 0 to 8 do
+                      ata.(a).(b) <- ata.(a).(b)
+                                     +. basis.(a) *. basis.(b)
+                    done
+                  done
+                end
+              end
+            done) views.list;
+      for a = 0 to 8 do
+        ata.(a).(a) <- ata.(a).(a) +. 1e-6
+                       *. max 1. ata.(a).(a)
+      done;
+      Some (solve_linear ata atb)
+    end in
+  let nviews = List.length views.list in
+  let maxw = List.fold_left (fun a v -> max a v.w) 0 views.list in
+  let maxh = List.fold_left (fun a v -> max a v.h) 0 views.list in
+  let heat = match heatmap with
+    | Some _ -> Some (Bytes.make (maxw * 3 * maxh * nviews * 3)
+                        '\000')
+    | None -> None in
+  let over = match overlay with
+    | Some _ -> Some (Bytes.make (maxw * maxh * nviews * 3)
+                        '\000')
+    | None -> None in
+  (* global accumulators *)
+  let g_n = ref 0 and g_sx = ref 0. and g_sy = ref 0.
+  and g_sxx = ref 0. and g_syy = ref 0. and g_sxy = ref 0.
+  and g_se = ref 0. in
+  let grad_num = ref 0. and grad_den = ref 0. in
+  let region_acc = Hashtbl.create 8 in
+  let region_get name =
+    try Hashtbl.find region_acc name
+    with Not_found ->
+      let r = (ref 0, ref 0., ref 0., ref 0., ref 0., ref 0.,
+               ref 0., ref 0., ref 0.) in
+      Hashtbl.add region_acc name r; r in
+  let used = ref 0 in
+  List.iteri (fun vi v ->
+    match v.bright with
+    | None -> ()
+    | Some bright ->
+        incr used;
+        let mask = Bytes.make (v.w * v.h) '\000' in
+        let depth = Array.make (v.w * v.h) 1e30 in
+        let nrm = Array.make (v.w * v.h * 3) 0. in
+        mv_raster_indexed verts normals fidx foff
+          (cam_params views v) mask depth nrm;
+        let inside i =
+          Bytes.get mask i <> '\000' && v.mask.(i) in
+        (* SH least squares over intersection *)
+        let ata = Array.make_matrix 9 9 0. in
+        let atb = Array.make 9 0. in
+        for i = 0 to v.w * v.h - 1 do
+          if inside i then begin
+            let nx = nrm.(i*3) and ny = nrm.(i*3+1)
+            and nz = nrm.(i*3+2) in
+            let l = sqrt (nx*.nx +. ny*.ny +. nz*.nz) in
+            if l > 1e-9 then begin
+              let basis = sh_basis (nx/.l) (ny/.l) (nz/.l) in
+              for a = 0 to 8 do
+                atb.(a) <- atb.(a) +. basis.(a) *. bright.(i);
+                for b = 0 to 8 do
+                  ata.(a).(b) <- ata.(a).(b)
+                                 +. basis.(a) *. basis.(b)
+                done
+              done
+            end
+          end
+        done;
+        for a = 0 to 8 do
+          ata.(a).(a) <- ata.(a).(a) +. 1e-6
+                         *. max 1. ata.(a).(a)
+        done;
+        let coeff = match shared_coeff with
+          | Some c -> c
+          | None -> solve_linear ata atb in
+        let pred = Array.make (v.w * v.h) 0. in
+        for i = 0 to v.w * v.h - 1 do
+          if Bytes.get mask i <> '\000' then begin
+            let nx = nrm.(i*3) and ny = nrm.(i*3+1)
+            and nz = nrm.(i*3+2) in
+            let l = sqrt (nx*.nx +. ny*.ny +. nz*.nz) in
+            if l > 1e-9 then begin
+              let basis = sh_basis (nx/.l) (ny/.l) (nz/.l) in
+              let s = ref 0. in
+              for a = 0 to 8 do
+                s := !s +. coeff.(a) *. basis.(a)
+              done;
+              pred.(i) <- !s
+            end
+          end
+        done;
+        (* region pixel sets: disks around projected landmarks *)
+        let region_of_pixel = Array.make (v.w * v.h) "" in
+        (match landmarks with
+         | None -> ()
+         | Some lm ->
+             let px_per_m = float_of_int v.h
+                            /. (views.ortho_h *. v.scale) in
+             let radius = max 2 (int_of_float (0.035 *. px_per_m)) in
+             List.iter (fun (region, names) ->
+               List.iter (fun n ->
+                 match List.assoc_opt n lm.lm_points with
+                 | None -> ()
+                 | Some p ->
+                     let (ix, iy, _) = project ~yaw:v.yaw
+                         ~pitch:v.pitch (sub p views.center) in
+                     let (px, py) = pixel_of views v (ix, iy) in
+                     let cx = int_of_float px
+                     and cy = int_of_float py in
+                     for y = max 0 (cy - radius)
+                         to min (v.h - 1) (cy + radius) do
+                       for x = max 0 (cx - radius)
+                           to min (v.w - 1) (cx + radius) do
+                         let dx = x - cx and dy = y - cy in
+                         if dx*dx + dy*dy <= radius*radius then
+                           region_of_pixel.(y * v.w + x) <- region
+                       done
+                     done) names) lm.lm_regions);
+        for i = 0 to v.w * v.h - 1 do
+          if inside i then begin
+            let x = bright.(i) and y = pred.(i) in
+            incr g_n;
+            g_sx := !g_sx +. x; g_sy := !g_sy +. y;
+            g_sxx := !g_sxx +. x *. x;
+            g_syy := !g_syy +. y *. y;
+            g_sxy := !g_sxy +. x *. y;
+            g_se := !g_se +. (x -. y) *. (x -. y);
+            let region = region_of_pixel.(i) in
+            if region <> "" then begin
+              let (n, sx, sy, sxx, syy, sxy, se, _, _) =
+                region_get region in
+              incr n;
+              sx := !sx +. x; sy := !sy +. y;
+              sxx := !sxx +. x *. x; syy := !syy +. y *. y;
+              sxy := !sxy +. x *. y;
+              se := !se +. (x -. y) *. (x -. y)
+            end
+          end
+        done;
+        (* gradient direction consistency (Sobel, interior of
+           intersection) *)
+        let grad_at img x y =
+          let gx = (img.((y-1)*v.w+x+1) +. 2. *. img.(y*v.w+x+1)
+                    +. img.((y+1)*v.w+x+1))
+                   -. (img.((y-1)*v.w+x-1)
+                       +. 2. *. img.(y*v.w+x-1)
+                       +. img.((y+1)*v.w+x-1)) in
+          let gy = (img.((y+1)*v.w+x-1)
+                    +. 2. *. img.((y+1)*v.w+x)
+                    +. img.((y+1)*v.w+x+1))
+                   -. (img.((y-1)*v.w+x-1)
+                       +. 2. *. img.((y-1)*v.w+x)
+                       +. img.((y-1)*v.w+x+1)) in
+          (gx, gy) in
+        for y = 1 to v.h - 2 do
+          for x = 1 to v.w - 2 do
+            let i = y * v.w + x in
+            if inside i && inside (i-1) && inside (i+1)
+               && inside (i-v.w) && inside (i+v.w)
+               && inside (i-v.w-1) && inside (i-v.w+1)
+               && inside (i+v.w-1) && inside (i+v.w+1) then begin
+              let (ax, ay) = grad_at bright x y in
+              let (bx, by) = grad_at pred x y in
+              let la = sqrt (ax*.ax +. ay*.ay)
+              and lb = sqrt (bx*.bx +. by*.by) in
+              if la > 1e-4 && lb > 1e-4 then begin
+                let wgt = min la lb in
+                let cosang = (ax*.bx +. ay*.by) /. (la *. lb) in
+                grad_num := !grad_num +. wgt *. cosang;
+                grad_den := !grad_den +. wgt;
+                let region = region_of_pixel.(i) in
+                if region <> "" then begin
+                  let (_, _, _, _, _, _, _, gn, gd) =
+                    region_get region in
+                  gn := !gn +. wgt *. cosang;
+                  gd := !gd +. wgt
+                end
+              end
+            end
+          done
+        done;
+        (* images *)
+        let clamp255 x =
+          Char.chr (max 0 (min 255 (int_of_float (x *. 255.)))) in
+        (match heat with
+         | None -> ()
+         | Some canvas ->
+             let cw = maxw * 3 in
+             for y = 0 to v.h - 1 do
+               for x = 0 to v.w - 1 do
+                 let i = y * v.w + x in
+                 let row = vi * maxh + y in
+                 let set panel r g b =
+                   let o = (row * cw + panel * maxw + x) * 3 in
+                   Bytes.set canvas o r;
+                   Bytes.set canvas (o+1) g;
+                   Bytes.set canvas (o+2) b in
+                 let refv = if v.mask.(i) then bright.(i) else 0. in
+                 set 0 (clamp255 refv) (clamp255 refv)
+                   (clamp255 refv);
+                 let pv = if Bytes.get mask i <> '\000'
+                          then pred.(i) else 0. in
+                 set 1 (clamp255 pv) (clamp255 pv) (clamp255 pv);
+                 let d = if inside i
+                         then abs_float (bright.(i) -. pred.(i))
+                         else 0. in
+                 (* heat: black->red->yellow *)
+                 let t = min 1. (d *. 3.) in
+                 set 2 (clamp255 t)
+                   (clamp255 (max 0. (t -. 0.5) *. 2.))
+                   '\000'
+               done
+             done);
+        (match over with
+         | None -> ()
+         | Some canvas ->
+             for y = 0 to v.h - 1 do
+               for x = 0 to v.w - 1 do
+                 let i = y * v.w + x in
+                 let o = ((vi * maxh + y) * maxw + x) * 3 in
+                 let model = Bytes.get mask i <> '\000' in
+                 let (r, g, b) =
+                   if model && v.mask.(i) then (200, 200, 60)
+                   else if v.mask.(i) then (40, 220, 60)
+                   else if model then (230, 50, 50)
+                   else (0, 0, 0) in
+                 Bytes.set canvas o (Char.chr r);
+                 Bytes.set canvas (o+1) (Char.chr g);
+                 Bytes.set canvas (o+2) (Char.chr b)
+               done
+             done;
+             (match landmarks with
+              | None -> ()
+              | Some lm ->
+                  List.iter (fun (_, p) ->
+                    let (ix, iy, _) = project ~yaw:v.yaw
+                        ~pitch:v.pitch (sub p views.center) in
+                    let (px, py) = pixel_of views v (ix, iy) in
+                    let cx = int_of_float px
+                    and cy = int_of_float py in
+                    for d = -4 to 4 do
+                      List.iter (fun (x, y) ->
+                        if x >= 0 && x < v.w && y >= 0 && y < v.h
+                        then begin
+                          let o = ((vi * maxh + y) * maxw + x) * 3 in
+                          Bytes.set canvas o '\000';
+                          Bytes.set canvas (o+1) '\255';
+                          Bytes.set canvas (o+2) '\255'
+                        end) [(cx + d, cy); (cx, cy + d)]
+                    done) lm.lm_points)))
+    views.list;
+  (match heatmap, heat with
+   | Some path, Some canvas ->
+       write_png_rgb path (maxw * 3) (maxh * nviews) canvas
+   | _ -> ());
+  (match overlay, over with
+   | Some path, Some canvas ->
+       write_png_rgb path maxw (maxh * nviews) canvas
+   | _ -> ());
+  let ncc_of n sx sy sxx syy sxy =
+    if n = 0 then 0.
+    else begin
+      let nf = float_of_int n in
+      let cov = sxy -. sx *. sy /. nf in
+      let vx = sxx -. sx *. sx /. nf in
+      let vy = syy -. sy *. sy /. nf in
+      if vx <= 0. || vy <= 0. then 0.
+      else cov /. sqrt (vx *. vy)
+    end in
+  let ncc = ncc_of !g_n !g_sx !g_sy !g_sxx !g_syy !g_sxy in
+  let ssim =
+    if !g_n = 0 then 0.
+    else begin
+      let nf = float_of_int !g_n in
+      let mx = !g_sx /. nf and my = !g_sy /. nf in
+      let vx = max 0. (!g_sxx /. nf -. mx *. mx) in
+      let vy = max 0. (!g_syy /. nf -. my *. my) in
+      let cov = !g_sxy /. nf -. mx *. my in
+      let c1 = 0.0001 and c2 = 0.0009 in
+      (2. *. mx *. my +. c1) *. (2. *. cov +. c2)
+      /. ((mx *. mx +. my *. my +. c1) *. (vx +. vy +. c2))
+    end in
+  let regions =
+    Hashtbl.fold (fun name (n, sx, sy, sxx, syy, sxy, se, gn, gd)
+        acc ->
+      (name, ncc_of !n !sx !sy !sxx !syy !sxy,
+       (if !gd > 0. then !gn /. !gd else 0.),
+       (if !n > 0 then sqrt (!se /. float_of_int !n) else 0.))
+      :: acc) region_acc [] in
+  let bright_var =
+    if !g_n = 0 then 0.
+    else !g_sxx /. float_of_int !g_n
+         -. (!g_sx /. float_of_int !g_n) ** 2. in
+  let degenerate = bright_var < 1e-8 in
+  { sh_ncc = (if degenerate then nan else ncc);
+    sh_ssim = (if degenerate then nan else ssim);
+    sh_grad = (if degenerate then nan
+               else if !grad_den > 0.
+               then !grad_num /. !grad_den else 0.);
+    sh_rmse = (if !g_n > 0
+               then sqrt (!g_se /. float_of_int !g_n) else 0.);
+    sh_views = !used;
+    sh_regions = List.sort (fun (a,_,_,_) (b,_,_,_) ->
+                   compare a b) regions }
+
+let shade_report met =
+  let lines =
+    if met.sh_ncc <> met.sh_ncc then
+      [Printf.sprintf
+        "shade: views %d no brightness variation inside mask          (binary mask sheet?); supply shaded image= per view"
+        met.sh_views]
+    else [Printf.sprintf
+    "shade: views %d NCC %.4f SSIM %.4f grad %.4f RMSE %.4f"
+    met.sh_views met.sh_ncc met.sh_ssim met.sh_grad met.sh_rmse] in
+  if met.sh_ncc <> met.sh_ncc then lines
+  else lines @ List.map (fun (name, ncc, grad, rmse) ->
+    Printf.sprintf "shade region %s NCC %.4f grad %.4f RMSE %.4f"
+      name ncc grad rmse) met.sh_regions
+
+(* scalar shade loss for fit_params: gradient consistency is
+   primary, NCC secondary *)
+let shade_loss met =
+  (1. -. met.sh_grad) +. 0.5 *. (1. -. met.sh_ncc)
+
+(* ================= fit_params (P2-1) =================
+   Fit CSG primitive parameters to multi-view masks:
+   soft-silhouette IoU loss (projected disk/ellipse/capsule
+   signed distance, sigmoid edge, smin/smax composition)
+   + shade loss (per-view SH refit, gradient consistency)
+   + landmark centre targets + deep-overlap penalty
+   + regularisation, optimised by L-BFGS-B (projected
+   two-loop quasi-Newton, numeric gradient) with k
+   continuation (blend radius annealed k0 -> k0/4). *)
+
+type fit_prim = {
+  fp_kind : int;      (* 0 sphere 1 ellipsoid 2 capsule 3 box *)
+  fp_c : v3;
+  fp_r : v3;          (* radii; sphere/box use fp_r.x *)
+  fp_b : v3;          (* capsule second endpoint *)
+  fp_sign : float;    (* +1 union, -1 subtract *)
+}
+
+let lbfgsb ~f ~x0 ~lo ~hi ~iters =
+  let n = Array.length x0 in
+  let x = Array.copy x0 in
+  let clamp x =
+    Array.mapi (fun i v -> max lo.(i) (min hi.(i) v)) x in
+  let grad x fx =
+    Array.init n (fun i ->
+      if hi.(i) -. lo.(i) < 1e-12 then 0.
+      else begin
+        let h = 1e-6 *. max 1. (abs_float x.(i)) in
+        let xp = Array.copy x in
+        xp.(i) <- min hi.(i) (x.(i) +. h);
+        let h = xp.(i) -. x.(i) in
+        if h <= 0. then 0. else (f xp -. fx) /. h
+      end) in
+  let fx = ref (f x) in
+  let g = ref (grad x !fx) in
+  let s_hist = ref [] and y_hist = ref [] in
+  let evals = ref (1 + n) in
+  for _iter = 1 to iters do
+    (* two-loop recursion for -H g *)
+    let q = Array.copy !g in
+    let alphas = ref [] in
+    List.iter2 (fun s y ->
+      let ys = Array.fold_left (+.) 0.
+          (Array.mapi (fun i v -> v *. s.(i)) y) in
+      let alpha = if ys = 0. then 0.
+        else Array.fold_left (+.) 0.
+               (Array.mapi (fun i v -> v *. q.(i)) s) /. ys in
+      alphas := alpha :: !alphas;
+      for i = 0 to n - 1 do q.(i) <- q.(i) -. alpha *. y.(i) done)
+      !s_hist !y_hist;
+    let gamma = match !s_hist, !y_hist with
+      | s :: _, y :: _ ->
+          let ys = Array.fold_left (+.) 0.
+              (Array.mapi (fun i v -> v *. s.(i)) y) in
+          let yy = Array.fold_left (+.) 0.
+              (Array.map (fun v -> v *. v) y) in
+          if yy > 0. then ys /. yy else 1.
+      | _ -> 1. in
+    let r = Array.map (fun v -> gamma *. v) q in
+    List.iter2 (fun s y ->
+      let alpha = match !alphas with a :: tl ->
+        alphas := tl; a | [] -> 0. in
+      let ys = Array.fold_left (+.) 0.
+          (Array.mapi (fun i v -> v *. s.(i)) y) in
+      let beta = if ys = 0. then 0.
+        else Array.fold_left (+.) 0.
+               (Array.mapi (fun i v -> v *. r.(i)) y) /. ys in
+      for i = 0 to n - 1 do
+        r.(i) <- r.(i) +. s.(i) *. (alpha -. beta)
+      done) (List.rev !s_hist) (List.rev !y_hist);
+    let d = Array.map (fun v -> -. v) r in
+    (* projected backtracking line search *)
+    let step = ref 1. and accepted = ref false in
+    let x_new = ref x and f_new = ref !fx in
+    while not !accepted && !step > 1e-10 do
+      let cand = clamp (Array.mapi (fun i v ->
+        v +. !step *. d.(i)) x) in
+      let fc = f cand in
+      incr evals;
+      let dec = Array.fold_left (+.) 0.
+          (Array.mapi (fun i v -> v *. (cand.(i) -. x.(i))) !g) in
+      if fc <= !fx +. 1e-4 *. dec || fc < !fx then begin
+        accepted := true; x_new := cand; f_new := fc
+      end else step := !step *. 0.5
+    done;
+    if !accepted then begin
+      let g_new = grad !x_new !f_new in
+      evals := !evals + n;
+      let s = Array.mapi (fun i v -> v -. x.(i)) !x_new in
+      let y = Array.mapi (fun i v -> v -. !g.(i)) g_new in
+      let ys = Array.fold_left (+.) 0.
+          (Array.mapi (fun i v -> v *. s.(i)) y) in
+      if ys > 1e-12 then begin
+        s_hist := s :: List.filteri (fun i _ -> i < 9) !s_hist;
+        y_hist := y :: List.filteri (fun i _ -> i < 9) !y_hist
+      end;
+      Array.blit !x_new 0 x 0 n;
+      fx := !f_new; g := g_new
+    end else begin
+      s_hist := []; y_hist := []
+    end
+  done;
+  (x, !fx, !evals)
+
+let fit_params ?landmarks ?(k0 = 0.02) ?(iters = 25)
+    ?(w_shade = 0.5) ?(w_lm = 1.) ?(w_overlap = 0.1)
+    ?(w_reg = 0.001) views prims =
+  let np = List.length prims in
+  if np = 0 then invalid_arg "Implicit.fit_params: no prims";
+  let prims = Array.of_list prims in
+  (* downsampled views *)
+  let dviews = List.map (fun v ->
+    let f = max 1 (v.w / 64) in
+    let w = v.w / f and h = v.h / f in
+    let mask = Array.make (w * h) false in
+    let bright = Option.map (fun b ->
+      Array.init (w * h) (fun i ->
+        b.((i / w * f) * v.w + (i mod w * f)))) v.bright in
+    for y = 0 to h - 1 do
+      for x = 0 to w - 1 do
+        mask.(y * w + x) <- v.mask.((y * f) * v.w + x * f)
+      done
+    done;
+    { v with w; h; mask; bright }) views.list in
+  let views = { views with list = dviews } in
+  (* parameter vector: per prim cx cy cz logrx logry logrz
+     bx by bz, plus log k *)
+  let dim = np * 9 + 1 in
+  let x0 = Array.make dim 0. in
+  let lo = Array.make dim 0. and hi = Array.make dim 0. in
+  let c0 = views.center and oh = views.ortho_h in
+  Array.iteri (fun i p ->
+    let o = i * 9 in
+    x0.(o) <- p.fp_c.x; x0.(o+1) <- p.fp_c.y;
+    x0.(o+2) <- p.fp_c.z;
+    x0.(o+3) <- log (max 1e-4 p.fp_r.x);
+    x0.(o+4) <- log (max 1e-4 p.fp_r.y);
+    x0.(o+5) <- log (max 1e-4 p.fp_r.z);
+    x0.(o+6) <- p.fp_b.x; x0.(o+7) <- p.fp_b.y;
+    x0.(o+8) <- p.fp_b.z;
+    for a = 0 to 2 do
+      lo.(o+a) <- [| c0.x; c0.y; c0.z |].(a) -. oh;
+      hi.(o+a) <- [| c0.x; c0.y; c0.z |].(a) +. oh;
+      lo.(o+3+a) <- log 0.002; hi.(o+3+a) <- log 0.3;
+      lo.(o+6+a) <- [| c0.x; c0.y; c0.z |].(a) -. oh;
+      hi.(o+6+a) <- [| c0.x; c0.y; c0.z |].(a) +. oh
+    done;
+    if p.fp_kind <> 2 then
+      for a = 0 to 2 do
+        lo.(o+6+a) <- x0.(o+6+a); hi.(o+6+a) <- x0.(o+6+a)
+      done) prims;
+  x0.(dim - 1) <- log k0;
+  lo.(dim - 1) <- log 0.001; hi.(dim - 1) <- log 0.1;
+  let lm_targets = match landmarks with
+    | None -> []
+    | Some lm -> List.map snd lm.lm_points in
+  let objective k_scale x =
+    let k = exp x.(dim - 1) *. k_scale in
+    let ps = Array.init np (fun i ->
+      let o = i * 9 in
+      { prims.(i) with
+        fp_c = v3 x.(o) x.(o+1) x.(o+2);
+        fp_r = v3 (exp x.(o+3)) (exp x.(o+4)) (exp x.(o+5));
+        fp_b = v3 x.(o+6) x.(o+7) x.(o+8) }) in
+    let total_loss = ref 0. and nviews = ref 0 in
+    List.iter (fun v ->
+      if not v.holdout then begin
+        incr nviews;
+        let px_per_m = float_of_int v.h
+                       /. (views.ortho_h *. v.scale) in
+        let k_px = max 0.5 (k *. px_per_m) in
+        (* projected prim shapes *)
+        let shapes = Array.map (fun p ->
+          let proj q =
+            let (ix, iy, _) = project ~yaw:v.yaw ~pitch:v.pitch
+                (sub q views.center) in
+            pixel_of views v (ix, iy) in
+          let (cx, cy) = proj p.fp_c in
+          let a = -. v.yaw *. pi /. 180. and b = v.pitch *. pi /. 180. in
+          (* camera x/up axes in world *)
+          let ux = v3 (cos a) (-. sin a) 0. in
+          let uy = v3 (-. sin b *. sin a) (-. sin b *. cos a)
+                      (cos b) in
+          let rad u =
+            sqrt ((p.fp_r.x *. u.x) ** 2.
+                  +. (p.fp_r.y *. u.y) ** 2.
+                  +. (p.fp_r.z *. u.z) ** 2.) *. px_per_m in
+          let (bx, by) = proj p.fp_b in
+          (cx, cy, max 0.5 (rad ux), max 0.5 (rad uy), bx, by,
+           p.fp_r.x *. px_per_m)) ps in
+        let inter = ref 0. and union = ref 0. in
+        (* shade: collect normals+bright inside ref mask *)
+        let shade_pts = ref [] in
+        for py = 0 to v.h - 1 do
+          for px = 0 to v.w - 1 do
+            let i = py * v.w + px in
+            let fx = float_of_int px +. 0.5
+            and fy = float_of_int py +. 0.5 in
+            let d = ref 1e30 and best_n = ref (0., 0., 1.) in
+            Array.iteri (fun pi p ->
+              let (cx, cy, rx, ry, bx, by, rr) = shapes.(pi) in
+              let (dp, nrm) =
+                if p.fp_kind = 2 then begin
+                  let abx = bx -. cx and aby = by -. cy in
+                  let l2 = abx *. abx +. aby *. aby in
+                  let t = if l2 <= 0. then 0.
+                    else max 0. (min 1.
+                      (((fx -. cx) *. abx +. (fy -. cy) *. aby)
+                       /. l2)) in
+                  let qx = cx +. t *. abx and qy = cy +. t *. aby in
+                  let dx = fx -. qx and dy = fy -. qy in
+                  let dist = sqrt (dx *. dx +. dy *. dy) in
+                  let nz = sqrt (max 0. (1. -. (dist /. rr) ** 2.)) in
+                  (dist -. rr,
+                   (dx /. rr, -. dy /. rr, nz))
+                end else begin
+                  let dx = fx -. cx and dy = fy -. cy in
+                  let q = (dx /. rx) ** 2. +. (dy /. ry) ** 2. in
+                  let nz = sqrt (max 0. (1. -. q)) in
+                  ((sqrt q -. 1.) *. min rx ry,
+                   (dx /. (rx *. rx) *. min rx ry,
+                    -. dy /. (ry *. ry) *. min rx ry, nz))
+                end in
+              if p.fp_sign > 0. then begin
+                let nd = Sculpt.smin k_px !d dp in
+                if dp < !d then best_n := nrm;
+                d := nd
+              end else
+                d := Sculpt.smax k_px !d (-. dp)) ps;
+            let soft = 1. /. (1. +. exp (!d /. max 1. k_px)) in
+            let y = if v.mask.(i) then 1. else 0. in
+            inter := !inter +. soft *. y;
+            union := !union +. soft +. y -. soft *. y;
+            (match v.bright with
+             | Some bright when v.mask.(i) && soft > 0.5 ->
+                 shade_pts := (px, py, !best_n, bright.(i))
+                              :: !shade_pts
+             | _ -> ())
+          done
+        done;
+        let iou_loss =
+          if !union <= 0. then 0. else 1. -. !inter /. !union in
+        (* shade loss: SH refit + gradient consistency *)
+        let shade_l = ref 0. in
+        (match v.bright with
+         | Some bright when List.length !shade_pts > 50 ->
+             let ata = Array.make_matrix 9 9 0. in
+             let atb = Array.make 9 0. in
+             List.iter (fun (_, _, (nx, ny, nz), br) ->
+               let l = sqrt (nx*.nx +. ny*.ny +. nz*.nz) in
+               if l > 1e-9 then begin
+                 let basis = sh_basis (nx/.l) (ny/.l) (nz/.l) in
+                 for a = 0 to 8 do
+                   atb.(a) <- atb.(a) +. basis.(a) *. br;
+                   for b = 0 to 8 do
+                     ata.(a).(b) <- ata.(a).(b)
+                                    +. basis.(a) *. basis.(b)
+                   done
+                 done
+               end) !shade_pts;
+             for a = 0 to 8 do
+               ata.(a).(a) <- ata.(a).(a) +. 1e-6
+                              *. max 1. ata.(a).(a)
+             done;
+             let coeff = solve_linear ata atb in
+             let pred = Array.make (v.w * v.h) 0. in
+             let inside = Array.make (v.w * v.h) false in
+             List.iter (fun (px, py, (nx, ny, nz), _) ->
+               let l = sqrt (nx*.nx +. ny*.ny +. nz*.nz) in
+               if l > 1e-9 then begin
+                 let basis = sh_basis (nx/.l) (ny/.l) (nz/.l) in
+                 let s = ref 0. in
+                 for a = 0 to 8 do
+                   s := !s +. coeff.(a) *. basis.(a)
+                 done;
+                 pred.(py * v.w + px) <- !s;
+                 inside.(py * v.w + px) <- true
+               end) !shade_pts;
+             let gn = ref 0. and gd = ref 0. in
+             for py = 1 to v.h - 2 do
+               for px = 1 to v.w - 2 do
+                 let i = py * v.w + px in
+                 if inside.(i) && inside.(i-1) && inside.(i+1)
+                    && inside.(i-v.w) && inside.(i+v.w) then begin
+                   let gax = bright.(i+1) -. bright.(i-1) in
+                   let gay = bright.(i+v.w) -. bright.(i-v.w) in
+                   let gbx = pred.(i+1) -. pred.(i-1) in
+                   let gby = pred.(i+v.w) -. pred.(i-v.w) in
+                   let la = sqrt (gax*.gax +. gay*.gay) in
+                   let lb = sqrt (gbx*.gbx +. gby*.gby) in
+                   if la > 1e-4 && lb > 1e-4 then begin
+                     let wgt = min la lb in
+                     gn := !gn +. wgt
+                           *. (gax*.gbx +. gay*.gby) /. (la *. lb);
+                     gd := !gd +. wgt
+                   end
+                 end
+               done
+             done;
+             shade_l := if !gd > 0. then 1. -. !gn /. !gd else 0.
+         | _ -> ());
+        total_loss := !total_loss +. iou_loss
+                      +. w_shade *. !shade_l
+      end) views.list;
+    let loss = ref (!total_loss /. float_of_int (max 1 !nviews)) in
+    (* landmark centre targets *)
+    List.iteri (fun i target ->
+      if i < np then begin
+        let d = sub ps.(i).fp_c target in
+        loss := !loss +. w_lm *. (d.x*.d.x +. d.y*.d.y +. d.z*.d.z)
+                /. (oh *. oh)
+      end) lm_targets;
+    (* deep-overlap penalty *)
+    for i = 0 to np - 1 do
+      for j = i + 1 to np - 1 do
+        if ps.(i).fp_sign > 0. && ps.(j).fp_sign > 0. then begin
+          let ri = max ps.(i).fp_r.x
+              (max ps.(i).fp_r.y ps.(i).fp_r.z) in
+          let rj = max ps.(j).fp_r.x
+              (max ps.(j).fp_r.y ps.(j).fp_r.z) in
+          let dist = len (sub ps.(i).fp_c ps.(j).fp_c) in
+          let thresh = 0.5 *. (ri +. rj) in
+          if dist < thresh then
+            loss := !loss +. w_overlap
+                    *. ((thresh -. dist) /. oh) ** 2.
+        end
+      done
+    done;
+    (* regularisation toward initial params *)
+    let reg = ref 0. in
+    for i = 0 to dim - 1 do
+      reg := !reg +. ((x.(i) -. x0.(i)) /. oh) ** 2.
+    done;
+    !loss +. w_reg *. !reg in
+  let x = ref x0 and evals = ref 0 and stages = ref [] in
+  List.iter (fun k_scale ->
+    let (x', fx, ev) = lbfgsb ~f:(objective k_scale) ~x0:!x
+        ~lo ~hi ~iters in
+    x := x'; evals := !evals + ev;
+    stages := (k_scale, fx) :: !stages) [1.; 0.5; 0.25];
+  let k_final = exp !x.(dim - 1) *. 0.25 in
+  let fitted = Array.init np (fun i ->
+    let o = i * 9 in
+    { prims.(i) with
+      fp_c = v3 !x.(o) !x.(o+1) !x.(o+2);
+      fp_r = v3 (exp !x.(o+3)) (exp !x.(o+4)) (exp !x.(o+5));
+      fp_b = v3 !x.(o+6) !x.(o+7) !x.(o+8) }) in
+  let report = Printf.sprintf
+    "fit_params: prims %d loss %.4f (k stages %s) k %.4f evals %d"
+    np (objective 0.25 !x)
+    (String.concat " "
+       (List.rev_map (fun (ks, fx) ->
+          Printf.sprintf "%.2f:%.4f" ks fx) !stages))
+    k_final !evals in
+  (Array.to_list fitted, k_final, report)
+
+let tree_of_fit_prims prims k =
+  let prim_tree p =
+    match p.fp_kind with
+    | 2 -> Prim (Capsule (p.fp_c, p.fp_b, p.fp_r.x))
+    | 1 -> Prim (Ellipsoid (p.fp_c, p.fp_r))
+    | 3 -> Prim (Box (p.fp_c, p.fp_r))
+    | _ -> Prim (Sphere (p.fp_c, p.fp_r.x)) in
+  let pos = List.filter (fun p -> p.fp_sign > 0.) prims in
+  let neg = List.filter (fun p -> p.fp_sign <= 0.) prims in
+  let base = match pos with
+    | [] -> Prim (Sphere (zero, 0.001))
+    | [p] -> prim_tree p
+    | _ -> Smin (k, List.map prim_tree pos) in
+  List.fold_left (fun acc p ->
+    Smax (k, acc, prim_tree p)) base neg
+
+(* ================= composite score =================
+   Weights: silhouette IoU 20%, mask Chamfer 15%, landmark
+   reprojection 30% (geometry primary), region gradient
+   15%, region NCC 10%, region SSIM 10%.  Each term is
+   normalised to [0,1]; missing terms are dropped and the
+   remaining weights renormalised, with the dropped terms
+   named in the report (never silently scored 0 or 1).
+   Train and holdout are reported separately.  Cameras are
+   frozen as loaded: mv_score never re-aligns. *)
+
+let mask_chamfer a b w h =
+  (* symmetric chamfer (px) between mask boundary sets via
+     two-pass distance transform *)
+  let boundary m =
+    Array.init (w * h) (fun i ->
+      if not m.(i) then false
+      else begin
+        let x = i mod w and y = i / w in
+        (x = 0 || not m.(i-1)) || (x = w-1 || not m.(i+1))
+        || (y = 0 || not m.(i-w)) || (y = h-1 || not m.(i+w))
+      end) in
+  let dt src =
+    let d = Array.make (w * h) 1e9 in
+    for i = 0 to w * h - 1 do if src.(i) then d.(i) <- 0. done;
+    for y = 0 to h - 1 do
+      for x = 0 to w - 1 do
+        let i = y * w + x in
+        if x > 0 then d.(i) <- min d.(i) (d.(i-1) +. 1.);
+        if y > 0 then d.(i) <- min d.(i) (d.(i-w) +. 1.);
+        if x > 0 && y > 0 then
+          d.(i) <- min d.(i) (d.(i-w-1) +. 1.41421);
+        if x < w-1 && y > 0 then
+          d.(i) <- min d.(i) (d.(i-w+1) +. 1.41421)
+      done
+    done;
+    for y = h - 1 downto 0 do
+      for x = w - 1 downto 0 do
+        let i = y * w + x in
+        if x < w-1 then d.(i) <- min d.(i) (d.(i+1) +. 1.);
+        if y < h-1 then d.(i) <- min d.(i) (d.(i+w) +. 1.);
+        if x < w-1 && y < h-1 then
+          d.(i) <- min d.(i) (d.(i+w+1) +. 1.41421);
+        if x > 0 && y < h-1 then
+          d.(i) <- min d.(i) (d.(i+w-1) +. 1.41421)
+      done
+    done;
+    d in
+  let ba = boundary a and bb = boundary b in
+  let na = Array.fold_left (fun n v -> if v then n+1 else n) 0 ba in
+  let nb = Array.fold_left (fun n v -> if v then n+1 else n) 0 bb in
+  if na = 0 || nb = 0 then nan
+  else begin
+    let da = dt ba and db = dt bb in
+    let sa = ref 0. and sb = ref 0. in
+    for i = 0 to w * h - 1 do
+      if bb.(i) then sa := !sa +. da.(i);
+      if ba.(i) then sb := !sb +. db.(i)
+    done;
+    (!sa /. float_of_int nb +. !sb /. float_of_int na) /. 2.
+  end
+
+(* landmark geometry score + directional offsets.
+   Returns (score option, report lines).  Confidence below
+   0.5 observations are dropped; reprojection outliers
+   beyond 3*MAD are dropped and named; if more than half
+   are dropped the landmark term is invalid (None). *)
+let landmark_score views lm =
+  let lines = ref [] in
+  let score = ref None in
+  if lm.lm_obs <> [] then begin
+    let errs = List.filter_map (fun (vi, name, ox, oy) ->
+      match List.nth_opt views.list vi,
+            List.assoc_opt name lm.lm_points with
+      | Some v, Some p ->
+          let (ix, iy, _) = project ~yaw:v.yaw ~pitch:v.pitch
+              (sub p views.center) in
+          let (px, py) = pixel_of views v (ix, iy) in
+          let dx = px -. ox and dy = py -. oy in
+          Some (vi, name, dx, dy, sqrt (dx*.dx +. dy*.dy), v)
+      | _ -> None) lm.lm_obs in
+    let sorted = List.sort compare
+        (List.map (fun (_,_,_,_,e,_) -> e) errs) in
+    let med = match sorted with
+      | [] -> 0.
+      | _ -> List.nth sorted (List.length sorted / 2) in
+    let devs = List.sort compare
+        (List.map (fun e -> abs_float (e -. med)) sorted) in
+    let mad = match devs with
+      | [] -> 0.
+      | _ -> List.nth devs (List.length devs / 2) in
+    let thresh = med +. 3. *. max mad 1. in
+    let kept, dropped = List.partition
+        (fun (_,_,_,_,e,_) -> e <= thresh) errs in
+    List.iter (fun (vi, name, _, _, e, _) ->
+      lines := Printf.sprintf
+        "landmark outlier dropped: view %d %s err %.1fpx"
+        vi name e :: !lines) dropped;
+    if errs = [] || List.length dropped * 2 > List.length errs
+    then lines := "landmarks: INVALID (majority outliers or \
+                   no usable observations)" :: !lines
+    else begin
+      let se = List.fold_left (fun a (_,_,_,_,e,_) ->
+        a +. e *. e) 0. kept in
+      let rmse = sqrt (se /. float_of_int (List.length kept)) in
+      let mean_dx = List.fold_left (fun a (_,_,dx,_,_,_) ->
+        a +. dx) 0. kept /. float_of_int (List.length kept) in
+      let mean_dy = List.fold_left (fun a (_,_,_,dy,_,_) ->
+        a +. dy) 0. kept /. float_of_int (List.length kept) in
+      let px_m = match kept with
+        | (_,_,_,_,_,v) :: _ ->
+            views.ortho_h *. v.scale /. float_of_int v.h
+        | [] -> 0. in
+      lines := Printf.sprintf
+        "landmarks: reproj RMSE %.2fpx offset dx %+.2fpx \
+         (%+.1fmm) dy %+.2fpx (%+.1fmm) n %d"
+        rmse mean_dx (mean_dx *. px_m *. 1000.)
+        mean_dy (-. mean_dy *. px_m *. 1000.)
+        (List.length kept) :: !lines;
+      score := Some (exp (-. rmse /. 10.))
+    end
+  end else if lm.lm_reference <> [] && lm.lm_model <> [] then begin
+    let dists = List.filter_map (fun (n, r) ->
+      match List.assoc_opt n lm.lm_model with
+      | Some m -> Some (n, sub m r)
+      | None -> None) lm.lm_reference in
+    if dists <> [] then begin
+      let mean_d = List.fold_left (fun a (_, d) ->
+        a +. len d) 0. dists /. float_of_int (List.length dists) in
+      let mean_dz = List.fold_left (fun a (_, d) ->
+        a +. d.z) 0. dists /. float_of_int (List.length dists) in
+      lines := Printf.sprintf
+        "landmarks: mean dist %.1fmm mean dz %+.1fmm n %d"
+        (mean_d *. 1000.) (mean_dz *. 1000.)
+        (List.length dists) :: !lines;
+      score := Some (exp (-. mean_d *. 1000. /. 10.))
+    end
+  end;
+  (!score, List.rev !lines)
+
+let composite_report views tris (m : Mesh.mesh) landmarks =
+  let subset ho =
+    let vs = List.filter (fun v -> v.holdout = ho) views.list in
+    if vs = [] then None
+    else begin
+      let sils = List.map (fun v ->
+        (v, silhouette views v tris)) vs in
+      let ious = List.map (fun (v, sil) -> iou v.mask sil) sils in
+      let iou_m = List.fold_left (+.) 0. ious
+                  /. float_of_int (List.length ious) in
+      let chs = List.filter_map (fun (v, sil) ->
+        let c = mask_chamfer v.mask sil v.w v.h in
+        if c = c then Some c else None) sils in
+      let chamfer = match chs with
+        | [] -> nan
+        | _ -> List.fold_left (+.) 0. chs
+               /. float_of_int (List.length chs) in
+      let met = shade_score ?landmarks ~only_holdout:ho
+          views m in
+      let region_mean f global =
+        match met.sh_regions with
+        | [] -> if global = global then Some global else None
+        | rs -> Some (List.fold_left (fun a r -> a +. f r) 0. rs
+                      /. float_of_int (List.length rs)) in
+      let grad = if met.sh_grad = met.sh_grad
+        then region_mean (fun (_, _, g, _) -> g) met.sh_grad
+        else None in
+      let ncc = if met.sh_ncc = met.sh_ncc
+        then region_mean (fun (_, n, _, _) -> n) met.sh_ncc
+        else None in
+      (* SSIM only global; region SSIM approximated by global *)
+      let ssim = if met.sh_ssim = met.sh_ssim
+        then Some met.sh_ssim else None in
+      let lm_score = match landmarks with
+        | None -> None
+        | Some lm -> fst (landmark_score views lm) in
+      let terms = [
+        ("iou", 0.20, Some iou_m);
+        ("chamfer", 0.15,
+         if chamfer = chamfer
+         then Some (1. /. (1. +. chamfer /. 5.)) else None);
+        ("keypoint", 0.30, lm_score);
+        ("grad", 0.15, grad);
+        ("ncc", 0.10, ncc);
+        ("ssim", 0.10, ssim);
+      ] in
+      let wsum = List.fold_left (fun a (_, w, v) ->
+        match v with Some _ -> a +. w | None -> a) 0. terms in
+      let total = List.fold_left (fun a (_, w, v) ->
+        match v with Some x -> a +. w *. max 0. (min 1. x)
+        | None -> a) 0. terms in
+      let missing = List.filter_map (fun (n, _, v) ->
+        match v with None -> Some n | Some _ -> None) terms in
+      Some (Printf.sprintf
+        "composite %s: %.4f (iou %.4f chamfer %s keypoint %s \
+         grad %s ncc %s ssim %s%s)"
+        (if ho then "holdout" else "train")
+        (if wsum > 0. then total /. wsum else nan)
+        iou_m
+        (if chamfer = chamfer
+         then Printf.sprintf "%.2fpx" chamfer else "n/a")
+        (match lm_score with Some x ->
+           Printf.sprintf "%.4f" x | None -> "n/a")
+        (match grad with Some x ->
+           Printf.sprintf "%.4f" x | None -> "n/a")
+        (match ncc with Some x ->
+           Printf.sprintf "%.4f" x | None -> "n/a")
+        (match ssim with Some x ->
+           Printf.sprintf "%.4f" x | None -> "n/a")
+        (match missing with
+         | [] -> ""
+         | ms -> "; missing " ^ String.concat "," ms
+                 ^ " (weights renormalised)"))
+    end in
+  List.filter_map (fun x -> x) [subset false; subset true]

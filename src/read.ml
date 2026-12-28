@@ -1066,6 +1066,9 @@ let obj b (a : acc) =
   let uvs = ref [] in
   let groups = ref [] in  (* name, faces, face uvs *)
   let cur_name = ref "part" and cur_faces = ref [] in
+  (* running counts: List.length per face is O(n^2) on a
+     220k-vert / 441k-face OBJ (load >100s) *)
+  let nv_count = ref 0 and nt_count = ref 0 in
   let cur_uvs = ref [] in
   let flush () =
     if !cur_faces <> [] then
@@ -1079,17 +1082,18 @@ let obj b (a : acc) =
     | "v" :: x :: y :: z :: _ ->
       (match float_of_string_opt x, float_of_string_opt y,
              float_of_string_opt z with
-       | Some x, Some y, Some z -> verts := v3 x y z :: !verts
+       | Some x, Some y, Some z ->
+           verts := v3 x y z :: !verts; incr nv_count
        | _ -> a.bad <- true)
     | "vt" :: x :: y :: _ ->
       (match float_of_string_opt x, float_of_string_opt y with
-       | Some x, Some y -> uvs := (x, y) :: !uvs
+       | Some x, Some y -> uvs := (x, y) :: !uvs; incr nt_count
        | _ -> a.bad <- true)
     | "o" :: name :: _ | "g" :: name :: _ ->
       flush (); cur_name := name
     | "f" :: rest ->
-      let nv = List.length !verts in
-      let nt = List.length !uvs in
+      let nv = !nv_count in
+      let nt = !nt_count in
       let corners = List.filter_map (fun w ->
         match String.split_on_char '/' w with
         | head :: rest ->

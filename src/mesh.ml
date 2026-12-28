@@ -907,7 +907,12 @@ let fix_tjunctions (m : mesh) eps =
   let n = Array.length vs in
   let lo, hi = bbox m in
   let diag = len (sub hi lo) in
-  let cell = max eps (diag /. 16.) in
+  (* cell ~ diag/sqrt(n): diag/16 put thousands of verts in
+     each cell of a 220k bust and every edge scanned them
+     (cleanup 20s); fine cells keep candidates per edge ~O(1) *)
+  let divisions =
+    max 16. (min 512. (sqrt (float_of_int (max 1 n)))) in
+  let cell = max eps (diag /. divisions) in
   let grid = cell_grid_create n in
   for i = 0 to n - 1 do
     let p = vs.(i) in
@@ -956,9 +961,7 @@ let fix_tjunctions (m : mesh) eps =
           (floor ((max pa.y pb.y +. eps -. lo.y) /. cell)) in
         let kz1 = int_of_float
           (floor ((max pa.z pb.z +. eps -. lo.z) /. cell)) in
-        for kx = kx0 to kx1 do
-        for ky = ky0 to ky1 do
-        for kz = kz0 to kz1 do
+        let scan_cell kx ky kz =
           let en = ref grid.cg_head.(cell_grid_hash grid kx ky kz) in
           while !en >= 0 do
             if grid.cg_kx.(!en) = kx && grid.cg_ky.(!en) = ky
@@ -986,8 +989,36 @@ let fix_tjunctions (m : mesh) eps =
               end
             end;
             en := grid.cg_next.(!en)
+          done in
+        let ncells = (kx1 - kx0 + 1) * (ky1 - ky0 + 1)
+                     * (kz1 - kz0 + 1) in
+        if ncells <= 16384 then begin
+          for kx = kx0 to kx1 do
+          for ky = ky0 to ky1 do
+          for kz = kz0 to kz1 do scan_cell kx ky kz done done done
+        end else begin
+          (* long edge: walk the segment, not its bbox volume *)
+          let seen = Hashtbl.create 1024 in
+          let steps = max 1 (int_of_float
+            (ceil (sqrt l2 /. (cell *. 0.5)))) in
+          for si = 0 to steps do
+            let t = float_of_int si /. float_of_int steps in
+            let cx = int_of_float (floor
+              ((pa.x +. dx *. t -. lo.x) /. cell))
+            and cy = int_of_float (floor
+              ((pa.y +. dy *. t -. lo.y) /. cell))
+            and cz = int_of_float (floor
+              ((pa.z +. dz *. t -. lo.z) /. cell)) in
+            for ox = -1 to 1 do for oy = -1 to 1 do
+            for oz = -1 to 1 do
+              let key = (cx + ox, cy + oy, cz + oz) in
+              if not (Hashtbl.mem seen key) then begin
+                Hashtbl.add seen key ();
+                scan_cell (cx + ox) (cy + oy) (cz + oz)
+              end
+            done done done
           done
-        done done done;
+        end;
         if !hn = 1 then push !hv.(0)
         else if !hn > 1 then begin
           let idx = Array.init !hn (fun i -> i) in
