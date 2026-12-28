@@ -70,7 +70,7 @@ def uv_of(V):
 
 COL = dict(eye_white=(0.96, 0.95, 0.93), iris=(0.16, 0.10, 0.06),
            brow=(0.10, 0.07, 0.05), hair=(0.17, 0.13, 0.10),
-           lid=(0.70, 0.48, 0.38), neck=(0.70, 0.48, 0.38),  # diffuse skin median, no white band
+           lid=(0.70, 0.48, 0.38), neck=(0.70, 0.48, 0.38), collar=(0.16, 0.22, 0.28),  # diffuse skin median, no white band
            skin=(0.93, 0.76, 0.66))
 
 def vertex_normals(V, F):

@@ -88,7 +88,10 @@ def hair_cap():
             zmin = 0.052 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
                 + 0.024 * max(0.0, -yd) * (1 - abs(d[0])) \
                 + 0.012 * abs(d[0]) * max(0.0, -yd) \
-                - 0.068 * abs(d[0]) ** 3 * (1 - abs(yd))  # sides over ears
+                - 0.088 * abs(d[0]) ** 3 * (1 - abs(yd))  # sides lower over ears
+            # widen low sides: ellipsoid narrows below z 0.02 and
+            # left the ears (x +-0.087 base) outside the cap
+            p[0] *= 1 + 0.12 * np.clip((0.04 - p[2]) / 0.08, 0, 1) * abs(d[0])
             if p[2] > zmin:
                 grid[(j, i)] = len(V); V.append(p)
             elif p[2] > zmin - 0.014:  # snap edge ring to hairline
@@ -222,13 +225,16 @@ def main():
     setp("mouth-upperlip-height", -0.5)
     setp("eyebrows-trans", 0.6)   # brow ridge forward: socket depth
     setp("forehead-trans", 0.1)
-    setp("cheek-bones", -0.35); setp("cheek-volume", -0.25)
-    setp("chin-width", -0.45); setp("chin-triangle", 0.35)
+    setp("cheek-bones", -0.50); setp("cheek-volume", -0.25)  # bizyg 0.44W->76 0.428 half
+    setp("chin-width", -0.60); setp("chin-triangle", 0.35)
     setp("chin-prominent", -0.15); setp("chin-height", 0.15); setp("forehead-temple", -0.2)
-    setp("head-oval", 0.35); setp("neck-scale-horiz", -0.2)
+    setp("head-oval", 0.38); setp("neck-scale-horiz", -0.35)  # neck slimmer
     setp("head-scale-vert", 0.10); setp("head-scale-horiz", -0.30)  # H/W vs 76 1.358
     setp("head-round", 0.15); setp("head-fat", 0.05)
-    setp("chin-jaw-drop", -0.20); setp("forehead-scale-vert", -0.15)
+    setp("chin-jaw-drop", -0.35); setp("forehead-scale-vert", -0.15)
+    setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)  # fuller lips, heights stay 76
+    setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)
+    setp("mouth-lowerlip-height", -0.30)  # lower lip height 76 0.067W, DIFF had +0.375  # fuller lips, heights stay 76
     def loss(p):
         out = build(p)
         # measured-76 penalty: head width (temple band) vs 0.1504 m anchor
@@ -279,7 +285,8 @@ def main():
     nl, mf = nose_loss(p); print("nose before", {k: round(v, 3) for k, v in mf.items()}, round(nl, 3))
     nose_i = [i for i, n in enumerate(pname)
               if n.split("-")[0] in ("nose", "mouth")
-              and n not in ("mouth-scale-vert", "mouth-upperlip-height")]
+              and n not in ("mouth-scale-vert", "mouth-upperlip-height",
+                          "mouth-upperlip-volume", "mouth-lowerlip-volume")]
     for step in (0.25, 0.125, 0.0625):
         for i in nose_i:
             for sgn in (step, -step):
@@ -331,17 +338,42 @@ def main():
         parts.append(("brow", bv, bf, CFG["brow"]))
     # tapered neck/shoulders assembly (skin colour): covers the
     # jagged white-model cut, flares to shoulders, no pedestal
-    _nv, _nf = [], []
-    for _z, _rx, _ry in ((-0.065, 0.038, 0.032), (-0.095, 0.042, 0.035),
-                         (-0.125, 0.052, 0.042), (-0.150, 0.068, 0.048)):
-        for _i in range(24):
-            _th = 2 * np.pi * _i / 24
-            _nv.append(xf([_rx * np.cos(_th), -0.075 + _ry * np.sin(_th), _z]))
-    for _j in range(3):
-        for _i in range(24):
-            _nf.append([_j * 24 + _i, _j * 24 + (_i + 1) % 24,
-                        (_j + 1) * 24 + (_i + 1) % 24, (_j + 1) * 24 + _i])
-    parts.append(("neck", np.array(_nv), _nf, CFG["lid"]))
+    # neck rings skin, lower rings collar/clothing: wide flat
+    # shoulders with sloped bottom edge (was a straight cone
+    # pedestal rx 0.068 flat crop)
+    _rings = ((-0.065, 0.036, 0.030), (-0.095, 0.040, 0.033),
+              (-0.112, 0.056, 0.039), (-0.130, 0.084, 0.045),
+              (-0.146, 0.106, 0.050))
+    for _part, _col, _js in (("neck", CFG["lid"], (0, 1, 2)),
+                             ("collar", (0.16, 0.22, 0.28), (2, 3, 4))):
+        _nv, _nf = [], []
+        for _j in _js:
+            _z, _rx, _ry = _rings[_j]
+            for _i in range(32):
+                _th = 2 * np.pi * _i / 32
+                _zz = _z - (0.022 * abs(np.cos(_th)) if _j == 4 else 0)
+                _nv.append(xf([_rx * np.cos(_th),
+                               -0.075 + _ry * np.sin(_th), _zz]))
+        for _j in range(len(_js) - 1):
+            for _i in range(32):
+                _nf.append([_j * 32 + _i, _j * 32 + (_i + 1) % 32,
+                            (_j + 1) * 32 + (_i + 1) % 32, (_j + 1) * 32 + _i])
+        parts.append((_part, np.array(_nv), _nf, _col))
+    # side hair panels over the upper half of the ears (cap
+    # ellipsoid leaves the ear front outside): thin shell patch
+    # x ~+-0.090 base, ear x max 0.087, bottom at ear mid height
+    for _side in (1, -1):
+        _pv, _pf = [], []
+        for _j, _z in enumerate(np.linspace(0.062, 0.014, 9)):
+            for _i, _y in enumerate(np.linspace(-0.088, 0.006, 13)):
+                _x = 0.090 - 0.16 * ((_y + 0.041) / 0.055) ** 2 \
+                    - 0.05 * ((_z - 0.038) / 0.05) ** 2
+                _pv.append(xf([_side * max(_x, 0.078), _y, _z]))
+        for _j in range(8):
+            for _i in range(12):
+                _pf.append([_j * 13 + _i, _j * 13 + _i + 1,
+                            (_j + 1) * 13 + _i + 1, (_j + 1) * 13 + _i])
+        parts.append(("hair", np.array(_pv), _pf, CFG["hair"]))
     hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv]); parts.append(("hair", hv, hf, CFG["hair"]))
     _ctrl = np.array([[0, 0.055, 0.090], [0, 0.075, 0.045],
                       [0, 0.085, -0.01], [0, 0.082, -0.06],

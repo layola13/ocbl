@@ -31,7 +31,7 @@ T = dict(socket_depth=0.078, nose_protrusion=0.088, nose_tip_angle=105.714,
          ipd=0.412, eye_w=0.181, eye_h=0.066, brow_above_pupil=0.117)
 
 
-def load_obj(path, axes, skip=('brow', 'hair', 'neck'), only=None):
+def load_obj(path, axes, skip=('brow', 'hair', 'neck', 'collar'), only=None):
     v = []
     group = ''
     for line in open(path):
@@ -104,7 +104,7 @@ def main():
     if a.landmarks:
         lm.update(json.load(open(a.landmarks)))
     try:
-        v = load_obj(a.mesh, a.axes, skip=('brow', 'hair', 'neck'))  # assemblies not skin/lid
+        v = load_obj(a.mesh, a.axes, skip=('brow', 'hair', 'neck', 'collar'))  # assemblies not skin/lid
         # MPFB asset meshes carry helper geometry (orig >= 13380: eye/
         # teeth/tongue helpers) that contaminates front-surface samples;
         # a sibling index_map.txt identifies skin rows -- filter to them.
@@ -149,7 +149,7 @@ def main():
                 if len(band) > 50 else 0.165
     F = Front(v, cell=0.02 * W)  # MPFB vertex spacing ~0.03W
     try:
-        v_nolid = load_obj(a.mesh, a.axes, skip=('brow', 'hair', 'lid', 'neck'))
+        v_nolid = load_obj(a.mesh, a.axes, skip=('brow', 'hair', 'lid', 'neck', 'collar'))
         if abs(tip[2]) > 0.04 * span and 0.3 < tip_frac < 0.8:
             v_nolid[:, 2] -= tip[2]
         F_nolid = Front(v_nolid, cell=0.02 * W)

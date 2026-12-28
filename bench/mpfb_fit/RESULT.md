@@ -207,3 +207,36 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: cap still smooth helmet edge, forehead still
   largish, ponytail slab at back, neck skin flap spikes
   side/back, face still longish; not at 95 gate, not complete.
+
+## 2026-12-29 night 7: side hair/ears, neck/shoulders/collar, feminize
+- Measured first: cheek half 0.44W (76 bizygomatic 0.428),
+  jaw half 0.353W (76 0.384), skin neck width 0.594W
+  (76 0.637) -- neck already slimmer than 76, pedestal was
+  the assembly cone + flat crop, not the parameter.
+- Hair: cap side hairline lowered (side term 0.068->0.088)
+  + low sides widened x1.12 (ellipsoid narrows below z 0.02
+  and left ears x +-0.087 outside); side hair panel shells
+  (x ~+-0.090 base, bottom at ear mid height) cover the
+  upper half of the ears. Ears still peek below the panels.
+- Neck: neck-scale-horiz -0.2->-0.35 (validator neck width
+  0.561W, jaw/neck ratio 1.43); assembly rings widened to
+  flat shoulders rx 0.106 with sloped bottom edge, lower
+  rings a slate collar/clothing group (validator skips
+  collar assembly like neck/hair; diffuse COL collar).
+  Front pedestal gone; side profile still cone-like.
+- Feminize vs 76, frozen out of DIFF: cheek-bones -0.50,
+  chin-width -0.60, chin-jaw-drop -0.35, head-oval 0.38,
+  mouth-upperlip-volume 0.55 / lowerlip-volume 0.35
+  (fuller lips, heights stay). Lip profile-peak estimator
+  is fragile: head-oval 0.40 flipped lip_lower_height to
+  0.108 warn, 0.38 reads 0.072 (76 0.067), upper 0.048
+  (76 0.052); bisected cheek/chin/neck/lip-volume, only
+  head-oval moved it.
+- Validator 0 warn at anchor W 0.1504; auto W 1 warn
+  (lip_closure_recess, pre-existing); iter20 control
+  chin_neck_fusion_warn still fires. IoU train 0.8079 /
+  holdout 0.8232 (cropped head+neck).
+- Residuals: cap still smooth helmet/beanie edge, forehead
+  largish, face still longish/masculine, side neck cone,
+  skin flap spikes side/back, ponytail slab; not at 95
+  gate, not complete.
