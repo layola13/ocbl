@@ -1295,7 +1295,11 @@ let fit_hull ?(mixed=false) views vh ~max_spheres ~min_radius =
   let extra_score prim =
     let di = ref 0 and count = ref 0 in
     iter_extra prim (fun i -> incr count; if hull.(i) then incr di);
-    iou_of (!inter + !di) (!occ_count + !count) in
+    (* A large low-precision first primitive can engulf the entire face
+       and make a greedy search irrecoverable. Reject mostly extraneous
+       proposals before comparing their IoU gain. *)
+    if !di * 4 < !count * 3 then 0.
+    else iou_of (!inter + !di) (!occ_count + !count) in
   let apply_extra prim =
     iter_extra prim (fun i ->
       occ.(i) <- true;
@@ -1421,7 +1425,7 @@ let fit_hull ?(mixed=false) views vh ~max_spheres ~min_radius =
       let c = mul (add !lo !hi) 0.5 in
       let r = mul (add (sub !hi !lo) (v3 cell cell cell)) 0.5 in
       let radius = max min_radius (min r.x (min r.y r.z)) in
-      sphere c radius;
+      if eval_add c radius >= 0.75 then sphere c radius;
       propose c (vmax r (v3 min_radius min_radius min_radius))
     end;
     List.iteri (fun rank i ->
@@ -1714,6 +1718,25 @@ let keep_largest (f : Sculpt.field) =
       if !count > !largest then (largest := !count; winner := !label)
     end) d;
   Array.iteri (fun i l -> if l <> 0 && l <> !winner then d.(i) <- 1.) labels;
+  (* Interior air pockets are separate closed shells even when the
+     occupied volume is connected. Flood the exterior using the same
+     label buffer, and fill only unreachable background samples. *)
+  let air j =
+    if d.(j) >= 0. && labels.(j) <> -1 then begin
+      labels.(j) <- -1; Queue.add j q
+    end in
+  air 0;
+  while not (Queue.is_empty q) do
+    let j = Queue.take q in
+    let x = j mod m and y = j/m mod m and z = j/(m*m) in
+    if x > 0 then air (j-1);
+    if x < m-1 then air (j+1);
+    if y > 0 then air (j-m);
+    if y < m-1 then air (j+m);
+    if z > 0 then air (j-m*m);
+    if z < m-1 then air (j+m*m)
+  done;
+  Array.iteri (fun i l -> if l <> -1 && d.(i) >= 0. then d.(i) <- -1.) labels;
   max 0 (!label - 1)
 
 let finish_hull ?(largest=false) f =

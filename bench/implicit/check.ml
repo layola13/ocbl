@@ -118,3 +118,13 @@ let () =
   assert (keep_largest f = 1);
   assert (Sculpt.get f 6 3 3 > 0. && Sculpt.get f 2 3 3 < 0.);
   print_endline "PASS mixed primitive selection, occupancy replay and optional fragment removal"
+
+let () =
+  let f = Sculpt.make ~nx:9 ~ny:9 ~nz:9 ~cell:0.01 ~origin:(0.,0.,0.) in
+  for z = 2 to 6 do for y = 2 to 6 do for x = 2 to 6 do
+    f.d.(Sculpt.index f x y z) <- -1.
+  done done done;
+  f.d.(Sculpt.index f 4 4 4) <- 1.;
+  ignore (keep_largest f);
+  assert (Sculpt.get f 4 4 4 < 0. && Sculpt.get f 0 0 0 > 0.);
+  print_endline "PASS enclosed pocket removal and exterior preservation"
