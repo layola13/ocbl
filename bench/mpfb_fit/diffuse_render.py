@@ -34,9 +34,9 @@ def eye_colour(local, right):
     sclera from bottom ring of the sheet; right eye = right half."""
     x0 = 0.5 if right else 0.0
     r = np.hypot(local[0], local[1])
-    if r < 0.46:  # iris + pupil
-        u = x0 + 0.25 + local[0] / 0.46 * 0.175
-        v = 0.295 - local[1] / 0.46 * 0.175
+    if r < 0.40:  # iris + pupil (shrunk)
+        u = x0 + 0.25 + local[0] / 0.40 * 0.175
+        v = 0.295 - local[1] / 0.40 * 0.175
     else:         # sclera ring (hole in middle maps to limbus)
         u = x0 + 0.25 + local[0] * 0.225
         v = 0.745 - local[1] * 0.225
@@ -70,7 +70,7 @@ def uv_of(V):
 
 COL = dict(eye_white=(0.96, 0.95, 0.93), iris=(0.16, 0.10, 0.06),
            brow=(0.10, 0.07, 0.05), hair=(0.17, 0.13, 0.10),
-           lid=(0.93, 0.76, 0.66), neck=(0.93, 0.76, 0.66),
+           lid=(0.70, 0.48, 0.38), neck=(0.70, 0.48, 0.38),  # diffuse skin median, no white band
            skin=(0.93, 0.76, 0.66))
 
 def render(parts, yaw, W=480, H=600, textured=True):
@@ -122,13 +122,14 @@ def render(parts, yaw, W=480, H=600, textured=True):
                            cc[..., None] * V[idx[2]] - cen) / rad
                     r = np.hypot(loc[..., 0], loc[..., 2])
                     xoff = 0.5 if cen[0] > 0 else 0.0
-                    iris = r < 0.60
-                    uu = np.where(iris, xoff + 0.25 + loc[..., 0] / 0.60 * 0.175,
+                    iris = r < 0.52
+                    uu = np.where(iris, xoff + 0.25 + loc[..., 0] / 0.52 * 0.175,
                                   xoff + 0.25 + loc[..., 0] * 0.225)
-                    vv = np.where(iris, 0.295 - loc[..., 2] / 0.60 * 0.175,
+                    vv = np.where(iris, 0.295 - loc[..., 2] / 0.52 * 0.175,
                                   0.745 - loc[..., 2] * 0.225)
                     col = eye_tex[np.clip((vv * EH).astype(int), 0, EH - 1),
                                   np.clip((uu * EW).astype(int), 0, EW - 1)]
+                    col = col * np.where(iris[..., None], 0.72, 1.0)  # deeper iris
                 elif textured and name == "iris":
                     col = np.full(gx.shape + (3,), [0.05, 0.04, 0.03])
                 elif textured and name == "hair":
@@ -138,13 +139,13 @@ def render(parts, yaw, W=480, H=600, textured=True):
                     pos = (a[..., None] * V[idx[0]] + b[..., None] * V[idx[1]] +
                            cc[..., None] * V[idx[2]])
                     az = np.arctan2(pos[..., 0], -(pos[..., 1] + 0.04))
-                    stripe = 0.86 + 0.14 * np.sin(az * 55 + pos[..., 2] * 40
-                                                  + 3.0 * np.sin(az * 13 + pos[..., 2] * 25))
-                    fine = 0.95 + 0.05 * np.sin(az * 170 - pos[..., 2] * 90)
-                    band = np.exp(-((pos[..., 2] - 0.085) / 0.045) ** 2) * 0.55
-                    base = np.array(COL["hair"]) * 1.35
+                    stripe = 0.96 + 0.04 * np.sin(az * 150 + pos[..., 2] * 110
+                                                  + 2.0 * np.sin(az * 29 + pos[..., 2] * 60))
+                    fine = 0.985 + 0.015 * np.sin(az * 420 - pos[..., 2] * 260)
+                    band = np.exp(-((pos[..., 2] - 0.085) / 0.05) ** 2) * 0.22
+                    base = np.array(COL["hair"]) * 1.12
                     col = base * (stripe * fine)[..., None] + band[..., None] * \
-                        np.array([0.30, 0.24, 0.18])
+                        np.array([0.16, 0.12, 0.09])
                 elif textured:
                     col = np.full(gx.shape + (3,), COL.get(name, (0.8, 0.8, 0.8)))
                 else:

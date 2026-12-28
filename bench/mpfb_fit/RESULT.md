@@ -169,3 +169,20 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: hair cap still helmet-like with ribbed stripes,
   fringe straight-cut, back neck skin flap, face still longish;
   not at the 95 gate, not complete.
+
+## 2026-12-29 night 5: no fringe/locks, fine strands, lid colour
+- Fringe shell + side locks removed (ribbon-like); swept-back
+  hairline restored (front centre lift 0.020->0.027), character
+  ponytail no fringe. Main ponytail thickened (r 0.029-0.033),
+  shoulder strand thickened tapered (0.016->0.006) front-visible.
+- Hair strand texture fine + low contrast: stripe freq 55->150
+  amplitude 0.14->0.04, fine grain 420, highlight band 0.55->0.22,
+  base 1.35->1.12 darker; ribbed helmet look gone.
+- Lid/neck colour matched to diffuse skin median
+  (0.93,0.76,0.66)->(0.70,0.48,0.38): white band over eyes gone.
+  Iris disc 0.60->0.52 of eyeball radius, darkened x0.72.
+- Validator 0 warn at anchor W 0.1504; auto W still 1 warn
+  (lip_closure_recess, pre-existing). IoU train 0.8052 /
+  holdout 0.8181 (unchanged params, assembly/render only).
+- Residuals: hair cap still smooth helmet edge, ponytail
+  straight slab, face still longish; not at 95 gate, not complete.

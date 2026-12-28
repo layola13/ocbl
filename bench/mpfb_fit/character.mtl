@@ -3,7 +3,7 @@ Kd 0.93 0.76 0.66
 newmtl eye_white
 Kd 0.96 0.95 0.93
 newmtl lid
-Kd 0.93 0.76 0.66
+Kd 0.7 0.48 0.38
 newmtl brow
 Kd 0.1 0.07 0.05
 newmtl brow
@@ -11,19 +11,13 @@ Kd 0.1 0.07 0.05
 newmtl eye_white
 Kd 0.96 0.95 0.93
 newmtl lid
-Kd 0.93 0.76 0.66
+Kd 0.7 0.48 0.38
 newmtl brow
 Kd 0.1 0.07 0.05
 newmtl brow
 Kd 0.1 0.07 0.05
 newmtl neck
-Kd 0.93 0.76 0.66
-newmtl hair
-Kd 0.17 0.13 0.1
-newmtl hair
-Kd 0.17 0.13 0.1
-newmtl hair
-Kd 0.17 0.13 0.1
+Kd 0.7 0.48 0.38
 newmtl hair
 Kd 0.17 0.13 0.1
 newmtl hair

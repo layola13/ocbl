@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MEAS = json.load(open(os.path.join(HERE, "..", "..", "demos/head/measured-76.json")))["items"]
 # character settings (the AI-callable knobs, in user order)
 CFG = dict(sex="female", age="young", race="asian",
-           skin=(0.93, 0.76, 0.66), nose_height=0.35,   # morph weight
+           skin=(0.93, 0.76, 0.66), lid=(0.70, 0.48, 0.38), nose_height=0.35,   # morph weight
            eye_colour=(0.16, 0.10, 0.06), brow=(0.10, 0.07, 0.05),
            mouth=0.15, hair=(0.17, 0.13, 0.10), hairstyle="ponytail")
 
@@ -79,7 +79,7 @@ def hair_cap():
             # hairline by azimuth: front high, sides above ear, back low
             yd = d[1]  # -1 front .. +1 back
             zmin = 0.052 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-                + 0.020 * max(0.0, -yd) * (1 - abs(d[0])) \
+                + 0.027 * max(0.0, -yd) * (1 - abs(d[0])) \
                 - 0.068 * abs(d[0]) ** 3 * (1 - abs(yd))  # sides over ears
             if p[2] > zmin:
                 grid[(j, i)] = len(V); V.append(p)
@@ -303,7 +303,7 @@ def main():
         ev, ef = sphere(c, 0.0125 * sc)
         parts.append(("eye_white", ev, ef, (0.96, 0.95, 0.93)))
         lv, lf = lid_shell(c, 0.0125 * sc)
-        parts.append(("lid", lv, lf, CFG["skin"]))
+        parts.append(("lid", lv, lf, CFG["lid"]))
         _r = 0.0125 * sc
         _lpts = []
         for _t in np.linspace(-0.95, 0.95, 9):
@@ -333,7 +333,7 @@ def main():
         for _i in range(24):
             _nf.append([_j * 24 + _i, _j * 24 + (_i + 1) % 24,
                         (_j + 1) * 24 + (_i + 1) % 24, (_j + 1) * 24 + _i])
-    parts.append(("neck", np.array(_nv), _nf, CFG["skin"]))
+    parts.append(("neck", np.array(_nv), _nf, CFG["lid"]))
     hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv]); parts.append(("hair", hv, hf, CFG["hair"]))
     _ctrl = np.array([[0, 0.055, 0.090], [0, 0.075, 0.045],
                       [0, 0.085, -0.01], [0, 0.082, -0.06],
@@ -343,35 +343,15 @@ def main():
                      np.interp(t, [0, .25, .5, .75, 1], _ctrl[:, 2])])
            for t in _tt]
     _rad = np.interp(_tt, [0, .25, .5, .75, 1],
-                     [0.024, 0.027, 0.023, 0.017, 0.010])
+                     [0.029, 0.033, 0.028, 0.020, 0.011])
     tv, tf = tube([xf(q) for q in pts], [r * sc for r in _rad], seg=20)
     parts.append(("hair", tv, tf, CFG["hair"]))
-    # fringe (bangs) shell: front sector of cap ellipsoid, lower edge
-    # wavy, sits over forehead; side locks in front of ears; one
-    # ponytail strand over the shoulder visible from the front
-    _c = np.array([0, -0.045, 0.062]); _rad = np.array([0.089, 0.119, 0.114])
-    _V, _F, _g = [], [], {}
-    for _j, _phi in enumerate(np.linspace(0.55, 1.52, 25)):
-        for _i, _th in enumerate(np.linspace(-2.25, -0.89, 41)):
-            _d = np.array([np.sin(_phi) * np.cos(_th), np.sin(_phi) * np.sin(_th),
-                           np.cos(_phi)])
-            _p = _c + _rad * _d
-            _edge = 0.070 + 0.010 * abs(np.cos(_th)) + 0.004 * np.sin(6 * _th)
-            if _p[2] > _edge:
-                _g[(_j, _i)] = len(_V); _V.append(xf(_p))
-    for (_j, _i), _a in list(_g.items()):
-        _q = [_g.get((_j, _i)), _g.get((_j, _i + 1)),
-              _g.get((_j + 1, _i + 1)), _g.get((_j + 1, _i))]
-        if all(q is not None for q in _q): _F.append(_q)
-    parts.append(("hair", np.array(_V), _F, CFG["hair"]))
-    for _side in (1, -1):
-        _pts = [xf([_side * 0.076, -0.045, 0.050]), xf([_side * 0.078, -0.055, 0.0]),
-                xf([_side * 0.074, -0.060, -0.045]), xf([_side * 0.068, -0.058, -0.075])]
-        _v, _f = tube(_pts, [r * sc for r in (0.009, 0.0085, 0.007, 0.004)], seg=14, squash_y=0.55)
-        parts.append(("hair", _v, _f, CFG["hair"]))
+    # no fringe / no side locks (character: swept-back hairline,
+    # ponytail); one thick tapered ponytail strand over the
+    # shoulder, visible from the front
     _pts = [xf(q) for q in ([0.055, 0.045, 0.075], [0.078, 0.005, 0.02],
                             [0.080, -0.045, -0.05], [0.074, -0.062, -0.125])]
-    _v, _f = tube(_pts, [r * sc for r in (0.011, 0.010, 0.008, 0.0045)], seg=16, squash_y=0.6)
+    _v, _f = tube(_pts, [r * sc for r in (0.016, 0.015, 0.012, 0.006)], seg=16, squash_y=0.6)
     parts.append(("hair", _v, _f, CFG["hair"]))
     with open(os.path.join(HERE, "character.mtl"), "w") as f:
         for name, _, _, col in parts:
