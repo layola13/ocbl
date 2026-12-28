@@ -68,6 +68,23 @@ def tube(points, radii, seg=14, squash_y=0.7):
                       (j + 1) * seg + (i + 1) % seg, (j + 1) * seg + i])
     return V, F
 
+CAP_C = np.array([0, -0.042, 0.060]); CAP_R = np.array([0.092, 0.103, 0.109])
+
+def hairline_z(d):
+    # hairline by azimuth: front high, sides above ear, back low
+    yd = d[1]  # -1 front .. +1 back
+    return 0.052 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
+        + 0.024 * max(0.0, -yd) * (1 - abs(d[0])) \
+        + 0.012 * abs(d[0]) * max(0.0, -yd) \
+        - 0.088 * abs(d[0]) ** 3 * (1 - abs(yd))  # sides lower over ears
+
+def cap_point(d, lift=0.0):
+    p = CAP_C + CAP_R * d * (1 + lift)
+    # widen low sides: ellipsoid narrows below z 0.02 and
+    # left the ears (x +-0.087 base) outside the cap
+    p[0] *= 1 + 0.12 * np.clip((0.04 - p[2]) / 0.08, 0, 1) * abs(d[0])
+    return p
+
 def hair_cap():
     # scalp shell hugging the skull (base frame): skin bbox fitted
     # x +-0.091 y[-0.122,0.096] z top 0.147; cap top fitted 0.151
@@ -77,31 +94,105 @@ def hair_cap():
     # z 0.086 vs measured-76 thirds target 0.093 (glabella pupil
     # +0.106W + upper third 0.358W); temple raise flattens the arc
     # whose centre peak read as a high hairline / huge forehead.
-    c = np.array([0, -0.042, 0.060]); rad = np.array([0.092, 0.103, 0.109])
+    # Dark under-layer only: strand bundles cover its smooth edge.
     V, F, grid = [], [], {}
-    for j, phi in enumerate(np.linspace(0, np.pi, 97)):       # phi from top
-        for i, th in enumerate(np.linspace(0, 2 * np.pi, 129)[:-1]):
+    for j, phi in enumerate(np.linspace(0, np.pi, 65)):       # phi from top
+        for i, th in enumerate(np.linspace(0, 2 * np.pi, 97)[:-1]):
             d = np.array([np.sin(phi) * np.cos(th), np.sin(phi) * np.sin(th), np.cos(phi)])
-            p = c + rad * d
-            # hairline by azimuth: front high, sides above ear, back low
-            yd = d[1]  # -1 front .. +1 back
-            zmin = 0.052 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-                + 0.024 * max(0.0, -yd) * (1 - abs(d[0])) \
-                + 0.012 * abs(d[0]) * max(0.0, -yd) \
-                - 0.088 * abs(d[0]) ** 3 * (1 - abs(yd))  # sides lower over ears
-            # widen low sides: ellipsoid narrows below z 0.02 and
-            # left the ears (x +-0.087 base) outside the cap
-            p[0] *= 1 + 0.12 * np.clip((0.04 - p[2]) / 0.08, 0, 1) * abs(d[0])
+            p = cap_point(d)
+            zmin = hairline_z(d)
             if p[2] > zmin:
                 grid[(j, i)] = len(V); V.append(p)
             elif p[2] > zmin - 0.014:  # snap edge ring to hairline
                 q = p.copy(); q[2] = zmin
                 grid[(j, i)] = len(V); V.append(q)
     for (j, i), a in list(grid.items()):
-        quad = [grid.get((j, i)), grid.get((j, (i + 1) % 128)),
-                grid.get((j + 1, (i + 1) % 128)), grid.get((j + 1, i))]
+        quad = [grid.get((j, i)), grid.get((j, (i + 1) % 96)),
+                grid.get((j + 1, (i + 1) % 96)), grid.get((j + 1, i))]
         if all(q is not None for q in quad): F.append(quad)
     return np.array(V), F
+
+PONY_CTRL = np.array([[0, 0.055, 0.090], [0, 0.075, 0.045],
+                      [0, 0.085, -0.01], [0, 0.082, -0.06],
+                      [0, 0.078, -0.10]])
+PONY_RAD = np.array([0.029, 0.033, 0.028, 0.020, 0.011])
+
+def pony_centre(t):
+    tt = [0, .25, .5, .75, 1]
+    return np.array([0, np.interp(t, tt, PONY_CTRL[:, 1]),
+                     np.interp(t, tt, PONY_CTRL[:, 2])]), \
+        float(np.interp(t, tt, PONY_RAD))
+
+def hair_strands(xf, sc, n=400, seed=20261229):
+    """Strand-bundle assembly: ~300 tapered tubes rooted at the
+    hairline (tips irregularly 0-5mm past the cap edge, so the
+    smooth beanie rim disappears) or on the scalp, swept over
+    the cap surface to the ponytail gather, then coating the
+    ponytail core down to varying lengths.  Per-bundle radius
+    and shade vary; 4 shade groups hair_s1..s4 (validator and
+    renderer treat hair* as assembly, not skin)."""
+    rng = np.random.default_rng(seed)
+    # hairline phi per azimuth (scan cap surface vs hairline_z)
+    ths = np.linspace(-np.pi, np.pi, 721); phi_h = np.full(721, np.pi)
+    for k, th in enumerate(ths):
+        for phi in np.linspace(0.05, np.pi, 400):
+            d = np.array([np.sin(phi) * np.cos(th),
+                          np.sin(phi) * np.sin(th), np.cos(phi)])
+            if cap_point(d)[2] <= hairline_z(d):
+                phi_h[k] = phi; break
+    G = np.array([0, 0.058, 0.088])           # gather, base frame
+    dg = (G - CAP_C) / CAP_R; dg /= np.linalg.norm(dg)
+    shades = [(0.14, 0.105, 0.08), (0.175, 0.135, 0.105),
+              (0.21, 0.165, 0.13), (0.245, 0.195, 0.155)]
+    buckets = [([], []) for _ in shades]
+    for _ in range(n):
+        th = rng.uniform(-np.pi, np.pi)
+        ph = float(np.interp(th, ths, phi_h))
+        if rng.random() < 0.72:   # rooted at the hairline edge
+            phi0 = ph + rng.uniform(-0.01, 0.03)
+        else:                     # scalp interior, top density
+            phi0 = ph * rng.uniform(0.3, 0.85)
+        d0 = np.array([np.sin(phi0) * np.cos(th),
+                       np.sin(phi0) * np.sin(th), np.cos(phi0)])
+        ang = float(np.arccos(np.clip(d0 @ dg, -1, 1)))
+        k1 = int(np.clip(round(ang / 0.15), 4, 10))
+        lift = rng.uniform(0.002, 0.010)
+        wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.004, 0.015)
+        perp = np.cross(d0, dg)
+        perp = perp / np.linalg.norm(perp) if np.linalg.norm(perp) > 0.05 \
+            else np.array([1.0, 0, 0])
+        r0 = rng.uniform(0.0020, 0.0032)
+        pts, radii = [], []
+        for j in range(k1 + 1):
+            t = j / k1
+            if ang < 1e-6:
+                d = d0.copy()
+            else:
+                d = (np.sin((1 - t) * ang) * d0
+                     + np.sin(t * ang) * dg) / np.sin(ang)
+            d = d + perp * (wamp * np.sin(wig + t * 6) * np.sin(np.pi * t))
+            d /= np.linalg.norm(d)
+            pts.append(cap_point(d, lift * (0.35 + 0.65 * t)))
+            radii.append(r0 * min(1.0, 0.35 + 0.35 * j))
+        # coat the ponytail: offset ramps out from the gather,
+        # strand ends at varying length -> tapered silhouette
+        oa = rng.uniform(0, 2 * np.pi)
+        odir = np.array([np.cos(oa), np.sin(oa), rng.uniform(-0.2, 0.2)])  # x-y cross-section
+        odir /= np.linalg.norm(odir)
+        ofrac, t_end, k2 = rng.uniform(0.45, 0.95), rng.uniform(0.45, 1.0), 6
+        for j in range(1, k2 + 1):
+            t = t_end * j / k2
+            cen, rp = pony_centre(t)
+            ramp = min(1.0, j / (k2 / 2))
+            pts.append(cen + odir * (rp * ofrac * ramp))
+            radii.append(r0 * (1 - 0.62 * (j / k2) ** 1.6))
+        V, F = tube([xf(p) for p in pts], [r * sc for r in radii],
+                    seg=5, squash_y=0.75)
+        si = int(rng.choice(4, p=[0.30, 0.35, 0.25, 0.10]))
+        bv, bf = buckets[si]; off = len(bv)
+        bv.extend(V); bf.extend([[i + off for i in f] for f in F])
+    return [(f"hair_s{k + 1}", np.array(bv), bf, shades[k])
+            for k, (bv, bf) in enumerate(buckets) if bv]
 
 def lid_shell(c, r):
     """Eyelid shell wrapping eyeball: ellipsoid (1.08,1.04,1.10)r
@@ -336,28 +427,32 @@ def main():
                 for t in (0, 0.25, 0.5, 0.75, 1.0)]
         bv, bf = tube(bpts, [r * sc for r in (0.0018, 0.0026, 0.0028, 0.0022, 0.0012)], seg=10)
         parts.append(("brow", bv, bf, CFG["brow"]))
-    # tapered neck/shoulders assembly (skin colour): covers the
-    # jagged white-model cut, flares to shoulders, no pedestal
-    # neck rings skin, lower rings collar/clothing: wide flat
-    # shoulders with sloped bottom edge (was a straight cone
-    # pedestal rx 0.068 flat crop)
+    # neck skin rings + round-shoulder collar/clothing assembly:
+    # crew-neck rim scooped at the front, shoulder dome curving
+    # out and down, bottom edge arcing up at centre (was a flat
+    # trapezoid slab with a pointed V bottom)
     _rings = ((-0.065, 0.036, 0.030), (-0.095, 0.040, 0.033),
-              (-0.112, 0.056, 0.039), (-0.130, 0.084, 0.045),
-              (-0.146, 0.106, 0.050))
-    for _part, _col, _js in (("neck", CFG["lid"], (0, 1, 2)),
-                             ("collar", (0.16, 0.22, 0.28), (2, 3, 4))):
+              (-0.108, 0.048, 0.037))
+    _collar = ((-0.100, 0.046, 0.036), (-0.116, 0.064, 0.042),
+               (-0.131, 0.084, 0.047), (-0.145, 0.100, 0.051),
+               (-0.157, 0.108, 0.053), (-0.166, 0.105, 0.052))
+    for _part, _col, _rr in (("neck", CFG["lid"], _rings),
+                             ("collar", (0.16, 0.22, 0.28), _collar)):
         _nv, _nf = [], []
-        for _j in _js:
-            _z, _rx, _ry = _rings[_j]
-            for _i in range(32):
-                _th = 2 * np.pi * _i / 32
-                _zz = _z - (0.022 * abs(np.cos(_th)) if _j == 4 else 0)
+        for _j, (_z, _rx, _ry) in enumerate(_rr):
+            for _i in range(40):
+                _th = 2 * np.pi * _i / 40
+                _zz = _z
+                if _part == "collar" and _j == 0:
+                    _zz += 0.008 * np.sin(_th)   # front scoop (sin<0)
+                if _part == "collar" and _j == len(_rr) - 1:
+                    _zz -= 0.020 * abs(np.cos(_th)) ** 1.5
                 _nv.append(xf([_rx * np.cos(_th),
                                -0.075 + _ry * np.sin(_th), _zz]))
-        for _j in range(len(_js) - 1):
-            for _i in range(32):
-                _nf.append([_j * 32 + _i, _j * 32 + (_i + 1) % 32,
-                            (_j + 1) * 32 + (_i + 1) % 32, (_j + 1) * 32 + _i])
+        for _j in range(len(_rr) - 1):
+            for _i in range(40):
+                _nf.append([_j * 40 + _i, _j * 40 + (_i + 1) % 40,
+                            (_j + 1) * 40 + (_i + 1) % 40, (_j + 1) * 40 + _i])
         parts.append((_part, np.array(_nv), _nf, _col))
     # side hair panels over the upper half of the ears (cap
     # ellipsoid leaves the ear front outside): thin shell patch
@@ -373,19 +468,18 @@ def main():
             for _i in range(12):
                 _pf.append([_j * 13 + _i, _j * 13 + _i + 1,
                             (_j + 1) * 13 + _i + 1, (_j + 1) * 13 + _i])
-        parts.append(("hair", np.array(_pv), _pf, CFG["hair"]))
-    hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv]); parts.append(("hair", hv, hf, CFG["hair"]))
-    _ctrl = np.array([[0, 0.055, 0.090], [0, 0.075, 0.045],
-                      [0, 0.085, -0.01], [0, 0.082, -0.06],
-                      [0, 0.078, -0.10]])
+        parts.append(("hair", np.array(_pv), _pf, (0.13, 0.10, 0.075)))
+    # dark cap under-layer + strand bundles over it (the bundles
+    # break the smooth beanie edge); ponytail core shrunk x0.8
+    # so the strands form its outer surface
+    hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv])
+    parts.append(("hair", hv, hf, (0.13, 0.10, 0.08)))
     _tt = np.linspace(0, 1, 17)
-    pts = [np.array([0, np.interp(t, [0, .25, .5, .75, 1], _ctrl[:, 1]),
-                     np.interp(t, [0, .25, .5, .75, 1], _ctrl[:, 2])])
-           for t in _tt]
-    _rad = np.interp(_tt, [0, .25, .5, .75, 1],
-                     [0.029, 0.033, 0.028, 0.020, 0.011])
+    pts = [pony_centre(t)[0] for t in _tt]
+    _rad = [pony_centre(t)[1] * 0.8 for t in _tt]
     tv, tf = tube([xf(q) for q in pts], [r * sc for r in _rad], seg=20)
-    parts.append(("hair", tv, tf, CFG["hair"]))
+    parts.append(("hair", tv, tf, (0.11, 0.085, 0.065)))
+    parts.extend(hair_strands(xf, sc))
     # no fringe / no side locks / no shoulder strand (read as a
     # straight slab from the front); ponytail hangs at the back
     # only, visible side/back.

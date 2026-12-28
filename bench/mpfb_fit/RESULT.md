@@ -240,3 +240,24 @@ skin IoU, eye/brow measured errors, plaster sheet.
   largish, face still longish/masculine, side neck cone,
   skin flap spikes side/back, ponytail slab; not at 95
   gate, not complete.
+
+## 2026-12-29 night 8: strand-bundle hair, round-shoulder collar
+- Hair: 400 tapered tube bundles (r 2.0-3.2mm, 4 shade groups
+  hair_s1..s4) rooted at the hairline (tips irregularly past the
+  cap edge) or scalp interior, swept over the cap surface to the
+  ponytail gather, then coating the ponytail core (shrunk x0.8)
+  to varying lengths. Dark cap remains as under-layer (grid
+  65x96); smooth beanie edge replaced by strand tips. Validator
+  skip list now prefix-matches hair* assemblies.
+- Collar: crew-neck rim scooped at front, shoulder dome rings
+  (rx to 0.108) curving out/down, bottom edge arcing up at
+  centre; trapezoid slab / pointed V bottom gone.
+- Validator 0 warn at anchor W 0.1504; auto W 1 warn
+  (lip_closure_recess, pre-existing); iter20 control
+  chin_neck_fusion_warn still fires. IoU train 0.8079 /
+  holdout 0.8232 (params unchanged, assembly only).
+- Residuals: combed-back grooves still regular/deep at front,
+  hairline tips slightly spiky, ponytail top core bare above
+  strand ramp, side panel rectangle edge at ear, nape/jaw skin
+  flap spikes, forehead largish, face longish/masculine; not
+  at 95 gate, not complete.
