@@ -1067,6 +1067,33 @@ let spec_of_topic t =
         attempt [true; false]
   end
 
+let run_compare args =
+  let usage = "bob compare MASK.png DEPTH.png [--grid CxR] [--roi X,Y,W,H] \
+               [--mask-threshold 128] [--depth-threshold 30]" in
+  let rec options grid roi mt dt = function
+    | [] -> (grid,roi,mt,dt)
+    | "--grid" :: v :: rest ->
+        (match String.split_on_char 'x' v with
+         | [c;r] -> options (int_of_string c,int_of_string r) roi mt dt rest
+         | _ -> failwith usage)
+    | "--roi" :: v :: rest ->
+        (match List.map int_of_string (String.split_on_char ',' v) with
+         | [x;y;w;h] -> options grid (Some (x,y,w,h)) mt dt rest
+         | _ -> failwith usage)
+    | "--mask-threshold" :: v :: rest -> options grid roi (int_of_string v) dt rest
+    | "--depth-threshold" :: v :: rest -> options grid roi mt (int_of_string v) rest
+    | _ -> failwith usage in
+  try match args with
+    | ["--help"] -> print_endline usage
+    | a :: b :: rest ->
+        let grid,roi,mask_min,depth_min = options (1,1) None 128 30 rest in
+        let result = Multiview.compare_sheets ~decode:Blender_common.load_png
+            ~grid ~roi ~mask_min ~depth_min a b in
+        print_endline (Json.to_string result)
+    | _ -> failwith usage
+  with Failure msg | Invalid_argument msg | Sys_error msg ->
+    Printf.eprintf "error: compare: %s\n" msg; exit 1
+
 (* bob gate --spec ref.txt [--ref ref.ppm] [--stage S]
    [--overlay out.ppm] model.pipe
    Gated pipeline: camera/layout/sketch>=95/coarse>=95/
@@ -1139,7 +1166,7 @@ let () =
       print_endline "bob 1.3.2";
       print_endline "https://github.com/Bndrwe/bob"
   | "--help" :: _ | "help" :: _ | [] ->
-      print_string "bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\nbob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\nbob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob gate --spec ref.txt [--ref ref.ppm] [--stage all] [--overlay out.ppm] model.pipe   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
+      print_string "bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\nbob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\nbob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob gate --spec ref.txt [--ref ref.ppm] [--stage all] [--overlay out.ppm] model.pipe   bob compare MASK.png DEPTH.png [--grid CxR] [--roi X,Y,W,H]   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
   | "spec" :: rest ->
       let topic = match rest with t :: _ -> t | [] -> "" in
       let out = spec_of_topic topic in
@@ -1171,6 +1198,7 @@ let () =
       List.iter (fun p ->
         let size = try (Unix.stat p).Unix.st_size with _ -> 0 in
         Printf.printf "%s %d\n" p size) paths
+  | "compare" :: rest -> run_compare rest
   | "gate" :: rest -> run_gate rest
   | "eval" :: rest | "render" :: rest -> run_eval rest
   | "convert" :: rest -> run_convert rest
