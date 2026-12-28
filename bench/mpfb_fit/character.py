@@ -78,11 +78,12 @@ def hairline_z(d):
     # temple band in front of the ears.
     yd = d[1]  # -1 front .. +1 back
     x = abs(d[0]); f = max(0.0, -yd)
-    return 0.046 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-        + 0.014 * f * (1 - x) \
+    # hairline lowered ~7mm at front (base 0.046->0.042, centre raise 0.014->0.011)
+    return 0.042 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
+        + 0.011 * f * (1 - x) \
         + 0.012 * x * f \
         - 0.108 * x ** 2.5 * (1 - abs(yd)) \
-        - 0.010 * np.exp(-(x / 0.15) ** 2) * f \
+        - 0.014 * np.exp(-(x / 0.15) ** 2) * f \
         + 0.007 * np.exp(-((x - 0.46) / 0.23) ** 2) * f \
         - 0.022 * np.exp(-((x - 0.84) / 0.19) ** 2) * f
 
@@ -360,7 +361,7 @@ def main():
     setp("eyebrows-trans", 0.6)   # brow ridge forward: socket depth
     setp("forehead-trans", 0.1)
     setp("cheek-bones", -0.50); setp("cheek-volume", -0.25)  # bizyg 0.44W->76 0.428 half
-    setp("chin-width", -0.60); setp("chin-triangle", 0.35)
+    setp("chin-width", -0.35); setp("chin-triangle", 0.0)  # rounder chin tip (was pointed: 0.079W wide within 10mm)
     setp("chin-prominent", -0.15); setp("chin-height", -0.35); setp("forehead-temple", -0.2)  # chin-height was +0.15 lengthening lower third
     setp("head-oval", 0.38); setp("neck-scale-horiz", -0.35)  # neck slimmer
     setp("head-scale-vert", 0.10); setp("head-scale-horiz", -0.30)  # H/W vs 76 1.358

@@ -373,3 +373,25 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: crown still somewhat beanie-like, forehead
   largish, face still longish vs 76 thirds, ponytail slab,
   nape/jaw skin flap spikes; not at 95 gate, not complete.
+
+## 2026-12-29 night 14: rounder chin, lower hairline
+- Measured first: chin tip pointed (0.079W wide within 10mm
+  of tip, 0.810W below pupil vs 76 thirds 0.698W), hairline
+  front centre 0.233W above pupil with forehead reading large.
+- White-model params only (no sculpt/CSG): chin-triangle
+  0.35 -> 0.0, chin-width -0.60 -> -0.35 (chin band +10mm
+  0.079W -> 0.086W, chin 0.793W below pupil). Bisected:
+  chin-width -0.10 broke lip detection (2 warn), forehead-
+  scale-vert -0.30 dropped IoU; both reverted, recorded.
+- Hairline lowered ~11mm at front centre (base term
+  0.046 -> 0.042, centre raise 0.014 -> 0.011, widow peak
+  -0.010 -> -0.014): front centre 0.160W above pupil,
+  forehead visibly shorter in plaster + diffuse. First
+  attempt (base 0.039) put hairline 2mm over the brows,
+  reverted.
+- Validator 0 warn at anchor W 0.1504; auto W 1 warn
+  (lip_closure_recess, pre-existing). IoU train 0.8017 /
+  holdout 0.8135 (cropped head+neck).
+- Residuals: crown still somewhat beanie-like, face still
+  longish vs 76 thirds, ponytail slab, nape/jaw skin flap
+  spikes; not at 95 gate, not complete.
