@@ -2566,6 +2566,100 @@ let solve_linear a b =
     if abs_float m.(i).(i) > 1e-300
     then m.(i).(n) /. m.(i).(i) else 0.)
 
+(* Triangulate sparse surface observations from training views only.
+   Work relative to views.center. Pair consensus rejects bad matches
+   before the least-squares solve. Parallel cameras supply no depth. *)
+let marker_targets views obs ~cell =
+  let cams = Array.of_list views.list in
+  let groups = Hashtbl.create 32 in
+  List.iter (fun (vi,id,u,v) ->
+    if vi < 0 || vi >= Array.length cams then invalid_arg "csg_fit: bad view index";
+    let cam = cams.(vi) in
+    if not cam.holdout then begin
+      let tracks = Option.value (Hashtbl.find_opt groups id) ~default:[] in
+      if List.exists (fun (j,_,_,_,_) -> vi = j) tracks then
+        invalid_arg ("csg_fit: duplicate marker " ^ id);
+      let p = cam_params views cam in
+      let ca,sa,cb,sb = p.(3),p.(4),p.(5),p.(6) in
+      let right = v3 ca (-.sa) 0. and up = v3 (sb*.sa) (sb*.ca) cb in
+      let pixel = views.ortho_h *. cam.scale /. float cam.h in
+      let x = (u -. float cam.w *. 0.5) *. pixel -. cam.tx in
+      let y = (float cam.h *. 0.5 -. v) *. pixel -. cam.ty in
+      Hashtbl.replace groups id ((vi,right,up,x,y)::tracks)
+    end) obs;
+  let solve tracks =
+    let a = Array.make_matrix 3 3 0. and b = Array.make 3 0. in
+    let row dir value =
+      let d = [|dir.x;dir.y;dir.z|] in
+      for i=0 to 2 do
+        b.(i) <- b.(i) +. d.(i) *. value;
+        for j=0 to 2 do
+          a.(i).(j) <- a.(i).(j) +. d.(i) *. d.(j)
+        done
+      done in
+    List.iter (fun (_,r,u,x,y) -> row r x; row u y) tracks;
+    let q = solve_linear a b in
+    v3 q.(0) q.(1) q.(2) in
+  let residual p (_,r,u,x,y) = (dot r p -. x) ** 2. +. (dot u p -. y) ** 2. in
+  let best tracks =
+    let inliers = ref [] and score = ref infinity in
+    let limit = (3. *. cell) ** 2. in
+    List.iter (fun ((i,r,u,_,_) as a) ->
+      List.iter (fun ((j,s,v,_,_) as b) ->
+        if i < j && abs_float (dot (cross r u) (cross s v)) < 0.95 then begin
+          let p = solve [a;b] in
+          let good = List.filter (fun t -> residual p t <= limit) tracks in
+          let err = List.fold_left (fun x t -> x +. residual p t) 0. good in
+          let n = List.length good and was = List.length !inliers in
+          if List.memq a good && List.memq b good &&
+             (n > was || (n = was && err < !score)) then
+            (inliers := good; score := err)
+        end) tracks) tracks;
+    let count = List.length !inliers in
+    if count >= 3 && count * 2 > List.length tracks then
+      Some (add views.center (solve !inliers))
+    else None in
+  let targets = Hashtbl.fold (fun id tracks acc ->
+    match best tracks with None -> acc | Some p -> (id,p)::acc) groups [] in
+  List.sort compare targets, Hashtbl.length groups
+
+(* Compact, bounded zero-level corrections. Evaluate all offsets on
+   the unedited field and normalize overlapping brushes once. *)
+let fit_surface_markers views obs (f : Sculpt.field) ~largest =
+  let cell = f.cell in
+  let targets,total = marker_targets views obs ~cell in
+  let sample p = Sculpt.sample f (p.x,p.y,p.z) in
+  let usable = List.filter (fun (_,p) -> abs_float (sample p) <= 4. *. cell) targets in
+  if usable = [] then invalid_arg "csg_fit: no reliable training surface markers";
+  let mean_abs () =
+    List.fold_left (fun a (_,p) -> a +. abs_float (sample p)) 0. usable /.
+    float (List.length usable) in
+  let before = mean_abs () in
+  let edits = Hashtbl.create 4096 in
+  let ox,oy,oz = f.origin in
+  List.iter (fun (id,p) ->
+    let offset = max (-2. *. cell) (min (2. *. cell) (sample p)) in
+    let radius = match id.[0] with 'B' -> 8 | 'G' -> 10 | _ -> 6 in
+    let rr = (float radius *. cell) ** 2. in
+    let range x o =
+      let j = int_of_float (floor ((x -. o) /. cell)) in
+      max 1 (j-radius), min (f.nx-2) (j+radius+1) in
+    let x0,x1 = range p.x ox and y0,y1 = range p.y oy and z0,z1 = range p.z oz in
+    for z=z0 to z1 do for y=y0 to y1 do for x=x0 to x1 do
+      let u,v,w = Sculpt.world f x y z in
+      let t = 1. -. len2 (sub (v3 u v w) p) /. rr in
+      if t > 0. then begin
+        let i = Sculpt.index f x y z in
+        let a,b = Option.value (Hashtbl.find_opt edits i) ~default:(0.,0.) in
+        let weight = t *. t *. t in
+        Hashtbl.replace edits i (a +. weight *. offset, b +. weight)
+      end
+    done done done) usable;
+  Hashtbl.iter (fun i (a,b) -> f.d.(i) <- f.d.(i) -. a /. max 1. b) edits;
+  ignore (finish_hull ~largest f);
+  Printf.sprintf "training surface markers %d/%d, mean |field| %.2f -> %.2f mm"
+    (List.length usable) total (1000. *. before) (1000. *. mean_abs ())
+
 type shade_metrics = {
   sh_ncc : float; sh_ssim : float; sh_grad : float;
   sh_rmse : float; sh_views : int;

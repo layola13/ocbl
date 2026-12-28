@@ -128,3 +128,29 @@ let () =
   ignore (keep_largest f);
   assert (Sculpt.get f 4 4 4 < 0. && Sculpt.get f 0 0 0 > 0.);
   print_endline "PASS enclosed pocket removal and exterior preservation"
+
+let () =
+  let cell = 0.01 in
+  let v = {views with center=v3 0.1 0.05 (-0.1);
+            list=List.mapi (fun j cam ->
+             {cam with pitch= (if j mod 2 = 0 then 12. else -10.);
+                       tx=0.005; ty=(-0.004); holdout=(j=5)}) views.list} in
+  let q = v3 0. 0.107 0. in
+  let obs = List.mapi (fun j cam ->
+    let x,y,_ = project ~yaw:cam.yaw ~pitch:cam.pitch q in
+    let u,w = pixel_of v cam (x,y) in
+    (j,"R05", (if j=2 then u+.14. else u),w)) v.list in
+  let targets,_ = marker_targets v obs ~cell in
+  assert (len (sub (List.assoc "R05" targets) (add v.center q)) < 1e-8);
+  assert (marker_targets v (List.rev (List.tl (List.rev obs))) ~cell =
+          marker_targets v obs ~cell);
+  let degenerate = {v with list = List.map (fun _ -> List.hd v.list) v.list} in
+  assert (fst (marker_targets degenerate obs ~cell) = []);
+  let f = hull_field v (visual_hull v ~cell) ~smooth:2 in
+  ignore (finish_hull f);
+  let p = add v.center q in
+  let dist () = abs_float (Sculpt.sample f (p.x,p.y,p.z)) in
+  let before = dist () in
+  print_endline (fit_surface_markers v obs f ~largest:true);
+  assert (dist () < before);
+  print_endline "PASS robust marker triangulation, held-out observations, parallel cameras and field correction"

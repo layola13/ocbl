@@ -1692,6 +1692,66 @@ let part_of = function
 let kw args k d = match List.assoc_opt k args with Some v -> v | None -> d
 let kwnum args k d = num (kw args k (VNum d))
 
+(* Read either a per-view points map or the OCBl.HeadMarkers template.
+   Vertex numbers identify tracks only, never vertices in a new hull. *)
+let csg_marker_observations (views : Implicit.views) path =
+  let json = Json.parse_exn (Implicit.read_file path) in
+  let field k j = Option.value (Json.find k j) ~default:Json.Null in
+  let fail msg = invalid_arg ("csg_fit landmarks: " ^ msg) in
+  let number v = match Json.as_float v with
+    | Some a when Float.is_finite a -> a | _ -> fail "expected finite number" in
+  let names = Hashtbl.create 32 in
+  (match field "catalog" json with
+   | Json.Object entries -> List.iter (fun (id,entry) ->
+       match Json.as_int (field "vertex_index" entry) with
+       | Some index -> Hashtbl.replace names index id
+       | None -> ()) entries
+   | _ -> ());
+  let tiles = match field "views" json with
+    | Json.Array tiles when List.length tiles = List.length views.list -> tiles
+    | _ -> fail "expected one entry per view, in camera order" in
+  let size = field "tile_size" (field "coordinates" json) in
+  let obs = ref [] in
+  List.iteri (fun vi (cam : Implicit.view) ->
+    if not cam.holdout then begin
+      let tile = List.nth tiles vi in
+      (match size with
+       | Json.Array [w;h] when Json.as_int w <> Some cam.w || Json.as_int h <> Some cam.h ->
+           fail "tile size mismatch, convert points to camera-local pixels"
+       | _ -> ());
+      (match field "tile" tile with
+       | Json.Array [_;_;i] when Json.as_int i <> Some (vi+1) -> fail "tile order mismatch"
+       | _ -> ());
+      let add id uv =
+        let u,v,c = match uv with
+          | [x;y] -> number x,number y,1.
+          | [x;y;c] -> number x,number y,number c
+          | _ -> fail "expected [u,v] or [u,v,confidence]" in
+        if id = "" || c < 0. || c > 1. then fail "invalid marker ID or confidence";
+        if c >= 0.5 then begin
+          if u < 0. || v < 0. || u >= float cam.w || v >= float cam.h then
+            fail ("off-image marker " ^ id);
+          obs := (vi,id,u,v)::!obs
+        end in
+      match field "points" tile,field "landmarks" tile with
+      | Json.Object pairs,Json.Null ->
+          List.iter (function id,Json.Array uv -> add id uv
+                            | _ -> fail "invalid point") pairs
+      | Json.Null,Json.Array items ->
+          List.iter (function
+            | Json.Array (key::uv) ->
+                let id = match key with
+                  | Json.String s -> s
+                  | _ -> (match Json.as_int key with
+                    | Some i -> Option.value (Hashtbl.find_opt names i) ~default:(string_of_int i)
+                    | _ -> fail "invalid track ID") in
+                add id uv
+            | _ -> fail "invalid landmark row") items
+      | Json.Null,Json.Null -> ()
+      | _ -> fail "use one points map or landmarks list per view"
+    end) views.list;
+  List.rev !obs
+
 (* vector2d (Flash-like) inside the plugin: scene is a
    Vector2d.symbol; export/render go through the plugin paths
    (Export.png/gif/y4m, SVG text), not standalone PIL. *)
@@ -1994,7 +2054,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
      ["path"; "spheres"; "ellipsoids"; "capsules"; "boxes";
       "landmarks"; "k"; "iters"; "cell"]);
     ("csg_fit", [s "path"], ["path"; "cell"; "spheres"; "min_radius";
-      "mode"; "smooth"; "misses"; "residual"; "largest"]);
+      "mode"; "smooth"; "misses"; "residual"; "largest"; "landmarks"]);
     ("multiview", [s "path"], ["path"; "steps"; "align"; "shade"]);
     ("mv_score", [s "path"],
      ["path"; "shade"; "regions"; "heatmap"; "overlay";
@@ -5862,6 +5922,10 @@ and call name (args, kwargs) : value =
            invalid_arg "csg_fit: residual requires hybrid mode";
          if not field_mode && (List.mem_assoc "smooth" kwargs || largest) then
            invalid_arg "csg_fit: smooth and largest require hull or hybrid mode";
+         let obs = match kw kwargs "landmarks" VNone with
+           | VNone -> None
+           | VStr path when field_mode -> Some (csg_marker_observations views path)
+           | _ -> invalid_arg "csg_fit: landmarks requires a path in hull or hybrid mode" in
          let vh = Implicit.visual_hull ~misses views ~cell in
          let build () =
            let tree, occ, report = Implicit.fit_hull ~mixed:(mode <> "spheres") views vh
@@ -5873,6 +5937,9 @@ and call name (args, kwargs) : value =
            let base = if mode = "hull" then None else Some (snd (build ())) in
            let f = Implicit.hull_field ?base ~residual views vh ~smooth in
            let fixed = Implicit.finish_hull ~largest f in
+           Option.iter (fun tracks ->
+             let info = Implicit.fit_surface_markers views tracks f ~largest in
+             scene.log <- scene.log @ [info]) obs;
            scene.log <- scene.log @ [Printf.sprintf
              "csg_fit: %s, hull %d voxels, misses %d, smooth %d, resolved %d diagonals"
              mode (Array.length vh.occupied) misses smooth fixed];
