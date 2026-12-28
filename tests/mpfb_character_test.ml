@@ -1,0 +1,107 @@
+(* mpfb_character_test.ml -- MPFB plugin closed-loop checks.
+   Build (stage copies in /tmp first; src/*.cmi may be
+   stale): ocamlopt -O3 -ccopt -ffp-contract=off
+     -o /tmp/mpfb_character_test unix.cmxa math.ml morph.ml
+     mpfb_face.ml mpfb_macro.ml eval_kernel.ml mesh.ml
+     mpfb_data.ml mpfb.ml mpfb_character.ml morph_kernel.c
+     eval_hot_kernel.c mpfb_character_test.ml -cclib -lpthread
+   Run from repo root (shipped targets under
+   demos/assets/mpfb). *)
+open Mpfb_character
+
+let failures = ref 0
+let check name cond =
+  if cond then Printf.printf "ok   %s\n" name
+  else (incr failures; Printf.printf "FAIL %s\n" name)
+
+let raises f =
+  try ignore (f ()); false with Invalid_argument _ -> true
+
+let () =
+  (* preset selection: supported set is honest *)
+  let sup = List.map Mpfb.preset_name (Mpfb.supported_presets ()) in
+  check "30 presets named" (List.length Mpfb.all_presets = 30);
+  check "young_asian_female supported"
+    (List.mem "young_asian_female" sup);
+  check "old_caucasian_male not silently supported"
+    (not (List.mem "old_caucasian_male" sup));
+
+  (* white model + assemblies build *)
+  let c = { default with preset = Some "young_asian_female";
+            eyes = true; brows = true; hair = "ponytail" } in
+  let (mesh, _) = build c in
+  check "assembled mesh has skin+eyes+brows+hair"
+    (Array.length mesh.Mesh.verts > 4497
+     && List.length mesh.Mesh.faces > 4468);
+
+  (* 108 face params + macro + expression compose *)
+  let c2 = { c with face = parse_face_spec
+               "nose.width=0.2,chin.height=0.3";
+             macro = "weight=0.4"; expr = "smile";
+             intensity = 0.8 } in
+  let (mesh2, warnings) = build c2 in
+  check "face/macro/expr mesh differs from preset"
+    (mesh2.Mesh.verts.(100) <> mesh.Mesh.verts.(100)
+     || mesh2.Mesh.verts.(1000) <> mesh.Mesh.verts.(1000));
+  check "skipped macro families warned, not silent"
+    (List.exists (fun w ->
+       String.length w > 10
+       && String.sub w 0 10 = "macro fami") warnings);
+
+  (* red probes: illegal values fail loudly *)
+  check "unknown preset loud"
+    (raises (fun () -> build { default with
+                                preset = Some "young_martian_female" }));
+  check "unsupported-age preset loud"
+    (raises (fun () -> build { default with
+                                preset = Some "old_caucasian_male" }));
+  check "unknown face param loud"
+    (raises (fun () -> build { c with
+                                face = [ ("nose.widht", 0.2) ] }));
+  check "unknown macro name loud"
+    (raises (fun () -> build { c with macro = "wieght=0.4" }));
+  check "unknown expression loud"
+    (raises (fun () -> build { c with expr = "smirk" }));
+  check "unknown hair loud"
+    (raises (fun () -> build { c with hair = "mohawk" }));
+  check "bad face spec loud"
+    (raises (fun () -> parse_face_spec "nose.width"));
+  check "unknown JSON field loud"
+    (raises (fun () -> of_json "{\"preset\":\"young_asian_female\",\
+                                  \"bogus\":1}"));
+  check "bad JSON loud"
+    (raises (fun () -> of_json "{not json"));
+
+  (* save/load round trip *)
+  let path = "/tmp/mpfb_character_test.json" in
+  save path c2;
+  let back = load path in
+  check "roundtrip preset" (back.preset = c2.preset);
+  check "roundtrip face" (back.face = c2.face);
+  check "roundtrip hair/expr"
+    (back.hair = "ponytail" && back.expr = "smile");
+  let (mesh3, _) = build back in
+  check "roundtrip mesh identical"
+    (mesh3.Mesh.verts = mesh2.Mesh.verts);
+
+  (* catalog JSON for AI discovery *)
+  let cat = catalog_json () in
+  check "catalog names supported presets"
+    (let needle = "\"supported_presets\"" in
+     let rec find i =
+       i + String.length needle <= String.length cat
+       && (String.sub cat i (String.length needle) = needle
+           || find (i + 1)) in
+     find 0);
+  check "catalog carries 108-param face section"
+    (String.length cat > 10000);
+
+  (* constraint validation *)
+  let items = validate_mesh mesh in
+  check "validator items present" (List.length items >= 4);
+  check "validator json warns field"
+    (String.length (validate_json mesh) > 20);
+
+  if !failures > 0 then begin
+    Printf.printf "%d FAILURES\n" !failures; exit 1
+  end else print_endline "MPFB_CHARACTER_TEST_OK"

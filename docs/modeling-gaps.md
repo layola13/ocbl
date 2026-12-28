@@ -8,6 +8,15 @@ resources / Developer）+ Blender 建模底层通用面，逐项对 ocbl 现有�
 P2 = 通用建模底层；P3 = 远期。每项给 AI 调用形态（拟定签名，
 实现时照此注册 pipe op + JSON schema，AI 一次调用一组参数）。
 
+2026-12-29 MPFB 插件闭环落地（docs/mpfb-plugin.md）：
+mpfb_face 独立/pipe 双式（preset/macro/108 face/expr/
+eyes/brows/hair/diffuse 槽）、mpfb_catalog、mpfb_validate、
+save_character/load_character、OBJ 导出示例、23 项测试。
+残差：shipped CC0 子集只有 young race target，baby/child/
+old 预设响亮失败（catalog 标 supported_presets 4/30）；
+breast/height/proportions 家族缺 target 显式警告跳过；
+teeth/rig/pose 仍缺（下表 P0 余项）。
+
 ## 已有（不重复造）
 
 | 面 | 现状 |

@@ -221,7 +221,7 @@ let shipped : (Morph.registry * int array) lazy_t = lazy (
 let preset_cache : (string, int -> v3) Hashtbl.t =
   Hashtbl.create 32
 
-let default_preset_offsets p =
+let rec default_preset_offsets p =
   let name = preset_name p in
   match Hashtbl.find_opt preset_cache name with
   | Some f -> f
@@ -239,32 +239,109 @@ let default_preset_offsets p =
                     (Mpfb_macro.family_name fam) n w) missing)
            ^ "); refusing to pass off the base mesh as "
            ^ name);
-      let table : (int, v3) Hashtbl.t = Hashtbl.create 4096 in
-      List.iter (fun (tname, w) ->
-        let t = Morph.registry_find reg tname in
-        Array.iteri (fun k subset ->
-          if subset >= Array.length index_map then
-            invalid_arg
-              (Printf.sprintf
-                 "Mpfb.face: target %s index %d outside \
-                  index_map (%d entries)"
-                 tname subset (Array.length index_map));
-          (* subset -> original full-mesh index; delta
-             metres ocbl (x, y-back, z-up) -> dm
-             MakeHuman (x, y-up, z-front) *)
-          let orig = index_map.(subset) in
-          (* delta metres -> dm: x10 *)
-          let d = v3 (10. *. w *. t.Morph.delta.(3 * k))
-                     (10. *. w *. t.Morph.delta.(3 * k + 2))
-                     (-10. *. w *. t.Morph.delta.(3 * k + 1)) in
-          let old = match Hashtbl.find_opt table orig with
-            | Some v -> v | None -> zero in
-          Hashtbl.replace table orig (add old d)) t.Morph.idx)
-        applied;
-      let f orig = match Hashtbl.find_opt table orig with
-        | Some v -> v | None -> zero in
+      let f = offsets_of_weights applied in
       Hashtbl.replace preset_cache name f;
       f
+
+(* Any shipped target weights [(name, weight)] -> orig-index
+   -> dm offset function.  This is the one bridge every
+   parameter layer (preset macro, 108 face params,
+   expression) goes through, so index/unit conversion
+   lives in exactly one place.  Unknown target names fail
+   loudly via Morph.registry_find. *)
+and offsets_of_weights applied =
+  let (reg, index_map) = Lazy.force shipped in
+  let table : (int, v3) Hashtbl.t = Hashtbl.create 4096 in
+  List.iter (fun (tname, w) ->
+    let t = Morph.registry_find reg tname in
+    Array.iteri (fun k subset ->
+      if subset >= Array.length index_map then
+        invalid_arg
+          (Printf.sprintf
+             "Mpfb.face: target %s index %d outside \
+              index_map (%d entries)"
+             tname subset (Array.length index_map));
+      (* subset -> original full-mesh index; delta
+         metres ocbl (x, y-back, z-up) -> dm
+         MakeHuman (x, y-up, z-front) *)
+      let orig = index_map.(subset) in
+      (* delta metres -> dm: x10 *)
+      let d = v3 (10. *. w *. t.Morph.delta.(3 * k))
+                 (10. *. w *. t.Morph.delta.(3 * k + 2))
+                 (-10. *. w *. t.Morph.delta.(3 * k + 1)) in
+      let old = match Hashtbl.find_opt table orig with
+        | Some v -> v | None -> zero in
+      Hashtbl.replace table orig (add old d)) t.Morph.idx)
+    applied;
+  fun orig -> match Hashtbl.find_opt table orig with
+    | Some v -> v | None -> zero
+
+(* The shipped target registry (for catalog/discovery). *)
+let shipped_registry () = fst (Lazy.force shipped)
+
+(* Macro sliders -> (offsets, warnings).  Missing
+   race/universal targets are a loud error (the head
+   itself would be wrong).  Missing breast/height/
+   proportions targets are skipped WITH a named warning:
+   those families act below the head cut / on body
+   proportions, and the shipped CC0 subset does not
+   carry them -- the skip is reported, never silent. *)
+let macro_offsets (p : Mpfb_macro.params) =
+  let reg = shipped_registry () in
+  let (applied, missing) = Mpfb_macro.resolve reg p in
+  let (fatal, soft) =
+    List.partition (fun (fam, _, _) ->
+      fam = Mpfb_macro.Race || fam = Mpfb_macro.Universal)
+      missing in
+  if fatal <> [] then
+    invalid_arg
+      ("Mpfb.face: macro targets not shipped (missing: "
+       ^ String.concat ", "
+           (List.map (fun (fam, n, w) ->
+              Printf.sprintf "%s/%s=%.3f"
+                (Mpfb_macro.family_name fam) n w) fatal)
+       ^ "); shipped subset covers young presets only");
+  let warnings =
+    if soft = [] then []
+    else [ "macro families skipped (targets not shipped): "
+           ^ String.concat ", "
+               (List.map (fun (fam, n, w) ->
+                  Printf.sprintf "%s/%s=%.3f"
+                    (Mpfb_macro.family_name fam) n w) soft) ] in
+  (offsets_of_weights applied, warnings)
+
+(* Which presets fully resolve against the shipped
+   subset (race/universal present). *)
+let supported_presets () =
+  let reg = shipped_registry () in
+  List.filter (fun p ->
+    let (_, missing) =
+      Mpfb_macro.resolve reg (params_of_preset p) in
+    not (List.exists (fun (fam, _, _) ->
+           fam = Mpfb_macro.Race || fam = Mpfb_macro.Universal)
+           missing)) all_presets
+
+(* 108 face parameters [(name, value)] -> (offsets,
+   warnings).  Unknown names are a loud error with
+   suggestions (Mpfb_face.resolve). *)
+let face_offsets assigns =
+  let root = Filename.concat (assets_root ()) "targets" in
+  match Mpfb_face.scan root with
+  | Error e -> invalid_arg e
+  | Ok cat ->
+      (match Mpfb_face.resolve cat assigns with
+       | Error e -> invalid_arg ("Mpfb.face: " ^ e)
+       | Ok (weights, warnings) ->
+           (offsets_of_weights weights, warnings))
+
+(* Expression preset at intensity -> (offsets, missing).
+   Missing detail targets are reported, not hidden. *)
+let expr_offsets name intensity =
+  let reg = shipped_registry () in
+  let (applied, missing) =
+    try Mpfb_macro.expression reg name intensity
+    with Morph.Morph_error e -> invalid_arg ("Mpfb.face: " ^ e) in
+  (offsets_of_weights applied, missing)
 
 (* macro-target resolver: preset -> orig-index -> dm
    offset.  Defaults to the shipped-data resolver;
@@ -503,8 +580,84 @@ let brow_strip ~scale ~at ~verts ~faces ~normals ~w ~side ~base_i =
     if side > 0. then List.map List.rev !faces else !faces in
   (verts_out, faces)
 
+(* ---- hair assembly (independent piece, no CSG) ----
+   Styles: "cap" (scalp shell swept back, forehead bare)
+   and "ponytail" (cap + tapered tube down the back).
+   Geometry is parametric in head width W so it follows
+   preset/macro size; it is an asset switch, not a
+   hairstyle fit -- strand detail is fur()'s job. *)
+let hair_styles = [ "none"; "cap"; "ponytail" ]
+
+let hair_cap ~at ~w ~base_i =
+  let pupil_z = at.z +. 0.0014 in
+  let seg = 48 and rings = 20 in
+  let centre = v3 at.x (at.y +. 0.06 *. w) (pupil_z +. 0.30 *. w) in
+  let rad = v3 (0.56 *. w) (0.64 *. w) (0.60 *. w) in
+  (* phi: 0 at crown, grows downward; the hairline phi
+     limit varies with azimuth: high at the front
+     (forehead bare), low at sides/back. *)
+  let pt theta phi =
+    let sp = sin phi in
+    v3 (centre.x +. rad.x *. sp *. sin theta)
+       (centre.y -. rad.y *. sp *. cos theta)
+       (centre.z +. rad.z *. cos phi) in
+  let phi_max theta =
+    (* theta 0 = front (-y), pi = back *)
+    let front = max 0. (cos theta) in
+    1.95 -. 0.85 *. front ** 1.5 in
+  let verts = ref [ pt 0. 0. ] in
+  for j = 1 to rings do
+    for i = 0 to seg - 1 do
+      let theta = 2. *. pi *. float_of_int i /. float_of_int seg in
+      let phi = phi_max theta *. float_of_int j
+                /. float_of_int rings in
+      verts := pt theta phi :: !verts
+    done
+  done;
+  let verts = Array.of_list (List.rev !verts) in
+  let ring j i = base_i + 1 + (j - 1) * seg + (i mod seg) in
+  let faces = ref [] in
+  for i = 0 to seg - 1 do
+    faces := [ base_i; ring 1 (i + 1); ring 1 i ] :: !faces
+  done;
+  for j = 1 to rings - 1 do
+    for i = 0 to seg - 1 do
+      faces := [ ring j i; ring j (i + 1);
+                 ring (j + 1) (i + 1); ring (j + 1) i ] :: !faces
+    done
+  done;
+  (verts, !faces)
+
+let ponytail ~at ~w ~base_i =
+  let pupil_z = at.z +. 0.0014 in
+  let path =
+    [ (0.52 *. w, pupil_z +. 0.42 *. w, 0.16 *. w);
+      (0.66 *. w, pupil_z +. 0.18 *. w, 0.15 *. w);
+      (0.70 *. w, pupil_z -. 0.25 *. w, 0.13 *. w);
+      (0.68 *. w, pupil_z -. 0.70 *. w, 0.11 *. w);
+      (0.62 *. w, pupil_z -. 1.15 *. w, 0.07 *. w) ] in
+  (* path entries: (y offset, z, radius) *)
+  let seg = 16 in
+  let verts = ref [] in
+  List.iter (fun (yo, z, r) ->
+    for i = 0 to seg - 1 do
+      let t = 2. *. pi *. float_of_int i /. float_of_int seg in
+      verts := v3 (at.x +. r *. cos t) (at.y +. yo +. r *. sin t) z
+               :: !verts
+    done) path;
+  let verts = Array.of_list (List.rev !verts) in
+  let ring j i = base_i + j * seg + (i mod seg) in
+  let faces = ref [] in
+  for j = 0 to List.length path - 2 do
+    for i = 0 to seg - 1 do
+      faces := [ ring j i; ring (j + 1) i;
+                 ring (j + 1) (i + 1); ring j (i + 1) ] :: !faces
+    done
+  done;
+  (verts, !faces)
+
 let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
-    ?preset ?(eyes = false) ?(brows = false)
+    ?preset ?(eyes = false) ?(brows = false) ?(hair = "none")
     ?(offsets = fun _ -> zero) () : Mesh.mesh =
   if scale <= 0. then
     invalid_arg "Mpfb.face: scale must be positive";
@@ -547,5 +700,18 @@ let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
                 ~normals ~w ~side ~base_i:!next))
       [ 1.; -1. ]
   end;
+  (match hair with
+   | "none" | "" -> ()
+   | "cap" | "ponytail" ->
+       let w = head_width ~scale ~at skin in
+       if w <= 0. then
+         invalid_arg "Mpfb.face: cannot measure head width";
+       append (hair_cap ~at ~w ~base_i:!next);
+       if hair = "ponytail" then
+         append (ponytail ~at ~w ~base_i:!next)
+   | other ->
+       invalid_arg
+         ("Mpfb.face: unknown hair style " ^ other
+          ^ " (want none, cap or ponytail)"));
   { Mesh.verts = Array.concat (List.rev !verts);
     faces = List.concat (List.rev !faces) }

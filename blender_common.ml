@@ -973,7 +973,7 @@ let explain_suffix () =
    pair counting as one edit. *)
 let spec_names = lazy (
   String.split_on_char ' '
-    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face mpfb_face")
+    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face mpfb_face mpfb_catalog mpfb_validate save_character load_character")
 let known_names = lazy (
   Lazy.force spec_names @ String.split_on_char ' '
     "abs acos asin atan atan2 bbox chamfer2d check connected ease ellipse2d exp flick float floor keys len light linspace log max min noise offset2d photo pivot pow range rect2d regpoly2d round scale scatter section section_area section_loops size_x size_y size_z slot2d sqrt str subdivide sum tan union2d volume zip")
@@ -2007,7 +2007,15 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "mouth_depth"; "mouth_z"; "ear_h"; "ear_w"; "ear_z";
       "cheek_w"; "chin_h"; "hair_h"; "neck_r"; "at"; "k";
       "cell"]);
-    ("mpfb_face", [], ["scale"; "at"; "preset"; "eyes"; "brows"]);
+    ("mpfb_face", [], ["scale"; "at"; "preset"; "eyes"; "brows";
+      "hair"; "face"; "macro"; "expr"; "intensity"; "diffuse";
+      "roughness"; "center"]);
+    ("mpfb_catalog", [], ["path"]);
+    ("mpfb_validate", [], []);
+    ("save_character", [s "path"], ["path"; "preset"; "eyes";
+      "brows"; "hair"; "face"; "macro"; "expr"; "intensity";
+      "diffuse"; "roughness"; "scale"; "at"]);
+    ("load_character", [s "path"], ["path"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
       "scale"]);
@@ -3498,6 +3506,45 @@ and implicit_prim op args kwargs =
         Implicit.Prim (Implicit.Ellipsoid (centre,
           Math.v3 (sx *. 0.5) (sy *. 0.5) (sz *. 0.5))) in
   implicit_part_of_tree tree cell
+and mpfb_character_of_kwargs kwargs =
+  let str name = match kw kwargs name VNone with
+    | VStr s -> Some s | VNone -> None
+    | _ -> failwith (pos_str !call_at ^ ": mpfb: " ^ name
+                     ^ " must be a string") in
+  let flag name = match kw kwargs name VNone with
+    | VNum v -> v <> 0. | VStr "true" -> true | _ -> false in
+  let (ax, ay, az) = clay_vec kwargs "at" (0., 0., 0.) in
+  { Mpfb_character.default with
+    preset = str "preset";
+    macro = (match str "macro" with Some s -> s | None -> "");
+    face = (match str "face" with
+            | Some s -> Mpfb_character.parse_face_spec s
+            | None -> []);
+    expr = (match str "expr" with Some s -> s | None -> "");
+    intensity = kwnum kwargs "intensity" 1.;
+    eyes = flag "eyes"; brows = flag "brows";
+    hair = (match str "hair" with Some s -> s | None -> "none");
+    diffuse = str "diffuse";
+    roughness = kwnum kwargs "roughness" 0.6;
+    scale = kwnum kwargs "scale" 0.1;
+    at = Math.v3 ax ay az }
+and mpfb_part p (c : Mpfb_character.character) kwargs =
+  let (mesh, warnings) =
+    try Mpfb_character.build c
+    with Invalid_argument e ->
+      failwith (pos_str !call_at ^ ": " ^ e) in
+  List.iter (fun w -> Printf.eprintf "warning: %s\n%!" w) warnings;
+  let part = { p with mesh = Some mesh } in
+  match c.diffuse with
+  | None -> VPart part
+  | Some path ->
+      (* diffuse slot: head-unwrap UVs + skin material,
+         same path as texture() *)
+      let tk = [ ("path", VStr path);
+                 ("roughness", VNum c.roughness) ]
+               @ (match kw kwargs "center" VNone with
+                  | VNone -> [] | v -> [ ("center", v) ]) in
+      texture_apply part [] tk
 and morph_apply p kwargs =
   (* MPFB CC0 morph: base mesh from input part (load
      assets/mpfb/base_head.obj), weights="name=w,..."
@@ -7185,6 +7232,32 @@ and call name (args, kwargs) : value =
         (x/.wi, y/.wi, z/.wi) in
       VList (List.init (segs+1) (fun i ->
         eval (float_of_int i /. float_of_int segs)))
+  | "mpfb_face", [] ->
+      mpfb_part (part_of (mk_mesh_part (sd_box (0.1, 0.1, 0.1))
+                   (Mesh.make_box 0.01 0.01 0.01)))
+        (mpfb_character_of_kwargs kwargs) kwargs
+  | "load_character", [VStr path] ->
+      let c = try Mpfb_character.load path
+        with Invalid_argument e ->
+          failwith (pos_str !call_at ^ ": " ^ e) in
+      mpfb_part (part_of (mk_mesh_part (sd_box (0.1, 0.1, 0.1))
+                   (Mesh.make_box 0.01 0.01 0.01))) c kwargs
+  | "save_character", [VStr path] ->
+      let c = mpfb_character_of_kwargs kwargs in
+      (try Mpfb_character.save path c
+       with Invalid_argument e ->
+         failwith (pos_str !call_at ^ ": " ^ e));
+      VStr path
+  | "mpfb_catalog", [] ->
+      let json = try Mpfb_character.catalog_json ()
+        with Invalid_argument e ->
+          failwith (pos_str !call_at ^ ": " ^ e) in
+      (match kw kwargs "path" VNone with
+       | VStr path ->
+           let oc = open_out path in
+           output_string oc json; output_char oc '\n';
+           close_out oc; VStr path
+       | _ -> print_endline json; VStr json)
   | "load", [VStr path] | "import", [VStr path] ->
       (* upstream cli load_file error wording *)
       let lower = String.lowercase_ascii path in
@@ -9188,18 +9261,14 @@ and apply_pipe op v (args, kwargs) : value =
   | "face", _ -> face_apply p kwargs
   | "morph", _ -> morph_apply p kwargs
   | "mpfb_face", _ ->
-      let (ax, ay, az) = clay_vec kwargs "at" (0., 0., 0.) in
-      let preset = match kw kwargs "preset" VNone with
-        | VStr s -> Some s | VNone -> None
-        | _ -> failwith (pos_str !call_at
-                  ^ ": mpfb_face: preset must be a string, e.g. \
-                     \"middleage_caucasian_female\"") in
-      let flag name = match kw kwargs name VNone with
-        | VNum v -> v <> 0. | VStr "true" -> true | _ -> false in
-      VPart { p with mesh = Some (Mpfb.face
-        ~scale:(kwnum kwargs "scale" 0.1)
-        ~at:(Math.v3 ax ay az) ?preset
-        ~eyes:(flag "eyes") ~brows:(flag "brows") ()) }
+      mpfb_part p (mpfb_character_of_kwargs kwargs) kwargs
+  | "mpfb_validate", _ ->
+      (match p.mesh with
+       | None -> failwith (pos_str !call_at
+                   ^ ": mpfb_validate: needs a mesh part")
+       | Some m ->
+           print_endline (Mpfb_character.validate_json m);
+           VPart p)
   | ("smin" | "smax" as op), _ ->
       (match args with
        | VPart q :: _ ->
