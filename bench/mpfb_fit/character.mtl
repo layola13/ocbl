@@ -12,10 +12,12 @@ newmtl lid
 Kd 0.93 0.76 0.66
 newmtl brow
 Kd 0.1 0.07 0.05
+newmtl neck
+Kd 0.93 0.76 0.66
 newmtl hair
-Kd 0.08 0.06 0.05
+Kd 0.17 0.13 0.1
 newmtl hair
-Kd 0.08 0.06 0.05
+Kd 0.17 0.13 0.1
 newmtl skin_diffuse
 Kd 1 1 1
 map_Kd diffuse.jpg

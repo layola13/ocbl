@@ -21,7 +21,7 @@ MEAS = json.load(open(os.path.join(HERE, "..", "..", "demos/head/measured-76.jso
 CFG = dict(sex="female", age="young", race="asian",
            skin=(0.93, 0.76, 0.66), nose_height=0.35,   # morph weight
            eye_colour=(0.16, 0.10, 0.06), brow=(0.10, 0.07, 0.05),
-           mouth=0.15, hair=(0.08, 0.06, 0.05), hairstyle="ponytail")
+           mouth=0.15, hair=(0.17, 0.13, 0.10), hairstyle="ponytail")
 
 def sphere(c, r, seg=24, rings=16, squash=(1, 1, 1)):
     V, F = [c + np.array([0, -r * squash[1], 0])], []
@@ -42,14 +42,22 @@ def sphere(c, r, seg=24, rings=16, squash=(1, 1, 1)):
     for i in range(seg): F.append([back, ring(rings - 1, i), ring(rings - 1, i + 1)])
     return V, F
 
-def tube(points, radii, seg=14):
+def tube(points, radii, seg=14, squash_y=0.7):
+    """Tube along points, cross-section in tangent frame
+    (x-ish axis full radius, y-ish axis squash_y)."""
     V, F = [], []
-    for (p, r) in zip(points, radii):
+    pts = [np.asarray(p, float) for p in points]
+    for j, (p, r) in enumerate(zip(pts, radii)):
+        t = pts[min(j + 1, len(pts) - 1)] - pts[max(j - 1, 0)]
+        t = t / max(np.linalg.norm(t), 1e-9)
+        a = np.cross(t, [0, 0, 1.0])
+        if np.linalg.norm(a) < 0.1: a = np.cross(t, [1.0, 0, 0])
+        a /= np.linalg.norm(a); b = np.cross(t, a)
         for i in range(seg):
             th = 2 * np.pi * i / seg
-            V.append(p + r * np.array([np.cos(th), 0.35 * np.sin(th), np.sin(th)]))
+            V.append(p + r * (np.cos(th) * a + squash_y * np.sin(th) * b))
     V = np.array(V)
-    for j in range(len(points) - 1):
+    for j in range(len(pts) - 1):
         for i in range(seg):
             F.append([j * seg + i, j * seg + (i + 1) % seg,
                       (j + 1) * seg + (i + 1) % seg, (j + 1) * seg + i])
@@ -57,20 +65,21 @@ def tube(points, radii, seg=14):
 
 def hair_cap():
     # scalp shell: ellipsoid section, hairline above brow, down the back
-    c = np.array([0, 0.0, 0.048]); rad = np.array([0.083, 0.105, 0.103])
+    c = np.array([0, -0.045, 0.062]); rad = np.array([0.084, 0.118, 0.110])
     V, F, grid = [], [], {}
-    for j, phi in enumerate(np.linspace(0, np.pi, 25)):       # phi from top
-        for i, th in enumerate(np.linspace(0, 2 * np.pi, 33)[:-1]):
+    for j, phi in enumerate(np.linspace(0, np.pi, 49)):       # phi from top
+        for i, th in enumerate(np.linspace(0, 2 * np.pi, 65)[:-1]):
             d = np.array([np.sin(phi) * np.cos(th), np.sin(phi) * np.sin(th), np.cos(phi)])
             p = c + rad * d
             # hairline by azimuth: front high, sides above ear, back low
             yd = d[1]  # -1 front .. +1 back
-            zmin = 0.045 - 0.03 * yd - 0.055 * max(0.0, yd) ** 2
+            zmin = 0.052 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
+                + 0.020 * max(0.0, -yd) * (1 - abs(d[0]))
             if p[2] > zmin:
                 grid[(j, i)] = len(V); V.append(p)
     for (j, i), a in list(grid.items()):
-        quad = [grid.get((j, i)), grid.get((j, (i + 1) % 32)),
-                grid.get((j + 1, (i + 1) % 32)), grid.get((j + 1, i))]
+        quad = [grid.get((j, i)), grid.get((j, (i + 1) % 64)),
+                grid.get((j + 1, (i + 1) % 64)), grid.get((j + 1, i))]
         if all(q is not None for q in quad): F.append(quad)
     return np.array(V), F
 
@@ -85,8 +94,9 @@ def lid_shell(c, r):
             th = 2 * np.pi * i / seg
             d = np.array([np.sin(phi) * np.cos(th), -np.cos(phi),
                           np.sin(phi) * np.sin(th)])
-            if abs(d[2]) > 0.38 and d[1] < 0.35:
-                grid[(j, i)] = len(V); V.append(c + r * 0.99 * d)
+            ap = (0.30 if d[2] > 0 else 0.24) * (1 - 0.5 * abs(d[0]))
+            if abs(d[2]) > ap and d[1] < 0.35:
+                grid[(j, i)] = len(V); V.append(c + np.array([0, -0.30 * r, 0]) + r * d * np.array([1.05, 0.62, 1.18]))
     for (j, i), a in list(grid.items()):
         quad = [grid.get((j, i)), grid.get((j, (i + 1) % seg)),
                 grid.get((j + 1, (i + 1) % seg)), grid.get((j + 1, i))]
@@ -184,8 +194,12 @@ def main():
     setp("nose-scale-vert", CFG["nose_height"])       # nose height
     setp("mouth-scale-vert", -0.2)   # lip heights vs 76
     setp("mouth-upperlip-height", -0.5)
-    setp("eyebrows-trans", 1.0)   # brow ridge forward: socket depth
-    setp("forehead-trans", 0.3)
+    setp("eyebrows-trans", 0.6)   # brow ridge forward: socket depth
+    setp("forehead-trans", 0.1)
+    setp("cheek-bones", -0.35); setp("cheek-volume", -0.25)
+    setp("chin-width", -0.45); setp("chin-triangle", 0.35)
+    setp("chin-prominent", -0.15); setp("chin-height", 0.15); setp("forehead-temple", -0.2)
+    setp("head-oval", 0.35); setp("neck-scale-horiz", -0.2)
     def loss(p):
         out = build(p)
         # measured-76 penalty: head width (temple band) vs 0.1504 m anchor
@@ -197,10 +211,11 @@ def main():
     # 2) DIFF loop: coordinate descent, face params only
     ban = ("head-trans", "head-angle", "head-diamond", "head-square",
            "head-rectangular", "head-oval", "head-round", "head-triangular",
-           "head-invertedtriangular")
+           "head-invertedtriangular", "cheek-", "chin-width",
+           "chin-triangle", "chin-prominent", "chin-height", "neck-", "forehead-temple")
     face = [i for i, n in enumerate(pname) if (n.split("-")[0] in
             ("nose", "chin", "head", "cheek", "l", "r")
-            or "young" in n) and not n.startswith(ban)]
+            or "young" in n) and not n.startswith(ban) and not n.endswith("-young")]
     for step in (0.25, 0.125, 0.0625):
         for _ in range(2):
             improved = False
@@ -257,21 +272,32 @@ def main():
         v = np.asarray(v, float) * sc; v[1] += ty; v[2] += tz; return v
     for side in (1, -1):
         # eyeball forward + up for gaze; lid shell wraps it
-        c = xf([side * MEAS["front_ipd"]["rel"] * W / 2, -0.122, 0.044])
+        c = xf([side * MEAS["front_ipd"]["rel"] * W / 2, -0.1225, 0.044])
         ev, ef = sphere(c, 0.0125 * sc)
         parts.append(("eye_white", ev, ef, (0.96, 0.95, 0.93)))
         lv, lf = lid_shell(c, 0.0125 * sc)
         parts.append(("lid", lv, lf, CFG["skin"]))
-        bv, bf = sphere(xf([side * 0.062 * W + side * 0.155 * W / 2,
-                            -0.140, 0.044 + MEAS["front_brow_height_to_pupil_R"]["rel"] * W]),
-                        0.5 * MEAS["front_brow_length_R"]["rel"] * W * sc,
-                        squash=(1, 0.10, 0.16))
+        bz = 0.044 + MEAS["front_brow_height_to_pupil_R"]["rel"] * W
+        bpts = [xf([side * (0.062 + t * MEAS["front_brow_length_R"]["rel"]) * W,
+                    -0.154 + 0.016 * t * t,
+                    bz + 0.038 * W * np.sin(np.pi * t) - 0.020 * W * t])
+                for t in (0, 0.25, 0.5, 0.75, 1.0)]
+        bv, bf = tube(bpts, [r * sc for r in (0.0018, 0.0026, 0.0028, 0.0022, 0.0012)], seg=10)
         parts.append(("brow", bv, bf, CFG["brow"]))
+    _nc = xf([0, -0.075, 0]); _nv, _nf = [], []
+    for _z in (-0.078, -0.125):
+        for _i in range(24):
+            _th = 2 * np.pi * _i / 24
+            _p = xf([0.042 * np.cos(_th), -0.075 + 0.036 * np.sin(_th), _z])
+            _nv.append(_p)
+    for _i in range(24):
+        _nf.append([_i, (_i + 1) % 24, 24 + (_i + 1) % 24, 24 + _i])
+    parts.append(("neck", np.array(_nv), _nf, CFG["skin"]))
     hv, hf = hair_cap(); hv = np.array([xf(v) for v in hv]); parts.append(("hair", hv, hf, CFG["hair"]))
-    pts = [np.array([0, 0.085, 0.085]), np.array([0, 0.110, 0.045]),
-           np.array([0, 0.118, -0.02]), np.array([0, 0.112, -0.08]),
-           np.array([0, 0.105, -0.13])]
-    tv, tf = tube([xf(q) for q in pts], [r * sc for r in (0.026, 0.030, 0.026, 0.019, 0.011)])
+    pts = [np.array([0, 0.055, 0.090]), np.array([0, 0.075, 0.045]),
+           np.array([0, 0.085, -0.01]), np.array([0, 0.082, -0.06]),
+           np.array([0, 0.078, -0.10])]
+    tv, tf = tube([xf(q) for q in pts], [r * sc for r in (0.024, 0.027, 0.023, 0.017, 0.010)])
     parts.append(("hair", tv, tf, CFG["hair"]))
     with open(os.path.join(HERE, "character.mtl"), "w") as f:
         for name, _, _, col in parts:

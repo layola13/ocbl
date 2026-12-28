@@ -90,3 +90,32 @@ skin IoU, eye/brow measured errors, plaster sheet.
   chin/mouth/eye/brow rows; iris disc 0.58. character_compare.png
   plaster|diffuse aligned (eyes/mouth on landmarks).
 - IoU train 0.8079 / holdout 0.8175 (cropped head+neck).
+
+## 2026-12-29 night 2: assembly fixes (parameter-only, no sculpt/CSG)
+- Root causes found: lid shell radius 0.99r was inside the eyeball;
+  brow ellipsoid sat behind the skin surface; hair cap ellipsoid was
+  inside the skull (front/top); ponytail tube projected below the
+  chin as the neck spike. All assemblies, white model untouched.
+- Eyes: flattened ellipsoid lid shell (1.05/0.62/1.18 r) offset
+  forward over the skin eye hole, almond aperture (upper 0.30 /
+  lower 0.24, corner taper); eyeball recessed then re-forwarded to
+  socket depth 0.022W, lid wrap -0.003W. Iris disc 0.60.
+- Brows: arched tapered tube assembly on the 76 line (length
+  0.316W, 0.117W above pupil), visible plaster + diffuse.
+- Hair: cap enlarged outside skull, azimuth hairline (front centre
+  high, temples lower, back low), 49x64 grid; ponytail hugs the
+  back, shorter/slimmer, visible side/back, no front spike.
+  Neck collar assembly covers the jagged cut edge.
+- Female parameters held out of DIFF undo: cheek-bones -0.35,
+  cheek-volume -0.25, chin-width -0.45, chin-triangle 0.35,
+  chin-prominent -0.15, chin-height 0.15, forehead-temple -0.2,
+  head-oval 0.35, neck-scale-horiz -0.2; race preset frozen at 1.0.
+- validate_morph.py calibration: assemblies (brow/hair/neck) out of
+  skin sampling, lip seam window at measured mouth, lip peak
+  windows, subnasale = steepest profile retreat, rim sample clear
+  of the eyeball. Character warn 4 -> 0; iter20 control still
+  chin_neck_fusion_warn=1 (11 warns).
+- IoU train 0.8124 / holdout 0.8187 (cropped head+neck).
+- Residuals: plaster eyes still ball-like (lid same colour), hair
+  cap helmet edge, neck collar pedestal-like, face still long;
+  hair is cap+ponytail, no strands; not at the 95 gate.

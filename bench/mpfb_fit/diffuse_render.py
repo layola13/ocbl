@@ -69,7 +69,8 @@ def uv_of(V):
     return np.stack([np.clip(u, 0, 1), np.clip(v, 0, 1)], 1)
 
 COL = dict(eye_white=(0.96, 0.95, 0.93), iris=(0.16, 0.10, 0.06),
-           brow=(0.10, 0.07, 0.05), hair=(0.08, 0.06, 0.05),
+           brow=(0.10, 0.07, 0.05), hair=(0.17, 0.13, 0.10),
+           lid=(0.93, 0.76, 0.66),
            skin=(0.93, 0.76, 0.66))
 
 def render(parts, yaw, W=480, H=600, textured=True):
@@ -121,10 +122,10 @@ def render(parts, yaw, W=480, H=600, textured=True):
                            cc[..., None] * V[idx[2]] - cen) / rad
                     r = np.hypot(loc[..., 0], loc[..., 2])
                     xoff = 0.5 if cen[0] > 0 else 0.0
-                    iris = r < 0.58
-                    uu = np.where(iris, xoff + 0.25 + loc[..., 0] / 0.58 * 0.175,
+                    iris = r < 0.60
+                    uu = np.where(iris, xoff + 0.25 + loc[..., 0] / 0.60 * 0.175,
                                   xoff + 0.25 + loc[..., 0] * 0.225)
-                    vv = np.where(iris, 0.295 - loc[..., 2] / 0.58 * 0.175,
+                    vv = np.where(iris, 0.295 - loc[..., 2] / 0.60 * 0.175,
                                   0.745 - loc[..., 2] * 0.225)
                     col = eye_tex[np.clip((vv * EH).astype(int), 0, EH - 1),
                                   np.clip((uu * EW).astype(int), 0, EW - 1)]
@@ -162,6 +163,12 @@ def main():
     sheet.paste(render(parts, 0, W=960, H=560), (480, 620))
     dr.text((496, 632), "DIFFUSE CLOSE-UP", fill=(255, 255, 255))
     sheet.save(os.path.join(HERE, "character_diffuse.png"))
+    psheet = Image.new("RGB", (1920, 600), (18, 18, 18)); pdr = ImageDraw.Draw(psheet)
+    for i, (name, yaw) in enumerate([("FRONT", 0), ("SIDE", np.pi / 2),
+                                     ("3/4", 0.6), ("BACK", np.pi)]):
+        psheet.paste(render(parts, yaw, textured=False), (i * 480, 0))
+        pdr.text((i * 480 + 16, 12), "PLASTER " + name, fill=(255, 255, 255))
+    psheet.save(os.path.join(HERE, "character_plaster.png"))
     comp = Image.new("RGB", (960, 600), (18, 18, 18)); dr = ImageDraw.Draw(comp)
     comp.paste(render(parts, 0, textured=False), (0, 0))
     comp.paste(render(parts, 0, textured=True), (480, 0))
