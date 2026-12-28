@@ -64,13 +64,17 @@ let prim_sdf p (q : v3) =
       Sculpt.sdf_ellipsoid (c.x, c.y, c.z) (r.x, r.y, r.z)
         (q.x, q.y, q.z)
 
-(* lower bound on |sdf| outside a bbox (0 inside) *)
+(* Signed distance to an enclosing box bounds the signed distances
+   of enclosed solids from below, including at interior samples. *)
 let bbox_lb (lo, hi) q =
   let dx = max (lo.x -. q.x) (q.x -. hi.x) in
   let dy = max (lo.y -. q.y) (q.y -. hi.y) in
   let dz = max (lo.z -. q.z) (q.z -. hi.z) in
-  let dx = max dx 0. and dy = max dy 0. and dz = max dz 0. in
-  sqrt (dx *. dx +. dy *. dy +. dz *. dz)
+  let inside = max dx (max dy dz) in
+  if inside <= 0. then inside
+  else
+    let dx = max dx 0. and dy = max dy 0. and dz = max dz 0. in
+    sqrt (dx *. dx +. dy *. dy +. dz *. dz)
 
 (* ---- BVH over the prim leaves of a union/smin ---- *)
 
@@ -79,13 +83,17 @@ type bvh = {
   (* nodes: bbox, left, right/start, count (count>0 leaf) *)
   nodes : ((v3 * v3) * int * int * int) array;
   order : int array;
+  boxes : (v3 * v3) array;
+  exact : bool array;   (* all primitives in this node have exact SDFs *)
 }
 
-let bvh_build prims =
+let bvh_build ?(ordered = false) prims =
   let n = Array.length prims in
   let order = Array.init n (fun i -> i) in
   let nodes = Array.make (2 * n + 2)
       ((zero, zero), -1, 0, 0) in
+  let boxes = Array.map prim_bbox prims in
+  let exact = Array.make (Array.length nodes) true in
   let nn = ref 0 in
   let centre p =
     let (lo, hi) = prim_bbox p in mul (add lo hi) 0.5 in
@@ -93,22 +101,26 @@ let bvh_build prims =
     let lo = ref (v3 1e30 1e30 1e30)
     and hi = ref (v3 (-1e30) (-1e30) (-1e30)) in
     for i = start to start + count - 1 do
-      let (l, h) = prim_bbox prims.(order.(i)) in
+      let (l, h) = boxes.(order.(i)) in
+      (match prims.(order.(i)) with
+       | Ellipsoid _ -> exact.(!nn) <- false | _ -> ());
       lo := vmin !lo l; hi := vmax !hi h
     done;
     let idx = !nn in incr nn;
     nodes.(idx) <- ((!lo, !hi), -1, start, count);
     if count > 8 then begin
-      let span = sub !hi !lo in
-      let axis = if span.x >= span.y && span.x >= span.z then 0
-                 else if span.y >= span.z then 1 else 2 in
-      let coord p =
-        let c = centre p in
-        [| c.x; c.y; c.z |].(axis) in
-      let slice = Array.sub order start count in
-      Array.sort (fun a b ->
-        compare (coord prims.(a)) (coord prims.(b))) slice;
-      Array.blit slice 0 order start count;
+      if not ordered then begin
+        let span = sub !hi !lo in
+        let axis = if span.x >= span.y && span.x >= span.z then 0
+                   else if span.y >= span.z then 1 else 2 in
+        let coord p =
+          let c = centre p in
+          [| c.x; c.y; c.z |].(axis) in
+        let slice = Array.sub order start count in
+        Array.sort (fun a b ->
+          compare (coord prims.(a)) (coord prims.(b))) slice;
+        Array.blit slice 0 order start count;
+      end;
       let half = count / 2 in
       let left = build start half in
       let right = build (start + half) (count - half) in
@@ -116,45 +128,46 @@ let bvh_build prims =
     end;
     idx in
   if n > 0 then ignore (build 0 n);
-  { prims; nodes; order }
+  { prims; nodes; order; boxes; exact }
 
-(* min sdf over prims, pruned: a subtree whose bbox lower
-   bound already exceeds the best sdf cannot win (sdf of a
-   prim outside its bbox is >= the bbox distance). *)
-let bvh_min b q =
+(* Smooth minima must visit candidates in source order: the polynomial
+   blend is not associative. In either mode, later candidates can only
+   decrease the accumulator, so distance >= best + k is safe to prune.
+   The approximate ellipsoid field can underestimate exterior distance
+   and overestimate interior depth. Only use its sign outside its box. *)
+let bvh_fold b q k =
   let best = ref 1e30 in
-  if Array.length b.prims > 0 then begin
-    let stack = Array.make 256 0 in
-    let sp = ref 1 in
-    stack.(0) <- 0;
-    while !sp > 0 do
-      decr sp;
-      let (bb, left, right, count) = b.nodes.(stack.(!sp)) in
-      if bbox_lb bb q < !best then begin
-        if count > 0 then begin
-          for i = right to right + count - 1 do
-            let p = b.prims.(b.order.(i)) in
-            if bbox_lb (prim_bbox p) q < !best then begin
-              let d = prim_sdf p q in
-              if d < !best then best := d
-            end
-          done
-        end else begin
-          stack.(!sp) <- left;
-          stack.(!sp + 1) <- right;
-          sp := !sp + 2
-        end
-      end
-    done
-  end;
+  let possible exact box =
+    let lb = bbox_lb box q in
+    if exact then lb < !best +. k
+    else lb <= 0. || !best +. k > 0. in
+  let rec visit node =
+    let bb, left, right, count = b.nodes.(node) in
+    if possible b.exact.(node) bb then
+      if count = 0 then (visit left; visit right)
+      else
+        for i = right to right + count - 1 do
+          let j = b.order.(i) in
+          let p = b.prims.(j) in
+          if possible (match p with Ellipsoid _ -> false | _ -> true)
+               b.boxes.(j) then begin
+            let d = prim_sdf p q in
+            best := if k <= 0. then min !best d
+                    else if !best = 1e30 then d
+                    else Sculpt.smin k !best d
+          end
+        done in
+  if Array.length b.prims > 0 then visit 0;
   !best
 
-let rec flatten_prims acc = function
-  | Prim p -> p :: acc
-  | Union ts -> List.fold_left flatten_prims acc ts
-  | _ -> acc
+let bvh_min b q = bvh_fold b q 0.
 
-(* compiled tree: union/smin subtrees of pure prims get a BVH *)
+(* Flatten hard unions only. Keep every other subtree intact. *)
+let rec collect_union (ps, rest) = function
+  | Prim p -> (p :: ps, rest)
+  | Union ts -> List.fold_left collect_union (ps, rest) ts
+  | t -> (ps, t :: rest)
+
 type compiled =
   | CPrim of prim
   | CUnionBvh of bvh
@@ -168,22 +181,19 @@ type compiled =
 let rec compile = function
   | Prim p -> CPrim p
   | Union ts ->
-      let prims = flatten_prims [] (Union ts) in
-      let others = List.filter (function
-        | Prim _ | Union _ -> false | _ -> true) ts in
-      (match prims, others with
-       | [], _ -> CUnion (List.map compile ts)
-       | _, [] -> CUnionBvh (bvh_build (Array.of_list prims))
-       | _, _ -> CUnion (CUnionBvh (bvh_build (Array.of_list prims))
-                         :: List.map compile others))
+      let ps, rest = List.fold_left collect_union ([], []) ts in
+      let cs = List.rev_map compile rest in
+      (match ps with
+       | [] -> CUnion cs
+       | _ ->
+           let leaves = CUnionBvh (bvh_build (Array.of_list ps)) in
+           if cs = [] then leaves else CUnion (leaves :: cs))
   | Smin (k, ts) ->
-      let prims = flatten_prims [] (Union ts) in
-      let others = List.filter (function
-        | Prim _ | Union _ -> false | _ -> true) ts in
-      (match prims, others with
-       | _, [] when prims <> [] ->
-           CSminBvh (k, bvh_build (Array.of_list prims))
-       | _ -> CSmin (k, List.map compile ts))
+      if k <= 0. then compile (Union ts)
+      else if List.for_all (function Prim _ -> true | _ -> false) ts then
+        let ps = List.map (function Prim p -> p | _ -> assert false) ts in
+        CSminBvh (k, bvh_build ~ordered:true (Array.of_list ps))
+      else CSmin (k, List.map compile ts)
   | Inter ts -> CInter (List.map compile ts)
   | Sub (a, b) -> CSub (compile a, compile b)
   | Smax (k, a, b) -> CSmax (k, compile a, compile b)
@@ -203,37 +213,7 @@ let rec eval_c c q =
        | c0 :: rest ->
            List.fold_left (fun acc c ->
              Sculpt.smin k acc (eval_c c q)) (eval_c c0 q) rest)
-  | CSminBvh (k, b) ->
-      (* smooth-min over many prims: exact fold would visit
-         all; prune prims whose sdf exceeds best + k (they
-         cannot move the smin), via the BVH bound *)
-      let best = ref 1e30 in
-      if Array.length b.prims > 0 then begin
-        let stack = Array.make 256 0 in
-        let sp = ref 1 in
-        stack.(0) <- 0;
-        while !sp > 0 do
-          decr sp;
-          let (bb, left, right, count) = b.nodes.(stack.(!sp)) in
-          if bbox_lb bb q < !best +. k then begin
-            if count > 0 then begin
-              for i = right to right + count - 1 do
-                let p = b.prims.(b.order.(i)) in
-                if bbox_lb (prim_bbox p) q < !best +. k then begin
-                  let d = prim_sdf p q in
-                  best := if !best >= 1e29 then d
-                          else Sculpt.smin k !best d
-                end
-              done
-            end else begin
-              stack.(!sp) <- left;
-              stack.(!sp + 1) <- right;
-              sp := !sp + 2
-            end
-          end
-        done
-      end;
-      !best
+  | CSminBvh (k, b) -> bvh_fold b q k
   | CSmax (k, a, b) -> Sculpt.smax k (eval_c a q) (-. eval_c b q)
 
 let eval t q = eval_c (compile t) q
