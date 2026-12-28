@@ -395,3 +395,30 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: crown still somewhat beanie-like, face still
   longish vs 76 thirds, ponytail slab, nape/jaw skin flap
   spikes; not at 95 gate, not complete.
+
+## 2026-12-29 night 15: hairline raised half back, crown flattened
+- Measured first: night-14 hairline front centre 0.160W
+  above pupil read as a straight low fringe; cap half-width
+  sat 3-12mm off the skin at fitted z 0.04-0.14 (beanie
+  volume), cap top fitted 0.1499 vs skin 0.1484 (only
+  1.5mm clearance, so top flattening is capped).
+- Hairline raised ~half the night-14 lowering with a
+  deeper natural arc: base 0.042 -> 0.0435, centre raise
+  0.011 -> 0.0125, widow dip -0.014 -> -0.012, recession
+  arcs 0.007 -> 0.011, temples stay low (-0.024). Front
+  centre now 0.195W above pupil, recession 0.296W, temple
+  wrap barely moved. Strand tips hang less past the edge
+  (mean +0.010 -> -0.005 rad, max 0.095 -> 0.060).
+- Crown flattened/narrowed: side taper -9% -> -10%, crown
+  x taper -3% -> -4%, y taper -2% -> -2.8%, top z above
+  0.12 compressed 1%. First attempt (-13%/-5.5%) let scalp
+  poke through the upper sides in render; backed off and
+  CAP_R x/y enlarged ~2% (0.0885/0.100 -> 0.0905/0.1015)
+  so taper keeps the silhouette without poke-through,
+  verified in plaster four views + diffuse.
+- Validator 0 warn at anchor W 0.1504; auto W 1 warn
+  (lip_closure_recess, pre-existing). IoU train 0.8017 /
+  holdout 0.8135 (skin params unchanged, assembly only).
+- Residuals: crown still somewhat beanie-like, face still
+  longish vs 76 thirds, ponytail slab, nape/jaw skin flap
+  spikes; not at 95 gate, not complete.

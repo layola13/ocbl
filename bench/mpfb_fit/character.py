@@ -68,7 +68,10 @@ def tube(points, radii, seg=14, squash_y=0.7):
                       (j + 1) * seg + (i + 1) % seg, (j + 1) * seg + i])
     return V, F
 
-CAP_C = np.array([0, -0.042, 0.062]); CAP_R = np.array([0.0885, 0.100, 0.104])
+CAP_C = np.array([0, -0.042, 0.062])
+# R x/y enlarged ~2% so the harder crown/side taper below
+# keeps the same silhouette without scalp poking through
+CAP_R = np.array([0.0905, 0.1015, 0.104])
 
 def hairline_z(d):
     # hairline by azimuth: front high, sides above ear, back low.
@@ -78,14 +81,19 @@ def hairline_z(d):
     # temple band in front of the ears.
     yd = d[1]  # -1 front .. +1 back
     x = abs(d[0]); f = max(0.0, -yd)
-    # hairline lowered ~7mm at front (base 0.046->0.042, centre raise 0.014->0.011)
-    return 0.042 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
-        + 0.011 * f * (1 - x) \
+    # hairline raised back ~half of the night-14 lowering
+    # (front centre 0.160W -> 0.195W above pupil; it read as a
+    # straight low fringe) and the arc deepened: recession
+    # arcs up (0.007 -> 0.011), temples stay low (-0.024), so
+    # centre/recession lift ~5-6mm fitted while the temple
+    # wrap barely moves
+    return 0.0435 - 0.028 * yd - 0.050 * max(0.0, yd) ** 2 \
+        + 0.0125 * f * (1 - x) \
         + 0.012 * x * f \
         - 0.108 * x ** 2.5 * (1 - abs(yd)) \
-        - 0.014 * np.exp(-(x / 0.15) ** 2) * f \
-        + 0.007 * np.exp(-((x - 0.46) / 0.23) ** 2) * f \
-        - 0.022 * np.exp(-((x - 0.84) / 0.19) ** 2) * f
+        - 0.012 * np.exp(-(x / 0.15) ** 2) * f \
+        + 0.011 * np.exp(-((x - 0.46) / 0.23) ** 2) * f \
+        - 0.024 * np.exp(-((x - 0.84) / 0.19) ** 2) * f
 
 def cap_point(d, lift=0.0):
     p = CAP_C + CAP_R * d * (1 + lift)
@@ -105,10 +113,19 @@ def cap_point(d, lift=0.0):
     # narrow the sides to the temple: cap shell sat 11-14mm
     # off the skin at z 0.06-0.10 (wide helmet sides); taper
     # x above ear level only, ear coverage below untouched
-    p[0] *= 1 - 0.09 * np.clip((p[2] - 0.035) / 0.045, 0, 1) * abs(d[0])
+    # beanie volume: cap half-width sat 3-12mm off the skin at
+    # fitted z 0.04-0.14; narrow sides harder (-9% -> -10%;
+    # -13% + crown -5.5% let scalp poke through upper sides,
+    # seen in render, backed off)
+    # and taper the crown more, plus flatten the very top
+    # (z above 0.12 compressed 2%; cap top fitted 0.1499 vs
+    # skin 0.1484, so only ~1mm of flattening is safe)
+    p[0] *= 1 - 0.10 * np.clip((p[2] - 0.035) / 0.045, 0, 1) * abs(d[0])
     taper = np.clip((p[2] - 0.08) / 0.085, 0, 1)
-    p[0] *= 1 - 0.030 * taper
-    p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.02 * taper)
+    p[0] *= 1 - 0.040 * taper
+    p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.028 * taper)
+    if p[2] > 0.12:
+        p[2] = 0.12 + (p[2] - 0.12) * 0.99
     return p
 
 def hair_cap():
@@ -189,8 +206,11 @@ def hair_strands(xf, sc, n=900, seed=20261229):
             wave = 0.020 * np.sin(7 * th + 1.7) \
                 + 0.013 * np.sin(13 * th + 0.4) \
                 + 0.008 * np.sin(23 * th + 2.9)
+            # tips hang less past the edge (mean +0.010 ->
+            # -0.005 rad, max 0.095 -> 0.060): long tips over
+            # the lowered hairline read as a straight fringe
             phi0 = ph + float(np.clip(
-                wave + rng.normal(0.010, 0.026), -0.055, 0.095))
+                wave + rng.normal(-0.005, 0.026), -0.055, 0.060))
         else:                     # scalp interior, top density
             phi0 = ph * rng.uniform(0.3, 0.85)
         d0 = np.array([np.sin(phi0) * np.cos(th),
