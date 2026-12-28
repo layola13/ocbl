@@ -973,7 +973,7 @@ let explain_suffix () =
    pair counting as one edit. *)
 let spec_names = lazy (
   String.split_on_char ' '
-    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face")
+    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face mpfb_face")
 let known_names = lazy (
   Lazy.force spec_names @ String.split_on_char ' '
     "abs acos asin atan atan2 bbox chamfer2d check connected ease ellipse2d exp flick float floor keys len light linspace log max min noise offset2d photo pivot pow range rect2d regpoly2d round scale scatter section section_area section_loops size_x size_y size_z slot2d sqrt str subdivide sum tan union2d volume zip")
@@ -2007,6 +2007,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "mouth_depth"; "mouth_z"; "ear_h"; "ear_w"; "ear_z";
       "cheek_w"; "chin_h"; "hair_h"; "neck_r"; "at"; "k";
       "cell"]);
+    ("mpfb_face", [], ["scale"; "at"; "preset"; "eyes"; "brows"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
       "scale"]);
@@ -3500,9 +3501,9 @@ and implicit_prim op args kwargs =
 and morph_apply p kwargs =
   (* MPFB CC0 morph: base mesh from input part (load
      assets/mpfb/base_head.obj), weights="name=w,..."
-     resolved in dir (default assets/mpfb/targets) *)
+     resolved in dir (default demos/assets/mpfb/targets) *)
   let dir = match kw kwargs "dir" VNone with
-    | VStr d -> d | _ -> "assets/mpfb/targets" in
+    | VStr d -> d | _ -> "demos/assets/mpfb/targets" in
   let spec = match kw kwargs "weights" VNone with
     | VStr w -> w | _ -> "" in
   let scale = kwnum kwargs "scale" 1. in
@@ -9186,6 +9187,19 @@ and apply_pipe op v (args, kwargs) : value =
       implicit_apply op p args kwargs
   | "face", _ -> face_apply p kwargs
   | "morph", _ -> morph_apply p kwargs
+  | "mpfb_face", _ ->
+      let (ax, ay, az) = clay_vec kwargs "at" (0., 0., 0.) in
+      let preset = match kw kwargs "preset" VNone with
+        | VStr s -> Some s | VNone -> None
+        | _ -> failwith (pos_str !call_at
+                  ^ ": mpfb_face: preset must be a string, e.g. \
+                     \"middleage_caucasian_female\"") in
+      let flag name = match kw kwargs name VNone with
+        | VNum v -> v <> 0. | VStr "true" -> true | _ -> false in
+      VPart { p with mesh = Some (Mpfb.face
+        ~scale:(kwnum kwargs "scale" 0.1)
+        ~at:(Math.v3 ax ay az) ?preset
+        ~eyes:(flag "eyes") ~brows:(flag "brows") ()) }
   | ("smin" | "smax" as op), _ ->
       (match args with
        | VPart q :: _ ->
