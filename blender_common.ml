@@ -1974,6 +1974,9 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("gaussian_preview", [s "path"],
      ["path"; "mode"; "size"; "w"; "h"; "threads"; "tol"]);
     ("gaussian_lowpoly", [], ["cell"; "iso"]);
+    ("gaussian_follow", [], []);
+    ("gaussian_optimize", [s "path"],
+     ["path"; "rounds"; "lr"; "threads"]);
     ("load_gaussian", [s "path"], ["path"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
@@ -2231,7 +2234,9 @@ let validate_args ~pipe name (args, kwargs) =
                              "sculpt"; "carve"; "clay";
                              "heightmap"; "texture";
                              "gaussian"; "gaussian_save";
-                             "gaussian_preview"; "gaussian_lowpoly"]
+                             "gaussian_preview"; "gaussian_lowpoly";
+                             "gaussian_follow";
+                             "gaussian_optimize"]
         then match args with
           | (VPart _ | VItems _ | VList []) :: rest -> (rest, true)
           | _ -> (args, false)
@@ -3432,17 +3437,8 @@ and gauss_apply op p args kwargs =
                 end;
                 img
           end in
-        (* linear -> sRGB bytes for the PNG, via a 256 LUT *)
-        let lut = Array.init 256 (fun i ->
-          int_of_float
-            (Gaussian.srgb_of_linear (float_of_int i /. 255.)
-             *. 255. +. 0.5)) in
-        for i = 0 to w * h - 1 do
-          for k = 0 to 2 do
-            Bytes.set_uint8 img (i * 4 + k)
-              lut.(Bytes.get_uint8 img (i * 4 + k))
-          done
-        done;
+        (* linear -> sRGB bytes for the PNG (C LUT loop) *)
+        Gaussian.srgb_bytes img;
         let oc = open_out_bin path in
         output_bytes oc
           (Bytes.of_string (Export.png w h 4 (Bytes.to_string img)));
@@ -3451,15 +3447,132 @@ and gauss_apply op p args kwargs =
           "gaussian_preview: %s mode=%s %dx%d %.1fms" path mode w h
           ((Unix.gettimeofday () -. t0) *. 1000.)];
         VPart p
+    | "gaussian_follow" ->
+        (* reproject the layer onto the part's current mesh
+           after sculpt/carve/remesh changed its topology:
+           binding, orientation and tangent scale follow *)
+        let g = need_gauss () in
+        let p = settle_part p in
+        (match p.mesh with
+         | None | Some { Mesh.faces = []; _ } ->
+             failwith (Printf.sprintf
+               "%s: gaussian_follow: needs a nonempty part"
+               (pos_str !call_at))
+         | Some m ->
+             let (g, st) = Gaussian.reproject g m
+                 ~bind_version:(List.length m.Mesh.faces) in
+             scene.log <- scene.log @ [Printf.sprintf
+               "gaussian_follow: bound=%d/%d mean_dist=%.6g \
+                max_dist=%.6g"
+               st.Gaussian.bound g.Gaussian.n
+               st.Gaussian.mean_dist st.Gaussian.max_dist];
+             VPart { p with gauss = Some g })
+    | "gaussian_optimize" ->
+        (* multi-view colour fit, known geometry/cameras.
+           Manifest lines:
+             [holdout] image cx cy cz lx ly lz fov [ortho_h]
+           image paths resolve beside the manifest.  SH
+           coefficients of the layer's degree are fitted;
+           geometry/opacity/cameras are not. *)
+        let g = need_gauss () in
+        let path = str_arg "path" in
+        let lines =
+          try
+            let ic = open_in path in
+            let acc = ref [] in
+            (try while true do
+               acc := input_line ic :: !acc
+             done with End_of_file -> ());
+            close_in ic; List.rev !acc
+          with Sys_error _ ->
+            failwith (Printf.sprintf
+              "%s: gaussian_optimize: can't read manifest %s"
+              (pos_str !call_at) path) in
+        let dir = Filename.dirname path in
+        let views = ref [] in
+        List.iteri (fun ln line ->
+          let line = String.trim line in
+          if line <> "" && line.[0] <> '#' then begin
+            let toks = String.split_on_char ' ' line
+              |> List.filter (fun t -> t <> "") in
+            let (holdout, toks) = match toks with
+              | "holdout" :: rest -> (true, rest)
+              | _ -> (false, toks) in
+            let bad () = failwith (Printf.sprintf
+              "%s: gaussian_optimize: manifest line %d: \
+               expected [holdout] image cx cy cz lx ly lz \
+               fov [ortho_h]" (pos_str !call_at) (ln + 1)) in
+            match toks with
+            | img :: nums when List.length nums = 7
+                               || List.length nums = 8 ->
+                let f = List.map (fun t ->
+                  match float_of_string_opt t with
+                  | Some x when Float.is_finite x -> x
+                  | _ -> bad ()) nums in
+                let (cx, cy, cz, lx, ly, lz, fov, ortho) =
+                  match f with
+                  | [a;b;c;d;e;h;i] -> (a,b,c,d,e,h,i,0.)
+                  | [a;b;c;d;e;h;i;j] -> (a,b,c,d,e,h,i,j)
+                  | _ -> bad () in
+                if fov <= 0. || fov >= 180. then bad ();
+                if cx = lx && cy = ly && cz = lz then
+                  failwith (Printf.sprintf
+                    "%s: gaussian_optimize: manifest line %d: \
+                     camera position equals look target"
+                    (pos_str !call_at) (ln + 1));
+                let img_path =
+                  if Sys.file_exists img then img
+                  else Filename.concat dir img in
+                if not (Sys.file_exists img_path) then
+                  failwith (Printf.sprintf
+                    "%s: gaussian_optimize: reference image \
+                     not found: %s" (pos_str !call_at) img);
+                let (w, h, px) = load_picture ~srgb:true img_path in
+                let ref_img = Array.make (w * h * 3) 0. in
+                Array.iteri (fun i c ->
+                  ref_img.(i * 3) <- c.Math.x;
+                  ref_img.(i * 3 + 1) <- c.Math.y;
+                  ref_img.(i * 3 + 2) <- c.Math.z) px;
+                views := { Gaussian.cam = Gaussian.camera_of
+                             ~pos:(Math.v3 cx cy cz)
+                             ~look:(Math.v3 lx ly lz)
+                             ~fov_deg:fov ~ortho_h:ortho ~h;
+                           ref_img; w; h; holdout } :: !views
+            | _ -> bad ()
+          end) lines;
+        let views = List.rev !views in
+        if views = [] then
+          failwith (Printf.sprintf
+            "%s: gaussian_optimize: manifest %s has no views"
+            (pos_str !call_at) path);
+        let rounds = int_of_float (kwnum kwargs "rounds" 50.) in
+        let lr = kwnum kwargs "lr" 0.1 in
+        let threads = int_of_float (kwnum kwargs "threads" 8.) in
+        let (g, st) = Gaussian.optimize g views ~rounds ~lr
+            ~threads ~bg:(Math.v3 0.12 0.12 0.14) in
+        scene.log <- scene.log @ [Printf.sprintf
+          "gaussian_optimize: views=%d train=%d holdout=%d \
+           rounds=%d train_psnr=%.2f->%.2f \
+           holdout_psnr=%.2f->%.2f %.2fs"
+          st.Gaussian.views st.Gaussian.train_views
+          st.Gaussian.holdout_views st.Gaussian.rounds
+          st.Gaussian.train_psnr_before
+          st.Gaussian.train_psnr_after
+          st.Gaussian.holdout_psnr_before
+          st.Gaussian.holdout_psnr_after
+          st.Gaussian.seconds];
+        VPart { p with gauss = Some g }
     | "gaussian_lowpoly" ->
         let g = need_gauss () in
         let (lo, hi) = Gaussian.bbox g in
         let diag = Math.len (Math.sub hi lo) in
         let cell = kwnum kwargs "cell" (diag /. 72.) in
         let iso = kwnum kwargs "iso" 0. in
-        let (m, f, chk, iso_used) = Gaussian.lowpoly g ~cell ~iso in
+        let (m, f, before, chk, iso_used) =
+          Gaussian.lowpoly g ~cell ~iso in
         scene.log <- scene.log @ [Printf.sprintf
-          "gaussian_lowpoly: cell=%g iso=%g %s" cell iso_used
+          "gaussian_lowpoly: cell=%g iso=%g before[%s] after[%s]"
+          cell iso_used (Gaussian.check_string before)
           (Gaussian.check_string chk)];
         (* register the clay field so sculpt inherits this
            cell (P0-A) and zero-strength stays identity *)
@@ -5411,10 +5524,13 @@ and call name (args, kwargs) : value =
       (VPart _ as part) :: rest ->
       apply_pipe op part (rest, kwargs)
   | ("gaussian" | "gaussian_save" | "gaussian_preview"
-     | "gaussian_lowpoly" as op), (VPart _ as part) :: rest ->
+     | "gaussian_lowpoly" | "gaussian_follow"
+     | "gaussian_optimize" as op),
+      (VPart _ as part) :: rest ->
       apply_pipe op part (rest, kwargs)
   | ("gaussian" | "gaussian_save" | "gaussian_preview"
-     | "gaussian_lowpoly" as op), _ ->
+     | "gaussian_lowpoly" | "gaussian_follow"
+     | "gaussian_optimize" as op), _ ->
       failwith (Printf.sprintf
         "%s: %s: missing mesh argument 'part' (use part | %s(...))"
         (pos_str !call_at) op op)
@@ -8565,7 +8681,9 @@ and apply_pipe op v (args, kwargs) : value =
       rig_fail "bind: needs a part that is not empty and a skeleton: part | bind(pose(rig, ...))"
   | ("sculpt" | "carve" as op), _ -> clay_apply op p args kwargs
   | ("gaussian" | "gaussian_save" | "gaussian_preview"
-     | "gaussian_lowpoly" as op), _ -> gauss_apply op p args kwargs
+     | "gaussian_lowpoly" | "gaussian_follow"
+     | "gaussian_optimize" as op), _ ->
+      gauss_apply op p args kwargs
   | "heightmap", _ -> heightmap_apply p args kwargs
   | "texture", _ -> texture_apply p args kwargs
   | "clay", _ ->
