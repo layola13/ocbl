@@ -71,7 +71,7 @@ def tube(points, radii, seg=14, squash_y=0.7):
 CAP_C = np.array([0, -0.042, 0.062])
 # R x/y enlarged ~2% so the harder crown/side taper below
 # keeps the same silhouette without scalp poking through
-CAP_R = np.array([0.0905, 0.1035, 0.104])  # shrink poked scalp spots through crown
+CAP_R = np.array([0.0905, 0.1035, 0.100])  # z 0.104->0.100 night 20: follow forehead-vert crown press, hair top 0.852->0.824W, no scalp poke in render
 
 def hairline_z(d):
     # hairline by azimuth: front high, sides above ear, back low.
@@ -404,12 +404,12 @@ def main():
     setp("forehead-trans", 0.1)
     setp("cheek-bones", -0.65); setp("cheek-volume", -0.25)  # bizyg 0.44W->76 0.428 half
     setp("chin-width", -0.35); setp("chin-triangle", 0.0)  # rounder chin tip (was pointed: 0.079W wide within 10mm)
-    setp("chin-prominent", -0.30); setp("chin-height", -0.35); setp("forehead-temple", -0.2)  # chin-height was +0.15 lengthening lower third
+    setp("chin-prominent", -0.30); setp("chin-height", -0.45); setp("forehead-temple", -0.2)  # was +0.15 lengthening lower third; -0.45 unblocked by robust lip estimator night 20 (-0.55 truly opens upper lip)
     setp("head-oval", 0.38); setp("neck-scale-horiz", -0.35)  # neck slimmer
     setp("head-scale-vert", 0.10); setp("head-scale-horiz", -0.30)  # H/W vs 76 1.358
     setp("head-round", 0.05); setp("head-fat", -0.20)  # jaw soften: round/fat widened jaw band
     setp("chin-bones", -0.75)  # narrower jaw
-    setp("chin-jaw-drop", -0.55); setp("forehead-scale-vert", -0.15)
+    setp("chin-jaw-drop", -0.55); setp("forehead-scale-vert", -0.35)  # night 20 crown press: skin top 0.833->0.803W above pupil (-0.55 broke lip_lower)
     setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)  # fuller lips, heights stay 76
     setp("mouth-upperlip-volume", 0.55); setp("mouth-lowerlip-volume", 0.35)
     # baseline nose weights frozen (fit path unstable: any

@@ -236,6 +236,10 @@ def main():
     # ---- midline profile: nose, mouth, chin-neck from one scan ----
     zs, ys = F.profile(-0.85 * W, 0.45 * W, 0.006 * W, rad=0)
     zs, ys = zs / W, ys / W
+    # samples far behind the face plane are holes (open mouth /
+    # eye aperture showing the back of the head), not profile:
+    # mask them before smoothing or they fake a giant lip recess
+    ys = np.where(ys > np.nanmin(ys) + 0.25, np.nan, ys)
     ok = ~np.isnan(ys)  # smooth (5-tap) so voxel steps do not fake peaks/kinks
     if ok.sum() > 9:
         ker = np.ones(3) / 3
@@ -261,15 +265,38 @@ def main():
 
     tz = lm['nose_tip_z']
     if not a.landmarks:
-        # lip seam = deepest sane profile recess below subnasale
-        m = (zs >= tz - 0.175) & (zs <= tz - 0.125) & ~np.isnan(ys) \
-            & (ys < np.nanmin(ys) + 0.25)
-        if m.sum() > 5:
-            idx = np.where(m)[0]
-            near = idx[ys[idx] > ys[m].max() - 0.002]  # seam plateau centre
-            i = int(near[len(near) // 2])
-            if i not in (idx[0], idx[-1]):
-                lm['mouth_z'] = float(zs[i])
+        # Lip seam = profile recess (local y maximum) flanked by
+        # front lip peaks (local y minima) on both sides.  Search a
+        # wide window anchored on the measured-76 mouth position
+        # (tz-0.149) and score by recess prominence minus distance
+        # from the anchor, so white-model parameters that move the
+        # mouth (chin-height, head-scale-vert, ...) do not push the
+        # seam out of a narrow fixed window and fake a lip failure.
+        # The old tz-0.175..tz-0.125 window rejected the seam at its
+        # edge and left mouth_z at the default, breaking every lip
+        # check downstream.
+        expect = tz - 0.149
+        best = None
+        for i in range(1, len(zs) - 1):
+            if not (tz - 0.24 <= zs[i] <= tz - 0.08) or np.isnan(ys[i]) \
+                    or ys[i] > np.nanmin(ys) + 0.25:
+                continue  # behind the face plane = hole/back of head
+            if ys[i] < ys[i - 1] or ys[i] < ys[i + 1]:
+                continue  # not a recess (plateau tops allowed)
+            up = [ys[j] for j in range(i + 1, len(zs))
+                  if zs[j] <= zs[i] + 0.07 and not np.isnan(ys[j])]
+            lo = [ys[j] for j in range(i - 1, -1, -1)
+                  if zs[j] >= zs[i] - 0.08 and not np.isnan(ys[j])]
+            if not up or not lo:
+                continue
+            prom = min(ys[i] - min(up), ys[i] - min(lo))
+            if prom < 0.004:
+                continue  # no real lip peaks flanking this recess
+            score = prom - 0.35 * abs(zs[i] - expect)
+            if best is None or score > best[0]:
+                best = (score, i)
+        if best is not None:
+            lm['mouth_z'] = float(zs[best[1]])
     tip_z, tip_y = peak(tz - 0.06, tz + 0.06, allow_edge=True)
     # subnasale = steepest profile retreat below the tip (nose underside)
     _m = (zs >= tz - 0.07) & (zs <= tz - 0.02) & ~np.isnan(ys)
@@ -343,13 +370,15 @@ def main():
         idx = np.where(m)[0]
         if z0 > z1:
             idx = idx[::-1]
+        seam_y0 = prof_at(mz)
         for k in range(1, len(idx) - 1):
             i = idx[k]
-            if ys[i] <= ys[i - 1] and ys[i] <= ys[i + 1]:
+            if ys[i] <= ys[i - 1] and ys[i] <= ys[i + 1] and \
+                    (seam_y0 is None or seam_y0 - ys[i] > 0.003):
                 return float(zs[i]), float(ys[i])
         return peak(min(z0, z1), max(z0, z1))
-    up_z, up_y = lip_peak(mz + 0.005, mz + 0.055)
-    lo_z, lo_y = lip_peak(mz - 0.005, mz - 0.07)
+    up_z, up_y = lip_peak(mz + 0.005, mz + 0.075)
+    lo_z, lo_y = lip_peak(mz - 0.005, mz - 0.09)
     if None in (up_y, lo_y) or up_z <= lo_z:
         add('lip_closure_recess', None, '>0.002', True, note='lip peaks not found')
     else:

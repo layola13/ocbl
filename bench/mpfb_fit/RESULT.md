@@ -549,3 +549,38 @@ skin IoU, eye/brow measured errors, plaster sheet.
   side plaster, face still longish vs 76 thirds, ponytail
   slab, nape/jaw skin flap spikes; not at 95 gate, not
   complete.
+
+## 2026-12-29 night 20: robust lip estimator, crown press, shorter chin
+- Measured first vs 76 thirds (chin 0.698W below pupil, crown
+  0.660W above): chin 0.790W below pupil, skin top 0.833W
+  above, hair top 0.851W -- skull itself long, not just cap
+  (hair top only 2.8mm over skin).
+- validate_morph.py lip estimator made robust: seam = profile
+  recess flanked by lip peaks, wide window tz-0.24..tz-0.08
+  scored by prominence minus distance from the 76 anchor
+  tz-0.149 (old narrow window rejected a moved seam at its
+  edge and faked lip failures); hole samples behind the face
+  plane masked before smoothing (open mouth faked a 1.19W
+  recess); lip peak windows widened with prominence floor.
+  Character still 0 warn at anchor W 0.1504; iter20 control
+  still chin_neck_fusion_warn=1.
+- White-model params only (no sculpt/CSG), bisected, frozen
+  out of DIFF: forehead-scale-vert -0.15 -> -0.35 (skin top
+  0.833 -> 0.803W above pupil), chin-height -0.35 -> -0.45
+  (chin 0.790 -> 0.785W below pupil; previously blocked by
+  the fragile estimator). Reverted, recorded: chin-height
+  -0.55 truly opens the upper lip at midline (hole in
+  profile), forehead-scale-vert -0.55 and head-scale-vert
+  0.05 flip lip_lower_height to 0.108, head-scale-vert 0.0
+  breaks lip + chin detection, chin-jaw-drop -0.80 no-op.
+- Hair assembly follows the pressed crown: CAP_R z
+  0.104 -> 0.100, hair top 0.852 -> 0.824W above pupil
+  (~3mm over skin), no scalp poke in plaster/diffuse.
+- Validator 0 warn at anchor W 0.1504. IoU train 0.7969 /
+  holdout 0.8039 (shorter skull trades silhouette IoU for
+  76 thirds). Plaster four views + diffuse personally
+  viewed: crown lower, forehead shorter, no fringe.
+- Residuals: crown silhouette still somewhat beanie-like,
+  face still longish vs 76 thirds (chin 0.785 vs 0.698W),
+  ponytail slab, nape/jaw skin flap spikes, side panel disc
+  in side plaster; not at 95 gate, not complete.
