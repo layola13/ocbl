@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ocbl/face-ai-api.schema.json",
+  "title": "ocbl face() AI parameters",
+  "description": "AI调参生成人头:全参数可选,缺省=76项实测默认值(head_w=0.18m)。单位米(mouth_arc无量纲)。坐标:x左右,z高,y深,脸朝-y,原点头中心。硬约束:眼球凸球+眼眶眼睑包覆只露虹膜、鼻孔镜像、鼻/嘴逐项实测、下巴颈部禁止融合(chin_neck_fusion_warn)。校验+生成:python3 examples/face_ai.py params.json -o head.pipe && ./bob eval --out head.obj head.pipe",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "head_w": {
+      "type": "number",
+      "default": 0.18,
+      "minimum": 0.12,
+      "maximum": 0.26,
+      "description": "[head] 头宽(双颞最大宽),全表归一化基准W | head width, normalisation basis W. unit=m, default/head_w=1.000W. MPFB analogue: head/head-scale-horiz"
+    },
+    "head_h": {
+      "type": "number",
+      "default": 0.24444,
+      "minimum": 0.16,
+      "maximum": 0.34,
+      "description": "[head] 头高(颏下至头顶),默认1.358W | head height, default 1.358W. unit=m, default/head_w=1.358W. MPFB analogue: head/head-scale-vert"
+    },
+    "head_d": {
+      "type": "number",
+      "default": 0.22392,
+      "minimum": 0.16,
+      "maximum": 0.32,
+      "description": "[head] 头深(眉间至枕后),默认1.244W | head depth glabella-occiput, 1.244W. unit=m, default/head_w=1.244W. MPFB analogue: head/head-scale-depth"
+    },
+    "eye_spacing": {
+      "type": "number",
+      "default": 0.07416,
+      "minimum": 0.054,
+      "maximum": 0.09,
+      "description": "[eyes] 瞳距IPD,默认0.412W,硬界0.30-0.50W | interpupillary distance, 0.412W. unit=m, default/head_w=0.412W. MPFB analogue: eyes/eye-spacing"
+    },
+    "eye_w": {
+      "type": "number",
+      "default": 0.03258,
+      "minimum": 0.0234,
+      "maximum": 0.0432,
+      "description": "[eyes] 单眼宽,默认0.181W,硬界0.13-0.24W | single eye width, 0.181W. unit=m, default/head_w=0.181W. MPFB analogue: eyes/eye-size"
+    },
+    "eye_h": {
+      "type": "number",
+      "default": 0.01188,
+      "minimum": 0.006,
+      "maximum": 0.02,
+      "description": "[eyes] 眼裂高,默认0.066W | eye opening height, 0.066W. unit=m, default/head_w=0.066W. MPFB analogue: eyes/eye-height"
+    },
+    "eye_depth": {
+      "type": "number",
+      "default": 0.01404,
+      "minimum": 0.004,
+      "maximum": 0.026,
+      "description": "[eyes] 眼窝深(眉弓至角膜),默认0.078W;眼球须凸出不得凹陷 | socket depth brow-to-cornea, 0.078W; eyeball stays convex. unit=m, default/head_w=0.078W. MPFB analogue: eyes/eye-socket-depth"
+    },
+    "eye_z": {
+      "type": "number",
+      "default": 0.00324,
+      "minimum": -0.02,
+      "maximum": 0.03,
+      "description": "[eyes] 瞳孔中心z(头中心系,+上),默认+0.018W | pupil centre z rel head centre. unit=m, default/head_w=0.018W. MPFB analogue: eyes/eye-height-pos"
+    },
+    "brow_h": {
+      "type": "number",
+      "default": 0.0044,
+      "minimum": 0.001,
+      "maximum": 0.012,
+      "description": "[brows] 眉厚(未实测,软先验);眉长=1.72*eye_w,眉在瞳上0.117W | brow thickness (soft prior). unit=m, default/head_w=0.024W. MPFB analogue: eyebrows/brow-thickness"
+    },
+    "nose_len": {
+      "type": "number",
+      "default": 0.05076,
+      "minimum": 0.035,
+      "maximum": 0.075,
+      "description": "[nose] 瞳至鼻底长,默认0.282W(眉间至鼻底0.389W) | pupil-to-nose-base length, 0.282W. unit=m, default/head_w=0.282W. MPFB analogue: nose/nose-length"
+    },
+    "nose_h": {
+      "type": "number",
+      "default": 0.01584,
+      "minimum": 0.004,
+      "maximum": 0.03,
+      "description": "[nose] 鼻尖突出量,默认0.088W;鼻尖角105.7度 | nose protrusion, 0.088W. unit=m, default/head_w=0.088W. MPFB analogue: nose/nose-protrusion"
+    },
+    "nose_w": {
+      "type": "number",
+      "default": 0.03546,
+      "minimum": 0.0252,
+      "maximum": 0.0468,
+      "description": "[nose] 鼻宽(双翼),默认0.197W,硬界0.14-0.26W;鼻孔镜像对称 | nose width alae, 0.197W; nostrils mirrored. unit=m, default/head_w=0.197W. MPFB analogue: nose/nose-width"
+    },
+    "mouth_w": {
+      "type": "number",
+      "default": 0.05976,
+      "minimum": 0.045,
+      "maximum": 0.0756,
+      "description": "[mouth] 口宽,默认0.332W,硬界0.25-0.42W | mouth width, 0.332W. unit=m, default/head_w=0.332W. MPFB analogue: mouth/mouth-width"
+    },
+    "mouth_arc": {
+      "type": "number",
+      "default": 0.25,
+      "minimum": -1,
+      "maximum": 1,
+      "description": "[mouth] 口角弧度(正=上扬微笑,负=下垂,未实测软先验) | mouth corner arc, + smile / - frown. unit=1, default/head_w=1.389W. MPFB analogue: expression/mouth-smile"
+    },
+    "mouth_depth": {
+      "type": "number",
+      "default": 0.00936,
+      "minimum": 0.002,
+      "maximum": 0.02,
+      "description": "[mouth] 上唇高/唇深,默认0.052W(下唇0.067W) | upper lip height, 0.052W. unit=m, default/head_w=0.052W. MPFB analogue: mouth/lip-thickness"
+    },
+    "mouth_z": {
+      "type": "number",
+      "default": -0.07272,
+      "minimum": -0.11,
+      "maximum": -0.04,
+      "description": "[mouth] 口中心z,默认-0.404W;人中0.088W | mouth centre z, -0.404W. unit=m, default/head_w=-0.404W. MPFB analogue: mouth/mouth-height-pos"
+    },
+    "ear_h": {
+      "type": "number",
+      "default": 0.0522,
+      "minimum": 0.0378,
+      "maximum": 0.0666,
+      "description": "[ears] 耳长,默认0.290W,硬界0.21-0.37W | ear length, 0.290W. unit=m, default/head_w=0.290W. MPFB analogue: ears/ear-size"
+    },
+    "ear_w": {
+      "type": "number",
+      "default": 0.01638,
+      "minimum": 0.008,
+      "maximum": 0.028,
+      "description": "[ears] 耳宽,默认0.091W | ear width, 0.091W. unit=m, default/head_w=0.091W. MPFB analogue: ears/ear-width"
+    },
+    "ear_z": {
+      "type": "number",
+      "default": -0.03168,
+      "minimum": -0.07,
+      "maximum": 0.01,
+      "description": "[ears] 耳中心z,默认-0.176W(耳顶瞳下0.049W,禁用耳顶齐眉规则) | ear centre z, -0.176W measured. unit=m, default/head_w=-0.176W. MPFB analogue: ears/ear-height-pos"
+    },
+    "cheek_w": {
+      "type": "number",
+      "default": 0.01584,
+      "minimum": 0,
+      "maximum": 0.03,
+      "description": "[cheeks] 颧突量,颧宽默认0.855W | cheekbone protrusion, bizygomatic 0.855W. unit=m, default/head_w=0.088W. MPFB analogue: cheeks/cheekbone"
+    },
+    "chin_h": {
+      "type": "number",
+      "default": 0.01872,
+      "minimum": 0.006,
+      "maximum": 0.04,
+      "description": "[chin] 颏高半量,全颏高0.207W;下巴颈部禁止融合 | chin half-height, full 0.207W; chin-neck must not fuse. unit=m, default/head_w=0.104W. MPFB analogue: chin/chin-height"
+    },
+    "hair_h": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 0.08,
+      "description": "[hair] 发高(0=无发),未实测软先验 | hair height, 0 = none. unit=m, default/head_w=0.000W. MPFB analogue: hair/hair-volume"
+    },
+    "neck_r": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 0.09,
+      "description": "[neck] 颈半径(0=无颈;启用实测0.318W,颈宽0.637W);过大触发下巴颈融合报警 | neck radius, 0 = none, measured 0.318W. unit=m, default/head_w=0.000W. MPFB analogue: neck/neck-width"
+    },
+    "k": {
+      "type": "number",
+      "default": 0.004,
+      "minimum": 0.0005,
+      "maximum": 0.012,
+      "description": "[blend] smin/smax平滑半径,小k只局部软化,不得吃掉眼眶/下颌线 | smooth-union radius, keep small. unit=m, default/head_w=0.022W. MPFB analogue: -"
+    },
+    "cell": {
+      "type": "number",
+      "default": 0.003,
+      "minimum": 0.001,
+      "maximum": 0.008,
+      "description": "[mesh] 体素格距,越小越细越慢;唇缝细节需<=0.0022 | voxel cell, smaller = finer/slower. unit=m, default/head_w=0.017W. MPFB analogue: -"
+    },
+    "at": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3,
+      "default": [
+        0,
+        0,
+        0
+      ],
+      "description": "[placement] 头中心位置[x,y,z]米,脸朝-y,z上 | head centre metres, face toward -y, z up"
+    }
+  }
+}
