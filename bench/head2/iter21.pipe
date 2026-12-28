@@ -1,0 +1,4 @@
+a = load("iter17.obj") | remesh(0.003)
+b = a | face(head_w=0.165, head_h=0.224, head_d=0.205, eye_spacing=0.068, eye_w=0.0299, eye_h=0.0109, eye_depth=0.0129, eye_z=0.003, nose_len=0.0465, nose_h=0.006, nose_w=0.0325, mouth_w=0.0548, mouth_depth=0.008, mouth_z=-0.0667, ear_h=0.0479, ear_w=0.015, ear_z=-0.029, at=(0,-0.016,0.042), k=0.002, cell=0.0022)
+c = b | multiview("views/views_aligned.json", steps=40, align=false)
+d = c | mv_score("views/views_aligned.json", shade=true, regions="lm21.json", overlay="iter21_ov.png")

@@ -1,0 +1,3 @@
+a = load("../../assets/mpfb/base_head.obj")
+b = a | morph(dir="../../assets/mpfb/targets", weights="asian-female-young=0.5", scale=1.0, at=(0,0.04,-0.715))
+d = b | mv_score("views/views_aligned.json", shade=true, regions="lm21.json", overlay="morph21_ov.png")

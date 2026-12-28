@@ -70,3 +70,36 @@ calibre artefact, recorded in docs.
 Extended constraint checklist + coordinate/provenance/
 hard-alarm/soft-L/acceptance: docs/head-constraints.md.
 Files: iter20.pipe, lm20.json, iter20.png, score20.pipe.
+
+## iter21 (2026-12-28, eye socket/lids + nose/mouth + chin-neck alarm + MPFB morph)
+CSG face: orbital socket depression (0.60/0.38 eye_w),
+brow ridge on surface, infraorbital rim, eyelid shell
+wrapping convex eyeball, almond aperture, ball hard-
+union last. Nose bridge sphere chain (curvature),
+columella, philtrum ridges, mouth-corner dimples,
+upper/lower lip heights 0.050/0.066W vs 0.052/0.067.
+Measured (measure21.py): alae mirror RMS 0.41mm,
+nostrils -0.1209/-0.1205, lip closure recess 4.09mm,
+philtrum 0.088W, nose protrusion 0.043W vs 0.088,
+tip angle 134 vs 105.7, nasolabial 176 vs 122 (profile
+calibre: base column dominates), E-line -0.115/-0.082
+vs -0.022/-0.014. NOT met, recorded.
+chin_neck_fusion_warn detector: iter20 recess -8.1mm
+angle 173 warn=true (triggered as required); iter21
+recess +52.7mm warn=false but over-deep (plaster throat
+hole, goggle rings) - detector passes, anatomy does not.
+IoU train 0.8936 / holdout 0.8698 (iter20 0.8961/0.8707,
+slight drop). Jev separate: expected ~76.5/100, NOT 95.
+Bugs fixed: views light added, frontal selection cos(yaw)
+(not abs(sin), was picking back -179.75), landmark eye
+spacing 64px->40px calibre, sculpt grid limit 2M->8M
+(cell 2.2mm), Astra perf 0a94c95 bbox_lb2 audited+merged,
+C kernels compiled once in build.sh (build 343s->95s
+measured before CPU throttle).
+MPFB morph (user order, CC0 data): assets/mpfb base head
+5030 verts + 300 face targets, src/morph.ml evaluator,
+pipe morph(weights=...). Head-only IoU 0.346 vs bust
+masks, composite 0.684/0.701, alignment unfitted, eye
+sockets without eyeballs. Real anatomy face in plaster.
+Next: morph alignment/fit to 76 + IoU, eyeballs in
+sockets, GNM deferred.
