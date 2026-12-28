@@ -57,20 +57,96 @@ def tube(points, radii, seg=14):
 
 def hair_cap():
     # scalp shell: ellipsoid section, hairline above brow, down the back
-    c = np.array([0, 0.016, 0.045]); rad = np.array([0.079, 0.092, 0.100])
+    c = np.array([0, 0.0, 0.048]); rad = np.array([0.083, 0.105, 0.103])
     V, F, grid = [], [], {}
     for j, phi in enumerate(np.linspace(0, np.pi, 25)):       # phi from top
         for i, th in enumerate(np.linspace(0, 2 * np.pi, 33)[:-1]):
             d = np.array([np.sin(phi) * np.cos(th), np.sin(phi) * np.sin(th), np.cos(phi)])
             p = c + rad * d
-            # keep: above hairline in front (y<0), full cover at back
-            if p[2] > 0.088 - 0.75 * max(0.0, p[1]) or p[1] > 0.055:
+            # hairline by azimuth: front high, sides above ear, back low
+            yd = d[1]  # -1 front .. +1 back
+            zmin = 0.045 - 0.03 * yd - 0.055 * max(0.0, yd) ** 2
+            if p[2] > zmin:
                 grid[(j, i)] = len(V); V.append(p)
     for (j, i), a in list(grid.items()):
         quad = [grid.get((j, i)), grid.get((j, (i + 1) % 32)),
                 grid.get((j + 1, (i + 1) % 32)), grid.get((j + 1, i))]
         if all(q is not None for q in quad): F.append(quad)
     return np.array(V), F
+
+def lid_shell(c, r):
+    """Eyelid shell wrapping eyeball: skin-colour partial sphere
+    r*1.07 keeping top/bottom caps, almond aperture |z|<0.42r."""
+    V, F, grid = [], [], {}
+    seg, rings = 28, 18
+    for j in range(rings + 1):
+        phi = np.pi * j / rings            # from front pole (-y)
+        for i in range(seg):
+            th = 2 * np.pi * i / seg
+            d = np.array([np.sin(phi) * np.cos(th), -np.cos(phi),
+                          np.sin(phi) * np.sin(th)])
+            if abs(d[2]) > 0.38 and d[1] < 0.35:
+                grid[(j, i)] = len(V); V.append(c + r * 0.99 * d)
+    for (j, i), a in list(grid.items()):
+        quad = [grid.get((j, i)), grid.get((j, (i + 1) % seg)),
+                grid.get((j + 1, (i + 1) % seg)), grid.get((j + 1, i))]
+        if all(q is not None for q in quad): F.append(quad)
+    return np.array(V), F
+
+def measure_face(out, W=0.1504):
+    """Measured-76 nose/mouth items from mesh (W units)."""
+    def front(x0, x1, z0, z1):
+        m = (np.abs(out[:, 0]) >= x0) & (np.abs(out[:, 0]) <= x1) & \
+            (out[:, 2] >= z0) & (out[:, 2] <= z1)
+        return float(out[m, 1].min()) if m.sum() > 2 else None
+    tipm = (np.abs(out[:, 0]) < 0.01) & (out[:, 2] > -0.06) & (out[:, 2] < 0.01)
+    ti = np.argmin(out[tipm, 1]); tip = out[tipm][ti]
+    tz, ty = float(tip[2]), float(tip[1])
+    sub_y = front(0, 0.006, tz - 0.012, tz - 0.006)
+    bridge_y = front(0, 0.006, tz + 0.024, tz + 0.030)
+    lip_y = front(0, 0.006, tz - 0.034, tz - 0.026)
+    def ang(a, b, c):
+        u, w = np.array(a) - b, np.array(c) - b
+        return float(np.degrees(np.arccos(np.clip(
+            u @ w / np.linalg.norm(u) / np.linalg.norm(w), -1, 1))))
+    m = (out[:, 1] < ty + 0.022) & (np.abs(out[:, 2] - tz) < 0.016)
+    width = float(out[m, 0].max() - out[m, 0].min()) / W if m.sum() > 4 else 0
+    nost = front(0.004, 0.010, tz - 0.010, tz - 0.004)
+    ala = front(0.012, 0.018, tz - 0.008, tz - 0.002)
+    return dict(
+        protrusion=(sub_y - ty) / W if sub_y else 0,
+        tip_angle=ang((bridge_y, tz + 0.027), (ty, tz), (sub_y, tz - 0.009))
+        if bridge_y and sub_y else 180,
+        nasolabial=ang((ty, tz), (sub_y, tz - 0.009), (lip_y, tz - 0.030))
+        if sub_y and lip_y else 180,
+        width=width,
+        nostril_dep=(nost - ala) / W if nost and ala else -0.03,
+        lip_recess=_lip_recess(out, tz, W),
+        lip_upper=_lip_heights(out, tz, W)[0],
+        lip_lower=_lip_heights(out, tz, W)[1])
+
+def _lip_recess(out, tz, W):
+    def prof(z0, z1, fn):
+        m = (np.abs(out[:, 0]) < 0.005) & (out[:, 1] < -0.095) & (out[:, 1] > -0.12) & (out[:, 2] > tz + z0) & (out[:, 2] < tz + z1)
+        return fn(out[m, 1]) if m.sum() > 2 else None
+    up = prof(-0.032, -0.020, np.min); seam = prof(-0.042, -0.034, np.max)
+    lo = prof(-0.052, -0.040, np.min)
+    if None in (up, seam, lo): return -0.03
+    return float(seam - max(up, lo)) / W
+
+def _lip_heights(out, tz, W):
+    # midline front profile in 2mm bins rel. nose tip
+    zs = np.arange(-0.060, -0.010, 0.002); ys = []
+    for z in zs:
+        m = (np.abs(out[:, 0]) < 0.004) & (out[:, 1] < -0.09) & \
+            (np.abs(out[:, 2] - (tz + z)) < 0.0015)
+        ys.append(out[m, 1].min() if m.sum() > 1 else np.nan)
+    ys = np.array(ys); ok = ~np.isnan(ys); ys = np.where(ok, ys, -0.12)
+    if ok.sum() < 10: return 0.13, 0.03
+    seam_i = 10 + int(np.argmax(ys[10:17]))       # recess below nose
+    up_i = int(np.nanargmin(ys[max(0, seam_i - 8):seam_i])) + max(0, seam_i - 8)
+    lo_i = seam_i + 1 + int(np.nanargmin(ys[seam_i + 1:seam_i + 9]))
+    return (2 * (zs[up_i] - zs[seam_i]) / W, 2 * (zs[seam_i] - zs[lo_i]) / W)
 
 def main():
     V, F, idx = fr.load_base()
@@ -106,7 +182,10 @@ def main():
         if name in pname: p[pname.index(name)] = w; print("set", name, w)
     setp(f"{CFG['race']}-{CFG['sex']}-{CFG['age']}", 1.0)
     setp("nose-scale-vert", CFG["nose_height"])       # nose height
-    setp("mouth-scale-vert", CFG["mouth"])            # mouth
+    setp("mouth-scale-vert", -0.2)   # lip heights vs 76
+    setp("mouth-upperlip-height", -0.5)
+    setp("eyebrows-trans", 1.0)   # brow ridge forward: socket depth
+    setp("forehead-trans", 0.3)
     def loss(p):
         out = build(p)
         # measured-76 penalty: head width (temple band) vs 0.1504 m anchor
@@ -120,7 +199,7 @@ def main():
            "head-rectangular", "head-oval", "head-round", "head-triangular",
            "head-invertedtriangular")
     face = [i for i, n in enumerate(pname) if (n.split("-")[0] in
-            ("nose", "mouth", "chin", "head", "forehead", "cheek", "l", "r")
+            ("nose", "chin", "head", "cheek", "l", "r")
             or "young" in n) and not n.startswith(ban)]
     for step in (0.25, 0.125, 0.0625):
         for _ in range(2):
@@ -136,20 +215,55 @@ def main():
                     if l < best - 1e-5: p, best, improved = q, l, True
             print(f"diff step {step} loss {best:.4f} IoU {iou(build(p)):.4f}")
             if not improved: break
+    # 2b) nose/mouth parameter fit vs measured-76 item by item
+    # (DIFF = parameter tuning only, no clay sculpting)
+    TGT = dict(protrusion=MEAS["side_nose_protrusion"]["rel"],
+               tip_angle=105.714, nasolabial=121.961,
+               width=MEAS["front_nose_width_alare"]["rel"], nostril_dep=0.01)
+    def nose_loss(p):
+        mf = measure_face(build(p))
+        e = ((mf["protrusion"] - TGT["protrusion"]) / 0.02) ** 2 \
+            + ((mf["width"] - TGT["width"]) / 0.03) ** 2 \
+            + ((mf["tip_angle"] - TGT["tip_angle"]) / 15) ** 2 \
+            + ((mf["nasolabial"] - TGT["nasolabial"]) / 15) ** 2 \
+            + (max(0.0, TGT["nostril_dep"] - mf["nostril_dep"]) / 0.01) ** 2 \
+            + (max(0.0, 0.012 - mf["lip_recess"]) / 0.008) ** 2 \
+
+        return e + 2.0 * (1 - iou(build(p))), mf
+    nl, mf = nose_loss(p); print("nose before", {k: round(v, 3) for k, v in mf.items()}, round(nl, 3))
+    nose_i = [i for i, n in enumerate(pname)
+              if n.split("-")[0] in ("nose", "mouth")
+              and n not in ("mouth-scale-vert", "mouth-upperlip-height")]
+    for step in (0.25, 0.125, 0.0625):
+        for i in nose_i:
+            for sgn in (step, -step):
+                q = p.copy(); q[i] = np.clip(q[i] + sgn, -1, 1)
+                if q[i] == p[i]: continue
+                l, _ = nose_loss(q)
+                if l < nl - 1e-4: p, nl = q, l
+        print(f"nose step {step} loss {nl:.3f}",
+              {k: round(v, 3) for k, v in measure_face(build(p)).items()})
     skin = build(p)
     print(f"FINAL train IoU {iou(skin):.4f} holdout {iou(skin, True):.4f}")
     # 3) install eyes (+iris), brows, hair ponytail; material groups
-    parts = [("skin", skin, F, CFG["skin"])]
+    # drop MPFB helper geometry (orig idx >= 13380: eye/teeth helpers)
+    keep = np.array(idx) < 13380
+    remap = -np.ones(len(skin), int); remap[keep] = np.arange(keep.sum())
+    skinF = [[int(remap[i]) for i in f] for f in F if all(keep[i] for i in f)]
+    parts = [("skin", skin[keep], skinF, CFG["skin"])]
     W = 0.1504
     sc, ty, tz = float(p[P]), float(p[P + 1]), float(p[P + 2])
     def xf(v):  # base frame -> fitted frame
         v = np.asarray(v, float) * sc; v[1] += ty; v[2] += tz; return v
     for side in (1, -1):
-        c = xf([side * MEAS["front_ipd"]["rel"] * W / 2, -0.129, 0.038])
-        ev, ef = sphere(c, 0.01495 * sc)
+        # eyeball forward + up for gaze; lid shell wraps it
+        c = xf([side * MEAS["front_ipd"]["rel"] * W / 2, -0.122, 0.044])
+        ev, ef = sphere(c, 0.0125 * sc)
         parts.append(("eye_white", ev, ef, (0.96, 0.95, 0.93)))
+        lv, lf = lid_shell(c, 0.0125 * sc)
+        parts.append(("lid", lv, lf, CFG["skin"]))
         bv, bf = sphere(xf([side * 0.062 * W + side * 0.155 * W / 2,
-                            -0.140, 0.038 + MEAS["front_brow_height_to_pupil_R"]["rel"] * W]),
+                            -0.140, 0.044 + MEAS["front_brow_height_to_pupil_R"]["rel"] * W]),
                         0.5 * MEAS["front_brow_length_R"]["rel"] * W * sc,
                         squash=(1, 0.10, 0.16))
         parts.append(("brow", bv, bf, CFG["brow"]))

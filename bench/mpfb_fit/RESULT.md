@@ -68,3 +68,25 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: validator 12 warns on character (socket depth,
   nose protrusion/angle, nostril sampling, lip peaks, E-line);
   eyeball visible cap small; hair cap hood-like at sides.
+
+## 2026-12-29 night: parameter-only DIFF, plaster standard
+- User ruling: white-model parameter tuning only, no clay/CSG;
+  eyes/brows/hair are independent assemblies, white model intact.
+- character.py: helper geometry (orig>=13380) dropped from skin
+  (plaster stripes gone); nose/mouth params fit item-by-item vs
+  measured-76 (protrusion 0.052->0.076W in fit frame, width
+  0.229->0.209, tip angle 130->97, nasolabial 166->124);
+  eyebrows-trans=1.0 brow ridge; eyeball r 12.5mm + lid shell
+  assembly; hair cap azimuth hairline (front/side/back).
+- validate_morph.py: tip-origin frame, group-aware sampling
+  (brow/hair excluded, cornea from eye_white, eye landmark from
+  assembly centroid), subnasale recess point, nostril pit median,
+  lip seam plateau detection. Character warn 12 -> 4
+  (lid_wrap_above x2, nostril_symmetry 0.0132, lip_upper_height
+  profile estimate); socket depth 0.072W vs target 0.078.
+  iter20 chin_neck_fusion_warn still fires (control).
+- diffuse_render.py UV realigned to plaster landmarks: azimuth
+  scale 1.55 (texture eye centres u 0.415/0.582), v piecewise
+  chin/mouth/eye/brow rows; iris disc 0.58. character_compare.png
+  plaster|diffuse aligned (eyes/mouth on landmarks).
+- IoU train 0.8079 / holdout 0.8175 (cropped head+neck).

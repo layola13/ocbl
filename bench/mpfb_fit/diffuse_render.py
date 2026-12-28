@@ -58,10 +58,14 @@ def load_groups(path):
     return parts
 
 def uv_of(V):
-    # fitted frame: eye z~0.018 (0.038*1.05-0.02), chin z~-0.088
+    # aligned to plaster landmarks (2026-12-29): texture eye centres
+    # u=0.415/0.582 at mesh x=+-0.031 -> azimuth scale 1.55; v piecewise
+    # through chin/mouth/eye/brow rows measured on diffuse.jpg
     theta = np.arctan2(V[:, 0], -(V[:, 1] - 0.0))
-    u = 0.5 + theta / (2 * np.pi) * 1.33
-    v = 0.59 + 2.72 * (V[:, 2] - 0.018)
+    u = 0.5 + theta / (2 * np.pi) * 1.55
+    zk = np.array([-0.12, -0.09, -0.058, -0.024, 0.023, 0.042, 0.15])
+    vk = np.array([0.22, 0.317, 0.429, 0.50, 0.60, 0.648, 0.95])
+    v = np.interp(V[:, 2], zk, vk)
     return np.stack([np.clip(u, 0, 1), np.clip(v, 0, 1)], 1)
 
 COL = dict(eye_white=(0.96, 0.95, 0.93), iris=(0.16, 0.10, 0.06),
@@ -117,10 +121,10 @@ def render(parts, yaw, W=480, H=600, textured=True):
                            cc[..., None] * V[idx[2]] - cen) / rad
                     r = np.hypot(loc[..., 0], loc[..., 2])
                     xoff = 0.5 if cen[0] > 0 else 0.0
-                    iris = r < 0.46
-                    uu = np.where(iris, xoff + 0.25 + loc[..., 0] / 0.46 * 0.175,
+                    iris = r < 0.58
+                    uu = np.where(iris, xoff + 0.25 + loc[..., 0] / 0.58 * 0.175,
                                   xoff + 0.25 + loc[..., 0] * 0.225)
-                    vv = np.where(iris, 0.295 - loc[..., 2] / 0.46 * 0.175,
+                    vv = np.where(iris, 0.295 - loc[..., 2] / 0.58 * 0.175,
                                   0.745 - loc[..., 2] * 0.225)
                     col = eye_tex[np.clip((vv * EH).astype(int), 0, EH - 1),
                                   np.clip((uu * EW).astype(int), 0, EW - 1)]
