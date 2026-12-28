@@ -145,3 +145,27 @@ skin IoU, eye/brow measured errors, plaster sheet.
 - Residuals: hair cap still smooth helmet (no strands), eyes
   sleepy, jaw-side skin cut spikes at neck, face still longish;
   not at the 95 gate, not complete.
+
+## 2026-12-29 night 4: awake lid, hair strands/fringe, neck spikes, female params
+- Lid upper margin +0.20r -> +0.36r (covers top ~1/5 of iris
+  diameter, was ~1/3 sleepy); fissure 0.81r = 0.070W (76: 0.067W).
+  Lash line follows. Eyes read awake in plaster + diffuse.
+- Hair: procedural strand stripes in diffuse_render (azimuth
+  stripes swept back + fine grain + anisotropic highlight band,
+  render-side only); fringe shell assembly over forehead
+  (wavy lower edge), thinner side locks in front of ears,
+  one ponytail strand over the shoulder visible from front.
+  tube() parallel-transport frame fixes ponytail segment flips.
+- Neck spikes: skin cut faces filtered (side z<-0.095 |x|>0.03,
+  back z<-0.075 y>0); chin centre kept (no sawtooth).
+- Female/face-length params frozen out of DIFF: head-round 0.15,
+  head-fat 0.05, chin-jaw-drop -0.20, forehead-scale-vert -0.15.
+  Wider/shorter head-scale variants tried (vert 0.0/horiz -0.15,
+  vert 0.05/horiz -0.22) dropped IoU and broke validator, reverted
+  to vert 0.10/horiz -0.30.
+- Validator 0 warn at anchor W 0.1504; auto W 0.1607 still
+  1 warn (lip_closure_recess, pre-existing). IoU train 0.8052 /
+  holdout 0.8181 (cropped head+neck).
+- Residuals: hair cap still helmet-like with ribbed stripes,
+  fringe straight-cut, back neck skin flap, face still longish;
+  not at the 95 gate, not complete.

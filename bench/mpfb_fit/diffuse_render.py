@@ -131,6 +131,20 @@ def render(parts, yaw, W=480, H=600, textured=True):
                                   np.clip((uu * EW).astype(int), 0, EW - 1)]
                 elif textured and name == "iris":
                     col = np.full(gx.shape + (3,), [0.05, 0.04, 0.03])
+                elif textured and name == "hair":
+                    # procedural strand stripes along hair flow:
+                    # azimuth stripes swept back + height falloff +
+                    # anisotropic highlight band (no strand geometry)
+                    pos = (a[..., None] * V[idx[0]] + b[..., None] * V[idx[1]] +
+                           cc[..., None] * V[idx[2]])
+                    az = np.arctan2(pos[..., 0], -(pos[..., 1] + 0.04))
+                    stripe = 0.86 + 0.14 * np.sin(az * 55 + pos[..., 2] * 40
+                                                  + 3.0 * np.sin(az * 13 + pos[..., 2] * 25))
+                    fine = 0.95 + 0.05 * np.sin(az * 170 - pos[..., 2] * 90)
+                    band = np.exp(-((pos[..., 2] - 0.085) / 0.045) ** 2) * 0.55
+                    base = np.array(COL["hair"]) * 1.35
+                    col = base * (stripe * fine)[..., None] + band[..., None] * \
+                        np.array([0.30, 0.24, 0.18])
                 elif textured:
                     col = np.full(gx.shape + (3,), COL.get(name, (0.8, 0.8, 0.8)))
                 else:
