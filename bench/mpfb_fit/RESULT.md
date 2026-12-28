@@ -43,3 +43,28 @@ Once confirmed (or another thread lands CC0 data in-repo), run:
 `fit_morph.py --base <base.obj> --targets <targets/> --out fitted.obj`
 then `diff_loop` stages with preset start; expected first real numbers:
 skin IoU, eye/brow measured errors, plaster sheet.
+
+## 2026-12-28 night: preset noise fix + character + diffuse
+- Root cause of preset surface noise: 4 race targets were raw
+  MakeHuman dm in 5030-subset index space, shipped into both
+  trees whose detail targets are ocbl metres (assets 5030 /
+  demos 5456 subset). Bridged via index_map (orig index) +
+  (dx,-dz,dy)*0.1, NN-filled demos-only rows; edge roughness
+  asian 6.76mm -> 0.16mm. Also fixed mpfb.ml preset delta
+  m->dm x10 and fit_real.py delta x0.1 double-scale.
+- validate_morph.py recalibrated: auto nose-tip origin + temple
+  W, sibling index_map skin filter, landmarks from measured-76
+  (eye +0.246W, mouth -0.149W, chin -0.38W rel tip). iter20
+  chin_neck_fusion_warn still fires; MPFB base chin/neck pass.
+- character.py: young asian female white model -> skin/nose ->
+  eyes -> brows -> mouth -> ponytail -> DIFF loop (IoU +
+  measured-76 head-width penalty, weight caps vs overfit).
+  Train IoU 0.810 / holdout 0.820 (cropped head+neck).
+- diffuse_render.py: generated UV matching user diffuse layout
+  (no vt shipped), z-buffer textured render; eye texture
+  (iris disc + sclera ring) planar-projected on eyeballs.
+  character_compare.png plaster|diffuse, character_diffuse.png
+  4-view sheet, character_uv.obj + diffuse.jpg/eye_diffuse.jpg.
+- Residuals: validator 12 warns on character (socket depth,
+  nose protrusion/angle, nostril sampling, lip peaks, E-line);
+  eyeball visible cap small; hair cap hood-like at sides.

@@ -253,9 +253,10 @@ let default_preset_offsets p =
              metres ocbl (x, y-back, z-up) -> dm
              MakeHuman (x, y-up, z-front) *)
           let orig = index_map.(subset) in
-          let d = v3 (w *. t.Morph.delta.(3 * k))
-                     (w *. t.Morph.delta.(3 * k + 2))
-                     (-. (w *. t.Morph.delta.(3 * k + 1))) in
+          (* delta metres -> dm: x10 *)
+          let d = v3 (10. *. w *. t.Morph.delta.(3 * k))
+                     (10. *. w *. t.Morph.delta.(3 * k + 2))
+                     (-10. *. w *. t.Morph.delta.(3 * k + 1)) in
           let old = match Hashtbl.find_opt table orig with
             | Some v -> v | None -> zero in
           Hashtbl.replace table orig (add old d)) t.Morph.idx)

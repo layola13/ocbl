@@ -1,0 +1,45 @@
+{
+ "cfg": {
+  "sex": "female",
+  "age": "young",
+  "race": "asian",
+  "skin": [
+   0.93,
+   0.76,
+   0.66
+  ],
+  "nose_height": 0.35,
+  "eye_colour": [
+   0.16,
+   0.1,
+   0.06
+  ],
+  "brow": [
+   0.1,
+   0.07,
+   0.05
+  ],
+  "mouth": 0.15,
+  "hair": [
+   0.08,
+   0.06,
+   0.05
+  ],
+  "hairstyle": "ponytail"
+ },
+ "scale": 1.0350000000000004,
+ "ty": 0.046250000000000006,
+ "tz": -0.026250000000000002,
+ "train_iou": 0.8098882048067542,
+ "holdout_iou": 0.8198861166048445,
+ "weights": {
+  "asian-female-young": 0.3125,
+  "caucasian-female-young": 0.0625,
+  "chin-height": 0.125,
+  "forehead-nubian": 0.125,
+  "head-scale-horiz": -0.5,
+  "head-scale-vert": 0.25,
+  "mouth-scale-vert": 0.025,
+  "nose-scale-vert": -0.025
+ }
+}

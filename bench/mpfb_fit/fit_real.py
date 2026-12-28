@@ -3,8 +3,9 @@
 coordinate descent on bipolar morph params -> fitted OBJ + weights.
 Base/targets: demos/assets/mpfb (CC0). Targets are MakeHuman dm,
 full-mesh indices; index_map.txt maps base_head rows to full indices.
-Offset axes MH(x,y-up,z-front)dm -> ocbl(x,y-back,z-up)m:
-  (dx, dy, dz)dm -> (dx, -dz, dy) * 0.1 m.
+Shipped deltas are already ocbl axes (x right, y back,
+z up) in metres, subset-indexed (race targets bridged
+2026-12-28: raw MH dm 5030-space -> subset ocbl m).
 """
 import json, os, sys
 import numpy as np
@@ -33,7 +34,7 @@ def load_deltas(idx):
             try: full = int(p[0]); dx, dy, dz = map(float, p[1:4])
             except ValueError: continue
             if 0 <= full < len(idx):  # subset index, metres, ocbl axes
-                d[full] = [dx*0.1, dy*0.1, dz*0.1]  # delta dm -> m
+                d[full] = [dx, dy, dz]  # shipped deltas: ocbl metres
         if np.abs(d).max() > 0:
             names.append(fn[:-7]); deltas.append(d)
     return names, np.array(deltas)

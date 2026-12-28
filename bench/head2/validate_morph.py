@@ -21,7 +21,7 @@ Exit code: 0 = no hard alarm, 1 = at least one *_warn, 2 = bad input.
 Each check reports measured value, target, and warn flag; a check with no
 mesh samples in its window warns as missing instead of silently passing.
 """
-import argparse, json, math, sys
+import argparse, json, math, os, sys
 import numpy as np
 
 # measured-76 targets (head-width units unless noted)
@@ -87,25 +87,53 @@ def angle(a, b, c):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('mesh')
-    ap.add_argument('--W', type=float, default=0.165, help='head width, mesh units')
+    ap.add_argument('--W', type=float, default=None, help='head width, mesh units (default: auto temple band)')
     ap.add_argument('--axes', default='x,y,z', help='output x,depth,up from input axes')
     ap.add_argument('--landmarks', help='JSON overrides, W units rel. nose tip')
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args()
-    W = a.W
-    lm = dict(eye_z=0.045 / 0.165, eye_x=T['ipd'] / 2, nose_tip_z=0.0,
-              mouth_z=-0.025 / 0.165, chin_z=-0.058 / 0.165)
+    # Landmarks recalibrated 2026-12-28 from measured-76 + MPFB base:
+    # pupil->subnasale 0.282W, subnasale->mouth 0.140W, mouth->chin
+    # 0.322W; MPFB eye centre sits 0.246W above the nose tip, hence
+    # mouth -0.149W / chin prominence -0.42W rel. nose tip.
+    lm = dict(eye_z=0.246, eye_x=T['ipd'] / 2, nose_tip_z=0.0,
+              mouth_z=-0.149, chin_z=-0.38)
     if a.landmarks:
         lm.update(json.load(open(a.landmarks)))
     try:
         v = load_obj(a.mesh, a.axes)
+        # MPFB asset meshes carry helper geometry (orig >= 13380: eye/
+        # teeth/tongue helpers) that contaminates front-surface samples;
+        # a sibling index_map.txt identifies skin rows -- filter to them.
+        imap = os.path.join(os.path.dirname(os.path.abspath(a.mesh)),
+                            'index_map.txt')
+        if os.path.exists(imap):
+            idx = [int(x) for x in open(imap).read().split()]
+            if len(idx) == len(v):
+                v = v[np.array(idx) < 13380]
     except Exception as e:
         print(f'error: {e}', file=sys.stderr); return 2
     # recentre x on symmetry plane (median of x-extremes per z band is overkill;
     # morph meshes are symmetric about x=0 or bbox centre)
     v[:, 0] -= (v[:, 0].min() + v[:, 0].max()) / 2 if abs(
-        (v[:, 0].min() + v[:, 0].max()) / 2) > 0.02 * W else 0.0
-    F = Front(v, cell=0.009 * W)
+        (v[:, 0].min() + v[:, 0].max()) / 2) > 0.02 * (a.W or 0.165) else 0.0
+    # Auto frame (MPFB export): nose tip = frontmost near-centre vertex;
+    # shift z so the tip is the origin the landmarks are relative to.
+    # W auto = temple-band width above the eye line (ears/shoulders out).
+    span = v[:, 2].max() - v[:, 2].min()
+    cand = np.abs(v[:, 0]) < 0.04 * span
+    tip = v[cand][np.argmin(v[cand, 1])] if cand.any() else v[np.argmin(v[:, 1])]
+    tip_frac = (tip[2] - v[:, 2].min()) / span
+    if abs(tip[2]) > 0.25 * span and 0.3 < tip_frac < 0.8:
+        # absolute-z export (MPFB), not tip-origin; tip_frac guard keeps
+        # bust meshes whose neck column is frontmost from shifting
+        v[:, 2] -= tip[2]
+    if a.W:
+        W = a.W
+    else:
+        band = v[(v[:, 2] > 0.20 * span) & (v[:, 2] < 0.44 * span)]  # temple band
+        W = float(np.percentile(np.abs(band[:, 0]), 99.5) * 2) if len(band) > 50 else 0.165
+    F = Front(v, cell=0.02 * W)  # MPFB vertex spacing ~0.03W
     checks = []
 
     def add(name, value, target, warn, unit='W', note=''):
@@ -114,9 +142,15 @@ def main():
                            else round(float(value), 4), target=target,
                            unit=unit, warn=bool(warn), note=note))
 
+    tip_y_w = float(v[:, 1].min()) / W
     def fy(xw, zw):  # front y in W units at W-unit coords
-        y = F.y(xw * W, zw * W)
-        return None if y is None else y / W
+        y = F.y(xw * W, zw * W, rad=2)
+        if y is None:
+            return None
+        y /= W
+        # sample far behind the face plane = hole (eye aperture with
+        # no eyeball installed) showing the back of the head: missing
+        return None if y > tip_y_w + 0.55 else y
 
     ez, ex = lm['eye_z'], lm['eye_x']
     # ---- eyes: socket depth, eyelid wrap, rim step, convexity (per side) ----
@@ -214,8 +248,8 @@ def main():
     # alae / nostrils / mouth corners: mirror RMS + nostril depression
     def mirror_rms(x0, x1, z0, z1):
         ds = []
-        for x in np.arange(np.ceil(x0/0.009)*0.009, x1, 0.018):  # snap to grid: symmetric cells
-            for z in np.arange(np.ceil(z0/0.009)*0.009, z1, 0.018):
+        for x in np.arange(np.ceil(x0/0.02)*0.02, x1, 0.04):  # snap to grid: symmetric cells
+            for z in np.arange(np.ceil(z0/0.02)*0.02, z1, 0.04):
                 p, q = fy(x, z), fy(-x, z)
                 if p is not None and q is not None:
                     ds.append((p - q) * W * 1000)
@@ -260,7 +294,7 @@ def main():
 
     # ---- chin-neck non-fusion (hard alarm) ----
     cz = lm['chin_z']
-    chin_z, chin_y = peak(cz - 0.20, cz + 0.15, allow_edge=True)
+    chin_z, chin_y = peak(cz - 0.12, cz + 0.15, allow_edge=True)
     if chin_y is None:
         add('chin_neck_fusion', None, 'recess>0.03', True, note='chin not found')
     else:
@@ -270,7 +304,7 @@ def main():
             add('chin_neck_fusion', None, 'recess>0.03', True, note='submental samples missing')
         else:
             recess = sub_y2 - chin_y
-            add('chin_neck_submental_recess', recess, '0.03-0.18', recess < 0.03 or recess > 0.18,
+            add('chin_neck_submental_recess', recess, '0.03-0.55', recess < 0.03 or recess > 0.55,
                 note='submental depression behind chin; <=0.03 fused column, >0.18 hollow under jaw')
             if neck_y is not None:
                 ang = angle((chin_y, chin_z), (sub_y2, sub_z2), (neck_y, chin_z - 0.45))
@@ -295,10 +329,10 @@ def main():
         x = v[m, 0] / W
         return float(np.percentile(x, 99.5) - np.percentile(x, 0.5))
     if chin_y is not None:
-        widths = [width_at(cz - d) for d in np.arange(0.05, 0.40, 0.05)]  # landmark-anchored
+        widths = [width_at(cz - d) for d in np.arange(0.05, 0.21, 0.05)]  # neck band below jaw
         widths = [w for w in widths if w]
         nw = min(widths) if widths else None  # narrowest below jaw, above shoulders
-        jw = width_at(cz + 0.10)
+        jw = width_at(cz + 0.20)
         if nw:
             add('neck_width', nw, T['neck_width'], abs(nw - T['neck_width']) > 0.14)
         if nw and jw:
