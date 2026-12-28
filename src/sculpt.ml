@@ -539,11 +539,19 @@ let field_of_tris tris ~cell ~pad ?expand () =
         end
       end
     end in
+  (* This runs for every visited BVH node and candidate triangle.
+     Keep the float intermediates unboxed on OCaml 4.14, preserving
+     Stdlib.max's comparison order and tie handling. *)
   let bbox_lb2 b (px, py, pz) =
-    let dx = max (b.(0) -. px) (px -. b.(3)) in
-    let dy = max (b.(1) -. py) (py -. b.(4)) in
-    let dz = max (b.(2) -. pz) (pz -. b.(5)) in
-    let dx = max dx 0. and dy = max dy 0. and dz = max dz 0. in
+    let lo = b.(0) -. px and hi = px -. b.(3) in
+    let dx = if lo >= hi then lo else hi in
+    let dx = if dx >= 0. then dx else 0. in
+    let lo = b.(1) -. py and hi = py -. b.(4) in
+    let dy = if lo >= hi then lo else hi in
+    let dy = if dy >= 0. then dy else 0. in
+    let lo = b.(2) -. pz and hi = pz -. b.(5) in
+    let dz = if lo >= hi then lo else hi in
+    let dz = if dz >= 0. then dz else 0. in
     dx *. dx +. dy *. dy +. dz *. dz in
   let hint = ref 0 in
   let stack = Array.make 128 0 in
