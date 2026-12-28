@@ -123,18 +123,25 @@ def cap_point(d, lift=0.0):
     # and taper the crown more, plus flatten the very top
     # (z above 0.12 compressed 2%; cap top fitted 0.1499 vs
     # skin 0.1484, so only ~1mm of flattening is safe)
-    p[0] *= 1 - 0.11 * np.clip((p[2] - 0.020) / 0.050, 0, 1) * abs(d[0])
+    # night 19: crown read as a tall pompadour/beanie (hair top
+    # 5mm over skin, sides 9mm off skin at z 0.08 fitted).
+    # Sides pulled to the temples harder and crown compressed
+    # more; ear-level coverage below z 0.02 untouched so the
+    # ear lower third stays exposed.  -14% sides poked scalp
+    # in night 17, so -13.5% here and verified in render.
+    p[0] *= 1 - 0.135 * np.clip((p[2] - 0.020) / 0.050, 0, 1) * abs(d[0])
     taper = np.clip((p[2] - 0.08) / 0.085, 0, 1)
-    p[0] *= 1 - 0.050 * taper
-    p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.015 * taper)
-    if p[2] > 0.12:
-        p[2] = 0.12 + (p[2] - 0.12) * 0.985
+    p[0] *= 1 - 0.055 * taper
+    p[1] = CAP_C[1] + (p[1] - CAP_C[1]) * (1 - 0.020 * taper)
+    if p[2] > 0.115:
+        p[2] = 0.115 + (p[2] - 0.115) * 0.97
     # azimuthal lump noise: a perfect ellipsoid outline reads
-    # as a beanie in every view; +-2% radius waves (strands use
-    # cap_point too, so they follow the lumps)
+    # as a beanie in every view; radius waves (strands use
+    # cap_point too, so they follow the lumps).  Amplitude
+    # halved night 19: the outward bias was adding crown volume.
     az = np.arctan2(d[1], d[0])
-    lump = 1.008 + 0.016 * np.sin(11 * az + 2.0 * np.sin(5 * d[2] + 1.3)) \
-        + 0.010 * np.sin(23 * az - 3.0 * d[2])  # mostly outward: inward poked scalp spots
+    lump = 1.006 + 0.009 * np.sin(11 * az + 2.0 * np.sin(5 * d[2] + 1.3)) \
+        + 0.006 * np.sin(23 * az - 3.0 * d[2])  # mostly outward: inward poked scalp spots
     p = CAP_C + (p - CAP_C) * lump
     return p
 
@@ -229,17 +236,23 @@ def hair_strands(xf, sc, n=1200, seed=20261229):
                        np.sin(phi0) * np.sin(th), np.cos(phi0)])
         ang = float(np.arccos(np.clip(d0 @ dg, -1, 1)))
         k1 = int(np.clip(round(ang / 0.15), 4, 10))
-        lift = rng.uniform(0.0004, 0.0038)  # irregular lift breaks outline
-        wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.001, 0.007)
-        # swept back: no side part.  Every strand runs straight
-        # back toward the gather (azimuth drift removed; the
-        # diagonal side-part sweep draped hair across the
-        # forehead edge and read as a fringe/bowl)
-        sweep = 0.0
+        # night 19: lift near zero at the crown (was up to
+        # 3.8mm, which stacked on the cap into a pompadour);
+        # strands hug the cap, outline broken by radius/length
+        # jitter instead of lift
+        lift = rng.uniform(0.0001, 0.0012)
+        wig, wamp = rng.uniform(0, 2 * np.pi), rng.uniform(0.001, 0.005)
+        # side part, lying flat: front/top strands drift
+        # diagonally toward +x (part on -x) instead of all
+        # slicking straight back; roots stay behind the
+        # hairline (clip above) so no fringe drape.  Back/side
+        # roots run straight to the gather.
+        sweep = 0.42 * float(np.clip((0.25 - d0[1]) / 0.9, 0, 1)) \
+            * float(np.clip(d0[2] / 0.55, 0, 1))
         perp = np.cross(d0, dg)
         perp = perp / np.linalg.norm(perp) if np.linalg.norm(perp) > 0.05 \
             else np.array([1.0, 0, 0])
-        r0 = rng.uniform(0.0007, 0.0016)  # irregular bundle radius
+        r0 = rng.uniform(0.0006, 0.0013)  # irregular bundle radius
         pts, radii = [], []
         t_max = rng.uniform(0.38, 0.62) if ring else rng.uniform(0.55, 1.0)
         for j in range(k1 + 1):
@@ -559,7 +572,7 @@ def main():
                 # hug the head ellipsoid: x falls toward front/
                 # top (steep fall + floor clamp made a flat sheet
                 # reading as a white rectangle from the side)
-                _x = 0.0895 - 0.055 * ((_y + 0.049) / 0.070) ** 2 \
+                _x = 0.0880 - 0.055 * ((_y + 0.049) / 0.070) ** 2 \
                     - 0.030 * ((_z - 0.038) / 0.060) ** 2
                 _pv.append(xf([_side * max(_x, 0.052), _y, _z]))
         for _j in range(8):

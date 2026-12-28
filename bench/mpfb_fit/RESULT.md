@@ -517,3 +517,35 @@ skin IoU, eye/brow measured errors, plaster sheet.
   face still longish vs 76 thirds, ponytail slab, nape/jaw
   skin flap spikes, side panel disc in side plaster; not at
   95 gate, not complete.
+
+## 2026-12-29 night 19: crown pressed flat, side part lying flat
+- Measured first: hair top 5.1mm over skin (fitted zmax
+  0.1536 vs 0.1484), hair sides 9.4mm off skin at z 0.08
+  (xmax 0.0837 vs skin 0.0743) -- tall pompadour/beanie.
+- Hair assembly only (white model untouched): side taper
+  -11% -> -13.5% above ear level, crown x taper -5% ->
+  -5.5%, y taper -1.5% -> -2%, top compression above
+  z 0.115 x0.97, lump outward bias 1.008 -> 1.006 with
+  amplitude roughly halved, strand lift 0.4-3.8mm ->
+  0.1-1.2mm (crown near zero), bundle radius 0.7-1.6mm ->
+  0.6-1.3mm, side panels x 0.0895 -> 0.0880. First attempt
+  (crown x -7%, top x0.94, lump 1.002) poked scalp patches
+  through the crown in diffuse; backed off to the values
+  above, re-rendered clean. Final: hair top 2.8mm over
+  skin, sides 6.7mm off skin at z 0.08, ear lower third
+  still exposed front/side.
+- Side part restored, lying flat: front/top strands drift
+  diagonally toward +x (sweep up to 0.42 rad scaled by
+  frontness/height, part on -x), roots stay behind the
+  hairline so no fringe drape; back/side strands run
+  straight to the gather, ponytail visible side/back.
+- Validator 0 warn at anchor W 0.1504. IoU train 0.8011 /
+  holdout 0.8127 (skin params unchanged, assembly only).
+  Plaster four views + diffuse personally viewed: crown
+  flatter/narrower, diagonal side-part flow, no fringe,
+  no scalp patches in diffuse.
+- Residuals: crown silhouette still somewhat beanie-like,
+  small plaster spots at side crown, side panel disc in
+  side plaster, face still longish vs 76 thirds, ponytail
+  slab, nape/jaw skin flap spikes; not at 95 gate, not
+  complete.
