@@ -14138,6 +14138,54 @@ let render_fast () =
   let right = if Math.len right0 < 1e-6 then Math.v3 1. 0. 0.
               else Math.norm right0 in
   let up = Math.norm (Math.cross right fwd) in
+  (* upstream frame_camera close-in (was missing on the fast
+     path: objects sat far smaller than in the traced picture) *)
+  let pos = ref pos in
+  let fast_ortho_h = ref (radius *. 1.1) in
+  if not scene.cam_set && Array.length tris > 0
+     && scene.frames <= 1 && scene.shutter <= 0. then begin
+    let ty = tan (scene.fov *. 0.5 *. Float.pi /. 180.) *. 0.8 in
+    let tx = ty *. aspect in
+    let z = if scene.cam_ortho then Math.zero else fwd in
+    let reach axis =
+      let best = ref (-1e300) in
+      let ninst = Array.length insts / 21 in
+      for ii = 0 to ninst - 1 do
+        let ib = ii * 21 in
+        let tstart = int_of_float insts.(ib)
+        and tcount = int_of_float insts.(ib + 1) in
+        let xf k = insts.(ib + 3 + k) in
+        for ti = tstart to tstart + tcount - 1 do
+          let b = ti * 19 in
+          for k = 0 to 2 do
+            let qx = tris.(b + k * 3) and qy = tris.(b + k * 3 + 1)
+            and qz = tris.(b + k * 3 + 2) in
+            let q = Math.v3
+              (xf 0 *. qx +. xf 1 *. qy +. xf 2 *. qz +. xf 3)
+              (xf 4 *. qx +. xf 5 *. qy +. xf 6 *. qz +. xf 7)
+              (xf 8 *. qx +. xf 9 *. qy +. xf 10 *. qz +. xf 11) in
+            let v = Math.dot (Math.sub q center) axis in
+            if v > !best then best := v
+          done
+        done
+      done;
+      !best in
+    let r = reach (Math.sub right (Math.mul z tx)) in
+    let l = reach (Math.sub (Math.neg right) (Math.mul z tx)) in
+    let t = reach (Math.sub up (Math.mul z ty)) in
+    let bb = reach (Math.sub (Math.neg up) (Math.mul z ty)) in
+    fast_ortho_h := max ((r +. l) /. aspect) (t +. bb) /. 1.6;
+    let dist =
+      if scene.cam_ortho then Math.len (Math.sub target !pos)
+      else max (max ((r +. l) /. tx) ((t +. bb) /. ty) *. 0.5)
+               (radius *. 0.01) in
+    pos := Math.sub
+      (Math.add center
+         (Math.add (Math.mul right ((r -. l) *. 0.5))
+                   (Math.mul up ((t -. bb) *. 0.5))))
+      (Math.mul fwd dist)
+  end;
+  let pos = !pos in
   (match scene.held_view with
    | Some _ -> ()
    | None -> scene.held_view <- Some
@@ -14185,9 +14233,17 @@ let render_fast () =
       let hor = if own then 0.55 else 0.38 in
       let (top, hor) = if scene.photo then (0.15, 0.35)
                        else (top, hor) in
+      let (gx, _, _) = scene.ground_color in
+      let sweep =
+        if shader_kind scene.ground_shader = 0 && gx = 0.6
+           && List.for_all (fun p -> p = None)
+                scene.ground_tex_paths
+        then let c = Math.mul (Math.add !lo !hi) 0.5 in
+             { c with Math.z = Math.len (Math.sub !hi !lo) *. 0.5 }
+        else Math.zero in
       { scene.rworld with Render.top = Math.v3 top top top;
         horizon = Math.v3 hor hor hor;
-        bottom = Math.v3 hor hor hor }
+        bottom = Math.v3 hor hor hor; sweep; room = Math.zero }
     else scene.rworld in
   let ground_on = scene.ground_on && not scene.transparent in
   let gz = match scene.ground_z with
@@ -14199,8 +14255,20 @@ let render_fast () =
                    else (0.42, 0.42, 0.42))
              else scene.ground_color in
   let (gcr, gcg, gcb) = gcol in
+  (* upstream meter(): fast pictures are metered from the drawn
+     rows themselves; gain held across frames *)
+  let (meter_low, meter_top) =
+    if scene.exposure_set
+       || List.mem scene.tonemap ["none"; "linear"; "standard"]
+    then (scene.gain <- 1.; (-1., -1.))
+    else if scene.gain > 0. then (-1., -1.)
+    else if not studio then (0., 0.4)
+    else if own then (0.2, 0.4)
+    else if scene.photo then (0.27, 0.27)
+    else (0.45, 0.45) in
   let exposure = (2. ** scene.exposure)
-    *. (if scene.gain > 0. then scene.gain else 1.) in
+    *. (if meter_top >= 0. then 1.
+        else if scene.gain > 0. then scene.gain else 1.) in
   let nthreads = if !Render.threads_want > 0
                  then min !Render.threads_want 16
                  else min (Render.core_count ()) 16 in
@@ -14212,7 +14280,7 @@ let render_fast () =
     up.Math.x; up.Math.y; up.Math.z;
     fwd.Math.x; fwd.Math.y; fwd.Math.z;
     tan (scene.fov *. Float.pi /. 360.); aspect;
-    (if scene.cam_ortho then (if scene.cam_ortho_h > 0. then scene.cam_ortho_h else radius *. 1.1) else 0.);
+    (if scene.cam_ortho then (if scene.cam_ortho_h > 0. then scene.cam_ortho_h else !fast_ortho_h) else 0.);
     gz; (if ground_on then 1. else 0.); gcr; gcg; gcb;
     scene.ground_rough;
     world.Render.top.Math.x; world.Render.top.Math.y;
@@ -14232,7 +14300,10 @@ let render_fast () =
     float_of_int nthreads; 1.0;
     float_of_int sky_w; float_of_int sky_h;
     scene.hdri_rot /. 360.; scene.skybox_strength;
-    scene.cam_shift_y |] in
+    scene.cam_shift_y;
+    world.Render.sweep.Math.x; world.Render.sweep.Math.y;
+    world.Render.sweep.Math.z;
+    meter_low; meter_top; 0. |] in
   let ch = if scene.transparent then 4 else 3 in
   let img = Bytes.create (w * h * ch) in
   if Sys.getenv_opt "BOB_PREP_TIMING" <> None then
@@ -14240,6 +14311,7 @@ let render_fast () =
       ((Unix.gettimeofday () -. prep_t0) *. 1000.)
       (!shade_t *. 1000.) (List.length parts) !total_tris;
   fast_render_c tris mats lights_arr params img insts sky_px;
+  if params.(54) > 0. then scene.gain <- params.(54);
   scene.render_stats <- Printf.sprintf
     "render %dx%d drawn (--fast) spp=%d bounces=%d tris=%d lights=%d threads=%d bvh=0.0ms trace=%.1fms denoise=0.0ms"
     w h (max 1 scene.spp * scene.stats_spp_mul) scene.bounces
@@ -15193,6 +15265,12 @@ let render () =
           else (0.45, 0.45) in
         let g = clamp ((clamp lev low top /. max lev 1e-9) ** 0.75)
                   0.01 2.5 in
+        if Sys.getenv_opt "BOB_FAST_METER" <> None then begin
+          let oc = open_out_gen [Open_append; Open_creat] 0o644
+                     "/tmp/fast_meter.log" in
+          Printf.fprintf oc "traced lev=%.4f gain=%.4f\n" lev g;
+          close_out oc
+        end;
         scene.gain <- g; g
       end in
     prep_stage "meter";

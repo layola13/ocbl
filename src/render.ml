@@ -2484,6 +2484,7 @@ let eval_pattern_fp m ex pw n d fp =
       let (b, l) = brick_tone m ex q s (!iv *. 3.) !far in
       base := b; lean := l
     end;
+    (* upstream eval_material order: brick -> grime -> windows *)
     if ex.snow > 0. && (k = sh_brick || k = sh_windows || k = sh_noise)
     then
       base := mul !base (grime (mul pw sm)
@@ -7509,8 +7510,9 @@ let render sc cam w h spp exposure tonemap seed =
           data.(pi_) <- col.x *. cf; data.(pi_ + 1) <- col.y *. cf;
           data.(pi_ + 2) <- col.z *. cf;
           data.(pi_ + 3) <- max (l2.(b) *. inv -. len2 col) 0. *. inv
-                            *. (1. -. 0.7 *. inv
-                                       *. float_of_int furry.(i))
+                            *. (if furry.(i) > 0
+                                then min (0.5 +. 1. /. float_of_int spp) 1.
+                                else 1.)
                             *. cf *. cf;
           data.(pi_ + 4) <- alb.x *. cf;
           data.(pi_ + 5) <- alb.y *. cf;
@@ -7644,8 +7646,7 @@ let render sc cam w h spp exposure tonemap seed =
         let col = v3 (raw.(b) *. inv) (raw.(b + 1) *. inv)
                      (raw.(b + 2) *. inv) in
         let var = max (raw.(b + 3) *. inv -. len2 col) 0.
-                  *. inv
-                  *. (1. -. 0.7 *. inv *. raw.(b + 13)) in
+                  *. inv in
         (col, var,
          v3 (raw.(b + 4) *. inv) (raw.(b + 5) *. inv)
             (raw.(b + 6) *. inv),
@@ -7681,7 +7682,7 @@ let render sc cam w h spp exposure tonemap seed =
                      else 0. in
           let v = v +. edge in
           let k = sqrt (min v 0.4) /. (!sz +. 1.) +. edge in
-          let k = if furry > 9. then k *. 0.6 else k in
+          let k = if furry > 0. then k *. 0.6 else k in
           more.(y * w + x) <- k;
           sumx := !sumx
                   +. min (sqrt v
@@ -7743,7 +7744,9 @@ let render sc cam w h spp exposure tonemap seed =
             data.(pi_ + 2) <- col.z *. cf;
             data.(pi_ + 3) <- max (d.(b + 3) *. inv -. len2 col) 0.
                               *. inv
-                              *. (1. -. 0.7 *. inv *. d.(b + 13))
+                              *. (if d.(b + 13) > 0.
+                                  then min (0.5 +. 1. /. float_of_int spp_eff) 1.
+                                  else 1.)
                               *. cf *. cf;
             data.(pi_ + 4) <- alb.x *. cf;
             data.(pi_ + 5) <- alb.y *. cf;

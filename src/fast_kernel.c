@@ -79,6 +79,7 @@ typedef struct {
   float exposure; int transparent; float ambient_scale;
   float ao_strength; /* SSAO/contact-shadow strength 0..1 */
   float shift_y; /* shift lens: principal-point offset / half-h */
+  V3 sweep; /* studio backdrop centre, z = radius (0 = none) */
   /* subsample buffers: 8 per pixel */
   float *depth;      /* 1/z, 0 = empty */
   int *tri_id;       /* -1 empty, -2 ground */
@@ -92,7 +93,7 @@ typedef struct {
      vnorm + cosf per pixel per light) */
   int lkind[MAX_LIGHTS]; V3 lpos[MAX_LIGHTS], ldir[MAX_LIGHTS],
      lcol[MAX_LIGHTS]; float lpower[MAX_LIGHTS], lsize[MAX_LIGHTS],
-     louter[MAX_LIGHTS];
+     lsize2[MAX_LIGHTS], louter[MAX_LIGHTS];
   int sh_ok[MAX_LIGHTS];
   const float *sky; int sky_w, sky_h;
   float sky_rot, sky_blend; /* equirect panorama, rot in turns */
@@ -566,10 +567,13 @@ static float shadow_factor(Fast *f, int li, V3 p, float soft,
 }
 
 static V3 sky_color_k(Fast *f, V3 dir, float k_scale) {
-  float t = clampf(dir.z * 0.5f + 0.5f, 0, 1);
-  V3 c = t > 0.5f
-    ? vadd(vmul(f->whor, 2-2*t), vmul(f->wtop, 2*t-1))
-    : vadd(vmul(f->wbot, 1-2*t), vmul(f->whor, 2*t));
+  /* upstream sky(): horizon->top by z^0.6, horizon->bottom
+     by (-z)^0.4 */
+  V3 c = dir.z >= 0
+    ? vadd(vmul(f->whor, 1-powf(dir.z, 0.6f)),
+           vmul(f->wtop, powf(dir.z, 0.6f)))
+    : vadd(vmul(f->whor, 1-powf(-dir.z, 0.4f)),
+           vmul(f->wbot, powf(-dir.z, 0.4f)));
   c = vmul(c, f->wstrength);
   if (f->sky_w > 0 && f->sky_blend > 0.001f) {
     /* equirectangular panorama, bilinear, u wraps */
@@ -600,6 +604,29 @@ static V3 sky_color_k(Fast *f, V3 dir, float k_scale) {
     c = vadd(vmul(c, 1-k), vmul(img, k));
   }
   return c;
+}
+
+/* Hemisphere-mean sky radiance about n: (1/pi) int L cos dOmega,
+   as upstream draw.rt around() gathers (SKY/pi in shade()).
+   Was sky colour along n itself, far too dark for up-facing
+   surfaces under a dim zenith, which the meter then undid by
+   over-gaining the whole picture. */
+static V3 sky_hemi(Fast *f, V3 n) {
+  V3 t1 = vnorm(vcross(n, fabsf(n.z) < 0.9f ? v3(0,0,1)
+                                               : v3(1,0,0)));
+  V3 t2 = vcross(n, t1);
+  static const float MU[4] = {0.125f, 0.375f, 0.625f, 0.875f};
+  V3 sum = v3(0,0,0);
+  for (int r = 0; r < 4; r++) {
+    float mu = MU[r], s = sqrtf(1 - mu*mu);
+    for (int a = 0; a < 8; a++) {
+      float ph = a * 0.78539816f;
+      V3 d = vadd(vmul(n, mu),
+                  vadd(vmul(t1, s*cosf(ph)), vmul(t2, s*sinf(ph))));
+      sum = vadd(sum, vmul(sky_color_k(f, d, 0.35f), mu));
+    }
+  }
+  return vmul(sum, 2.0f * 0.25f / 8.0f);
 }
 
 static float aces(float x) {
@@ -1434,24 +1461,31 @@ static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
   /* ambient: picture dampened so sunset colours do not
      dye white walls; background uses the full picture */
   V3 amb;
-  if (n.x > 0.999f) amb = f->sky_axis[0];
-  else if (n.x < -0.999f) amb = f->sky_axis[1];
-  else if (n.y > 0.999f) amb = f->sky_axis[2];
-  else if (n.y < -0.999f) amb = f->sky_axis[3];
-  else if (n.z > 0.999f) amb = f->sky_axis[4];
-  else if (n.z < -0.999f) amb = f->sky_axis[5];
-  else amb = sky_color_k(f, n, 0.35f);
+  {
+    float wx = n.x*n.x, wy = n.y*n.y, wz = n.z*n.z;
+    float ws = wx + wy + wz + 1e-9f;
+    amb = vadd(vadd(vmul(f->sky_axis[n.x >= 0 ? 0 : 1], wx/ws),
+                    vmul(f->sky_axis[n.y >= 0 ? 2 : 3], wy/ws)),
+               vmul(f->sky_axis[n.z >= 0 ? 4 : 5], wz/ws));
+  }
   /* AO fully gates ambient; direct light below is gated by
    * sqrt(ao) so contact areas darken without going black */
   float ao_pow = powf(ao, 0.85f);
   /* ambient bounce fill: hemisphere sky + warm floor bounce,
    * AO only partly gates it (bounced light reaches corners) */
   float ao_amb = 0.28f + 0.72f * ao;
-  V3 bounce = vmul(vadd(amb, v3(0.30f,0.24f,0.17f)), 0.5f);
-  V3 amb2 = vadd(vmul(amb, 0.72f), vmul(bounce, 0.28f));
-  float amb_k = 0.62f;
-  V3 col = vmulv(base, vmul(amb2, amb_k * f->ambient_scale * ao_amb));
-  col = vadd(col, vmul(base, 0.035f * f->ambient_scale * ao_amb));
+  /* upstream shade(): dull * SKY/pi, SKY = pi * hemisphere mean */
+  V3 col = vmulv(base, vmul(amb, (1.0f - metal) * 0.75f
+                            * f->ambient_scale * ao_amb));
+  if (metal > 0.01f) {
+    /* upstream shine * mirror(): metal reflects the room */
+    V3 refl = vnorm(vsub(vmul(n, 2.0f * vdot(n, view)), view));
+    float dull = clampf((rough - 0.3f) / 0.3f, 0, 1);
+    V3 env = vadd(vmul(sky_color_k(f, refl, 0.6f), 1-dull),
+                  vmul(amb, dull));
+    col = vadd(col, vmulv(base, vmul(env, metal
+      * (1.0f - 0.5f * rough) * f->ambient_scale * ao_amb)));
+  }
   for (int li = 0; li < f->nlights && li < MAX_LIGHTS; li++) {
     int kind = f->lkind[li];
     V3 lpos = f->lpos[li];
@@ -1466,11 +1500,21 @@ static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
       V3 d = vsub(lpos, p);
       dist = vlen(d);
       to_l = vmul(d, 1.0f / fmaxf(dist, 1e-6f));
-      atten = power / fmaxf(dist * dist, 0.01f);
-      if (kind == 1) { /* area: facing term */
+      /* upstream draw.rt direct(): area le=P/(pi*A) with
+         much=cos*A/(t^2+A/pi); point/spot much=P/(4*pi*t^2);
+         diffuse then takes c/pi.  Here diff=base*ndl*atten/pi,
+         so atten carries those pi factors (was pi / 4*pi too
+         bright, washing the studio scene to flat grey). */
+      if (kind == 1) { /* area */
         float facing = clampf(vdot(ldir0, vmul(to_l, -1.0f)), 0, 1);
-        atten *= facing;
-      } else if (kind == 3) { /* spot */
+        float area = size * f->lsize2[li];
+        atten = power * facing
+          / (3.14159265f * (dist * dist + area / 3.14159265f));
+      } else {
+        atten = power / (4.0f * 3.14159265f
+                         * fmaxf(dist * dist, 0.01f));
+      }
+      if (kind == 3) { /* spot */
         float cosang = vdot(ldir0, vmul(to_l, -1.0f));
         float outer = f->louter[li];
         atten *= clampf((cosang - outer) / fmaxf(1-outer, 1e-4f), 0, 1);
@@ -1481,7 +1525,7 @@ static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
     if (ndl_w <= 0.001f || atten * ndl_w < 0.0015f) continue;
     float sh = shadow_factor(f, li, vadd(p, vmul(n, 0.006f)),
                              size, fmaxf(ndl,0.05f));
-    sh = 0.16f + 0.84f * sh; /* bounce floor: shadow not black */
+    sh = 0.16f + 0.84f * sh; /* upstream lamp free(): shadowed is dark */
     sh *= powf(ao, 0.55f); /* contact shadow at the foot */
     float k = ndl_w * atten * sh / 3.14159265f;
     V3 diff = vmulv(base, vmul(lcol, k * (1.0f - metal * 0.85f)));
@@ -1496,7 +1540,7 @@ static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
       float denom = ndh*ndh*(alpha*alpha-1.0f) + 1.0f;
       float D = alpha*alpha / (3.14159265f * denom * denom);
       V3 f0 = vadd(vmul(v3(1,1,1), (1-metal)*fres), vmul(base, metal));
-      spec = vmulv(f0, vmul(lcol, D * ndl * atten * sh * 0.25f));
+      spec = vmulv(f0, vmul(lcol, D * ndl * atten * sh * 0.12f));
     } else spec = v3(0,0,0);
     col = vadd(col, vadd(diff, spec));
   }
@@ -1568,7 +1612,36 @@ static void shade_band(void *arg) {
         int ti = ids[g];
         float wgt = cnt[g] / (float)f->ss;
         if (ti == -1) {
-          if (!f->transparent)
+          /* The ground quad's corners sit behind the camera, so
+             it often never rasterises; an empty subsample whose
+             ray falls to the ground plane is ground, not sky
+             (upstream draw.rt fills the plane analytically). */
+          float gt = (f->ground_on && !f->transparent
+                      && dir.z < -1e-9f)
+            ? (f->ground_z - f->eye.z) / dir.z : -1.0f;
+          if (gt > 0) {
+            V3 p = vadd(f->eye, vmul(dir, gt));
+            float gm[MAT_STRIDE] = {f->ground_color.x,
+              f->ground_color.y, f->ground_color.z, 0,
+              f->ground_rough, 0,0,0, 0, 0, 1,
+              0,0,0, 18, 18, 0.3f, 0};
+            V3 l = shade_point(f, p, v3(0,0,1), gm,
+                               vmul(dir, -1.0f), ao);
+            if (f->sweep.z > 0) {
+              float px = p.x - f->sweep.x, py = p.y - f->sweep.y;
+              float r = sqrtf(px*px + py*py) / f->sweep.z;
+              float far = clampf((r - 2.5f) / 9.5f, 0, 1);
+              far = far*far*(3 - 2*far);
+              float k = clampf((r - 0.5f) / 2.75f, 0, 1);
+              k = k*k*(3 - 2*k);
+              V3 glow = vadd(vmul(v3(0.55f,0.55f,0.55f), 1-far),
+                             vmul(f->whor, far));
+              l = vadd(vmul(l, 1-k),
+                       vmul(glow, k * f->wstrength));
+            }
+            acc = vadd(acc, vmul(l, wgt));
+            alpha_acc += wgt;
+          } else if (!f->transparent)
             acc = vadd(acc, vmul(sky_color_k(f, dir, 1.0f), wgt));
           continue;
         }
@@ -1585,8 +1658,20 @@ static void shade_band(void *arg) {
           float gm[MAT_STRIDE] = {f->ground_color.x, f->ground_color.y,
             f->ground_color.z, 0, f->ground_rough, 0,0,0, 0, 0, 1,
             0,0,0, 18, 18, 0.3f, 0}; /* ground: paint noise */
-          acc = vadd(acc, vmul(shade_point(f, p, v3(0,0,1), gm,
-                                           vmul(dir, -1.0f), ao), wgt));
+          V3 l = shade_point(f, p, v3(0,0,1), gm,
+                             vmul(dir, -1.0f), ao);
+          if (f->sweep.z > 0) {
+            float px = p.x - f->sweep.x, py = p.y - f->sweep.y;
+            float r = sqrtf(px*px + py*py) / f->sweep.z;
+            float far = clampf((r - 2.5f) / 9.5f, 0, 1);
+            far = far*far*(3 - 2*far);
+            float k = clampf((r - 0.5f) / 2.75f, 0, 1);
+            k = k*k*(3 - 2*k);
+            V3 glow = vadd(vmul(v3(0.55f,0.55f,0.55f), 1-far),
+                           vmul(f->whor, far));
+            l = vadd(vmul(l, 1-k), vmul(glow, k * f->wstrength));
+          }
+          acc = vadd(acc, vmul(l, wgt));
           continue;
         }
         const float *t = f->tris + (size_t)ti * TRI_STRIDE;
@@ -1699,6 +1784,8 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
   f.sky_w = (int)prm[44]; f.sky_h = (int)prm[45];
   f.sky_rot = prm[46]; f.sky_blend = prm[47];
   f.shift_y = Wosize_val(params_v) > 48 ? (float)prm[48] : 0.0f;
+  f.sweep = Wosize_val(params_v) > 51
+    ? v3(prm[49], prm[50], prm[51]) : v3(0, 0, 0);
   float *sky = NULL;
   if (f.sky_w > 0 && f.sky_h > 0) {
     size_t nsky = (size_t)f.sky_w * f.sky_h * 3;
@@ -1732,8 +1819,7 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
   { static const float AX[6][3] = {{1,0,0},{-1,0,0},{0,1,0},
       {0,-1,0},{0,0,1},{0,0,-1}};
     for (int i = 0; i < 6; i++)
-      f.sky_axis[i] = sky_color_k(&f, v3(AX[i][0],AX[i][1],AX[i][2]),
-                                  0.35f); }
+      f.sky_axis[i] = sky_hemi(&f, v3(AX[i][0],AX[i][1],AX[i][2])); }
   for (int li = 0; li < nlights && li < MAX_LIGHTS; li++) {
     const float *L = lights + (size_t)li * LIGHT_STRIDE;
     f.lkind[li] = (int)L[0];
@@ -1742,6 +1828,7 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
     f.lcol[li] = v3(L[7], L[8], L[9]);
     f.lpower[li] = L[10];
     f.lsize[li] = fmaxf(L[11], 0.01f);
+    f.lsize2[li] = L[12] > 0 ? L[12] : f.lsize[li];
     f.louter[li] = cosf(L[13] * 3.14159265f / 180.0f);
   }
   f.out = (unsigned char *)Bytes_val(out_v);
@@ -1849,6 +1936,37 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
       for (int i = 0; i < nt; i++)
         pthread_create(&th[i], NULL, shade_thread, &bands[i]);
       for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+    }
+  }
+  /* upstream meter() over the drawn rows: lev = mean of
+     min(lum,4); gain = clamp((clamp(lev,low,top)/lev)^0.75,
+     0.01, 2.5); re-tonemap hdr at exposure*gain and report
+     the gain back in params[54] to hold across frames. */
+  if (Wosize_val(params_v) > 54 && prm[53] >= 0) {
+    double sum = 0, n = 1e-9;
+    for (size_t i = 0; i < npix; i++) {
+      double v = 0.2126 * f.hdr[i*3] + 0.7152 * f.hdr[i*3+1]
+               + 0.0722 * f.hdr[i*3+2];
+      if (!f.transparent || v > 0) {
+        sum += v < 4 ? v : 4; n += 1;
+      }
+    }
+    double lev = sum / n;
+    double cl = lev < prm[52] ? prm[52]
+              : lev > prm[53] ? prm[53] : lev;
+    double gain = pow(cl / fmax(lev, 1e-9), 0.75);
+    gain = gain < 0.01 ? 0.01 : gain > 2.5 ? 2.5 : gain;
+    int ch = f.transparent ? 4 : 3;
+    for (size_t i = 0; i < npix; i++) {
+      f.out[i*ch]   = to_byte(f.hdr[i*3],   f.exposure * gain);
+      f.out[i*ch+1] = to_byte(f.hdr[i*3+1], f.exposure * gain);
+      f.out[i*ch+2] = to_byte(f.hdr[i*3+2], f.exposure * gain);
+    }
+    Store_double_field(params_v, 54, gain);
+    if (getenv("BOB_FAST_METER")) {
+      FILE *mf = fopen("/tmp/fast_meter.log", "a");
+      if (mf) { fprintf(mf, "fast lev=%.4f gain=%.4f low=%.3f top=%.3f\n",
+                        lev, gain, prm[52], prm[53]); fclose(mf); }
     }
   }
   for (int li = 0; li < MAX_LIGHTS; li++) free(f.shadow[li]);
