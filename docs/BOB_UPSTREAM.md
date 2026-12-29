@@ -26,7 +26,7 @@ bob-gpu/Metal fixes, many small reader/tool fixes.
 | `bob eval --merge`: GLB one mesh/one material, colours in 4x4-square pictures (base/metal-rough/emissive, clearcoat in red of metal-rough), parts that can't merge (fur/moving/see-through/sheen/textured) stay apart and are named in a warning; spec + help lines | missing (unknown option) | **copied this segment**: Cli.merge, Export.glb_merged (merge.rt semantics), Blender_common.export_glb_merged eligibility, convert --merge, spec/help/version 1.3.3. Residual: merged writer has no lights/camera/animation/group nodes (export_glb_anim still owns those); moving = bound skin only |
 | GLB/glTF COLOR_0 vertex colours load: area-weighted mean times material colour (white without material), 2..64 colours split into `name_colorN` parts under load(parts=true), >64 mean only, VEC4 alpha stepped over | missing (dropped; TEXCOORD_0 key also absent from read.ml key table) | **copied this segment**: Read.shades + shading, keys TEXCOORD_0/COLOR_0/type, VEC4 stride, parts=true expansion |
 | version/spec 1.3.3 | 1.3.2 | **copied this segment** (bob_cli, build.sh C stub, spec_text) |
-| tools/glb_atlas.py: textured parts into one mesh via texture atlas | missing | gap, next candidate (tool, not core semantics) |
+| tools/glb_atlas.py: textured parts into one mesh via texture atlas | missing | **copied 2026-12-29** with glb_uv/glb_shapes/glb_merge (verbatim, MIT) |
 | FBX fur follows fixed-topology blend shapes + bones; fur spec lines | fur export exists, shape-follow missing | gap |
 | Live preview watches every mesh/texture format Bob loads; commented asset paths ignored; GLB reload regression | no live preview tool | gap (tooling) |
 | MCP: live_preview keyed by script+cwd, render/batch reports as lines not JSON, shorter tool texts (66 vs 92 tokens/variant) | no MCP tool in tree | gap (tooling) |
@@ -43,6 +43,12 @@ bob-gpu/Metal fixes, many small reader/tool fixes.
 | Reader/tool small fixes: filename splitting unified, empty mesh one place, triangles joined one place, backslash one place, morph correspondence skips, GLB morph shared-vertex rescan, terrain normals speed, glob iterative, handle cleanup, sparse/normalized accessor preservation in glb_merge/fbx/rig tools | mostly internal/perf; behaviour already aligned where probed in 1.3.2 batches | no semantic delta identified; not copied |
 
 ## Probes
+
+bench/bob133_glbtools/probe.py: synthetic GLBs through
+glb_uv (TEXCOORD_0 + double-sided), glb_merge (same-material join,
+part nodes meshless), glb_shapes (morph delta + targetNames,
+topology-change and non-finite float32 rejection), glb_atlas
+(textured+plain one mesh/material, atlas image, UVs in 0..1) — 22/22.
 
 bench/bob133/probe.py: --merge one mesh/one material/colour
 squares/TEXCOORD_0, scene regression two meshes, see-through
@@ -197,8 +203,8 @@ heap/kernel formal proofs (.antt), skills/bob.
 | upstream | ours | status |
 |---|---|---|
 | tools/totex.py, srgb_convert.py | tools/ (copied this chase, MIT) | have |
-| tools/glb_atlas.py (1.3.3) | — | missing: textured --merge atlas |
-| tools/glb_merge.py / glb_shapes.py / glb_uv.py | — | missing (glb post-tools; non-finite float32 rejection lives there) |
+| tools/glb_atlas.py (1.3.3) | tools/glb_atlas.py (copied, MIT) | **have** (2026-12-29 segment; bench/bob133_glbtools probe) |
+| tools/glb_merge.py / glb_shapes.py / glb_uv.py | tools/ (copied, MIT) | **have** (2026-12-29 segment; non-finite float32 rejection probed) |
 | tools/mcp/bob-mcp.py | — | missing: MCP server (reports-as-lines, live_preview key) |
 | tools/live/bob-live.py+html | — | missing: live preview watcher |
 | tools/blender/bob_import.py | — | missing: Blender importer addon |
@@ -224,8 +230,8 @@ heap/kernel formal proofs (.antt), skills/bob.
 
 ### Follow-up segments, dependency order
 
-1. glb tools: glb_uv + glb_shapes + glb_merge + glb_atlas
-   (unblocks textured --merge; carries non-finite rejection).
+1. ~~glb tools: glb_uv + glb_shapes + glb_merge + glb_atlas~~
+   done 2026-12-29 (verbatim MIT copy, probe 22/22).
 2. bench corpus import: cases + test_*.py as differential set
    against oracle, name-set accounting (unblocks honest %).
 3. Density residuals: 19 DIFF examples by family
