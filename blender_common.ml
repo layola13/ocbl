@@ -2443,7 +2443,7 @@ let validate_args ~pipe name (args, kwargs) =
         failwith (Printf.sprintf "%s: %s" (pos_str !call_at) m)) fmt in
       let (eff_args, part_first) =
         if not pipe
-           && List.mem name ["bevel"; "fillet"; "smooth"; "flat";
+           && List.mem name ["array"; "bevel"; "fillet"; "smooth"; "flat";
                              "sculpt"; "carve"; "clay";
                              "heightmap"; "texture";
                              "gaussian"; "gaussian_save";
@@ -6597,7 +6597,7 @@ and call name (args, kwargs) : value =
       apply_pipe "mat" part ([name], kwargs)
   | "mat", [VPart _ as part] ->
       apply_pipe "mat" part ([], kwargs)
-  | ("move" | "rot" | "scale" as op), (VPart _ as part) :: rest ->
+  | ("array" | "move" | "rot" | "scale" as op), (VPart _ as part) :: rest ->
       apply_pipe op part (rest, kwargs)
   | ("mat" | "move" | "rot" | "scale" as op), [] ->
       failwith (Printf.sprintf
@@ -10717,9 +10717,13 @@ and apply_pipe op v (args, kwargs) : value =
         | None -> p in
       VPart { p with sdf = sd_union f mirrored }
   | "array", _ ->
-      let n = match args with
-        | VNum n :: _ -> int_of_float n
-        | _ -> int_of_float (kwnum kwargs "n" 2.) in
+      let copies = match args with
+        | VNum n :: _ -> n
+        | _ -> kwnum kwargs "n" (kwnum kwargs "count" 2.) in
+      if not (Float.is_finite copies) || copies < 1. then
+        failwith "array: count must be at least 1";
+      if copies > 256. then failwith "array: count must be at most 256";
+      let n = int_of_float copies in
       let off = match args with
         | _ :: o :: _ -> o
         | _ -> kw kwargs "step" (kw kwargs "off" (VVec (1.,0.,0.))) in
