@@ -26,8 +26,10 @@ Export OBJ: `bob eval --out hero.obj examples/mpfb_character.pipe`
 | Macro sliders | `macro="gender=0,age=25y,weight=0.4,muscle=0.5,height=0.5,proportions=0.5,cupsize=0.5,firmness=0.5,african=0,asian=1,caucasian=0"` — overrides preset sliders |
 | 108 face params | `face="nose.width=0.2,chin.height=0.3"` — names/ranges from the catalog |
 | Expression | `expr="neutral\|smile\|grin\|sad\|angry\|surprised\|frown"`, `intensity=0..2` |
+| Expression units | `units="eye-left-closure=1,mouth-open=0.5"` — 34 MPFB units x 3 races shipped under `targets/expression/`, blended by race weights; unknown unit is a loud error |
+| Jaw / gaze | `jaw_open=0..1` (lower-face skin rotates about the ear axis + lower teeth/tongue drop), `gaze_yaw=+-45`, `gaze_pitch=+-35` degrees (eyeball+iris rotate in socket) |
 | Assembly switches | `eyes=1`, `brows=1`, `hair="none\|cap\|ponytail"`, `teeth=1`, `tongue=1`, `cavity=1`, `mouth_open=0..1` (independent pieces, no CSG) |
-| Pose library | `pose="neutral\|nod\|look_up\|look_down\|turn_left\|turn_right\|tilt_left\|tilt_right"` — whole-head rotation about the neck pivot |
+| Pose library | `pose="neutral\|nod\|look_up\|look_down\|turn_left\|turn_right\|tilt_left\|tilt_right\|jaw_open\|look_left\|look_right"` — whole-head rotation about the neck pivot; jaw_open/look_* drive the jaw/gaze articulation |
 | Rig export | `mpfb_rig(path="rig.json", preset=..., ...)` — bones neck/head/jaw/eye_l/eye_r + normalised per-vertex weights JSON |
 | Diffuse slot | `diffuse="skin.png"`, `roughness=0.6`, `center=(x,y,z)` — head-unwrap UVs + skin material, same path as `texture()` |
 | Catalog (AI discovery) | `mpfb_catalog()` prints JSON; `mpfb_catalog(path="catalog.json")` writes it |
@@ -46,13 +48,17 @@ are loud errors. See `examples/mpfb_character.json`.
   shipped in `demos/assets/mpfb/targets`, converted from
   the upstream MakeHuman CC0 macro pack to head-subset
   indices; all 30 presets resolve.
-- Breast/height/proportions macro families are not in the
-  shipped subset: those sliders are skipped with a named
-  warning (they act below the head cut / on body
-  proportions), never silently.
-- Expression presets compose shipped detail targets;
-  missing detail targets are named in warnings. Full MPFB
-  expression units are not in the subset.
+- Breast (216), height (144) and proportions (108) macro
+  families are shipped as head-subset conversions of the
+  upstream MakeHuman CC0 targets (each file carries its
+  source path); cupsize/firmness/height/proportions
+  sliders resolve with no skip warning.  Their sculpt
+  mostly acts below the head cut, so on this head+shoulders
+  mesh the visible effect is the neck/shoulder part.
+- Expression units: all 34 MPFB units x african/asian/
+  caucasian are shipped and blended by race weights via
+  `units=`.  Named expression presets still compose detail
+  targets.
 - Hair is a parametric cap/ponytail assembly switch, not a
   strand hairstyle; use `fur()` for strand detail.
 - Diffuse uses the cylindrical head unwrap; alignment is
@@ -63,8 +69,9 @@ are loud errors. See `examples/mpfb_character.json`.
 - Teeth/tongue/cavity are parametric assemblies anchored
   at the measured mouth, not MPFB proxy assets; rig
   weights are analytic falloffs, not MPFB skin weights;
-  poses rotate the whole head (no jaw/eye articulation
-  yet — jaw/eye bones are exported for downstream use).
+  jaw/gaze articulation is analytic (skin falloff rotation
+  + eyeball/iris rotation), not MPFB rig skinning; the
+  exported jaw/eye bones remain for downstream use.
 
 ## Tests
 

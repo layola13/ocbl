@@ -1,0 +1,9 @@
+# MakeHuman target, CC0 1.0 (see ../LICENSE.ASSETS.md)
+# Source: makehumancommunity/makehuman makehuman/data/targets/breast/female-old-maxmuscle-maxweight-maxcup-maxfirmness.target
+# Converted to head-subset indices, metres, ocbl axes.
+5220 -0.00003 0 0
+5256 0.00005 -0.00002 -0.00006
+5257 0.00004 -0.00002 -0.00005
+5364 0.00003 0 0
+5400 -0.00005 -0.00002 -0.00006
+5401 -0.00004 -0.00002 -0.00005

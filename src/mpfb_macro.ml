@@ -196,10 +196,14 @@ let macro_targets p0 =
   in
   (* breast family is female-only: scaled by female weight *)
   let female_w = 1. -. p.gender in
+  (* breast/proportions sculpts start at child: the baby
+     age component fades out instead of naming targets
+     upstream does not ship *)
+  let a_child = List.filter (fun (l, _) -> l <> "baby") a in
   let breast =
     if female_w <= 1e-9 then []
     else
-      combine [ a; m; w; cup_axis p; firm_axis p ]
+      combine [ a_child; m; w; cup_axis p; firm_axis p ]
       |> List.map (fun (l, wt) ->
            (Breast, "breast/female-" ^ String.concat "-" l,
             wt *. female_w))
@@ -210,7 +214,7 @@ let macro_targets p0 =
          (Height, "height/" ^ String.concat "-" l, wt))
   in
   let proportions =
-    combine [ g; a; m; w; proportions_axis p ]
+    combine [ g; a_child; m; w; proportions_axis p ]
     |> List.map (fun (l, wt) ->
          (Proportions, "proportions/" ^ String.concat "-" l, wt))
   in
@@ -230,8 +234,9 @@ let resolve reg ?(renormalize = false) p =
         && Morph.has_suffix name "averagemuscle-averageweight")
        || (fam = Breast
            && Morph.has_suffix name
-                "averagemuscle-averageweight-averagecup-averagefirmness")
-    then () (* average breast is likewise the base identity *)
+                "averagecup-averagefirmness")
+    then () (* average cup/firmness breast is the base identity
+               for every muscle/weight (upstream ships no file) *)
     else if Hashtbl.mem reg name then applied := (fam, name, wt) :: !applied
     else if Hashtbl.mem reg base then
       applied := (fam, base, wt) :: !applied
@@ -309,13 +314,52 @@ let params_to_string p =
 
 (* ---------- expressions ---------- *)
 
-(* Unit targets shipped under expression/ in the full asset set,
-   exposed by bare unit name when present in the registry. *)
+(* Unit targets shipped under expression/ as
+   expression/<race>-<unit> (34 units x 3 races, CC0),
+   exposed by bare unit name. *)
 let expression_units reg =
   Morph.registry_names reg
   |> List.filter (fun n ->
        String.length n > 11 && String.sub n 0 11 = "expression/")
   |> List.map (fun n -> (Filename.basename n, n))
+
+let unit_names reg =
+  expression_units reg
+  |> List.map (fun (base, _) ->
+       match String.index_opt base '-' with
+       | Some i -> String.sub base (i + 1) (String.length base - i - 1)
+       | None -> base)
+  |> List.sort_uniq compare
+
+(* units spec "eye-left-closure=0.8,mouth-open=0.5" with race
+   weights [(race, weight)] -> weighted target list.  Unknown
+   unit names are a loud error listing what is shipped. *)
+let unit_weights reg races spec =
+  let have = unit_names reg in
+  if String.trim spec = "" then []
+  else
+    String.split_on_char ',' spec
+    |> List.concat_map (fun part ->
+         let part = String.trim part in
+         match String.index_opt part '=' with
+         | None -> Morph.error "units item %S: expected name=value" part
+         | Some i ->
+             let name = String.trim (String.sub part 0 i) in
+             let vs = String.trim
+                 (String.sub part (i + 1)
+                    (String.length part - i - 1)) in
+             let v = match float_of_string_opt vs with
+               | Some f when f >= 0. && f <= 2. -> f
+               | _ -> Morph.error
+                        "units %S: value %S outside 0..2" name vs in
+             if not (List.mem name have) then
+               Morph.error "unknown expression unit %S (have: %s)"
+                 name (String.concat ", " have);
+             List.filter_map (fun (race, rw) ->
+               let full = "expression/" ^ race ^ "-" ^ name in
+               if rw > 1e-9 && Hashtbl.mem reg full
+               then Some (full, clamp01 (v *. rw))
+               else None) races)
 
 (* Named presets composed from shipped detail targets.
    Weights are at intensity 1; scale linearly, clamp per target. *)

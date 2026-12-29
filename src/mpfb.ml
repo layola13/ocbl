@@ -343,6 +343,18 @@ let expr_offsets name intensity =
     with Morph.Morph_error e -> invalid_arg ("Mpfb.face: " ^ e) in
   (offsets_of_weights applied, missing)
 
+(* Expression units spec + race weights -> offsets.
+   Unknown units fail loudly (Mpfb_macro.unit_weights). *)
+let unit_offsets races spec =
+  let reg = shipped_registry () in
+  let weights =
+    try Mpfb_macro.unit_weights reg races spec
+    with Morph.Morph_error e -> invalid_arg ("Mpfb.face: " ^ e) in
+  offsets_of_weights weights
+
+let expression_unit_names () =
+  Mpfb_macro.unit_names (shipped_registry ())
+
 (* macro-target resolver: preset -> orig-index -> dm
    offset.  Defaults to the shipped-data resolver;
    assign None / another resolver to override. *)
@@ -396,7 +408,7 @@ let socket_offset b offsets side =
 (* Complete convex sphere, poles on the front-back axis
    so the exposed cap is smooth.  Returns verts/faces
    with indices offset by [base_i]. *)
-let eyeball ~scale ~at ~centre_mh ~base_i =
+let eyeball ~scale ~at ~centre_mh ~base_i ?(gaze_yaw = 0.) ?(gaze_pitch = 0.) () =
   let seg = 32 and rings = 24 in
   let r = eye_radius_dm in
   let pt theta phi =
@@ -433,6 +445,47 @@ let eyeball ~scale ~at ~centre_mh ~base_i =
     faces := [ back; ring (rings - 1) (i + 1);
                ring (rings - 1) i ] :: !faces
   done;
+  (* iris cap: a flattened disc on the front pole, so gaze
+     rotation is visible; pupil is the cap centre vertex
+     raised slightly.  Cap radius 0.45 r (iris ~13 mm on a
+     30 mm ball), sitting 0.002 dm proud of the sphere. *)
+  let centre_out = to_out ~scale ~at centre_mh in
+  let iris_base = base_i + Array.length verts in
+  let iris_seg = 24 in
+  let iris_r = 0.45 *. r in
+  let iris_verts = ref
+    [ to_out ~scale ~at
+        (add centre_mh (v3 0. 0. (r +. 0.004))) ] in
+  for i = 0 to iris_seg - 1 do
+    let t = 2. *. pi *. float_of_int i /. float_of_int iris_seg in
+    let lx = iris_r *. cos t and ly = iris_r *. sin t in
+    let lz = sqrt (max 0. (r *. r -. iris_r *. iris_r)) +. 0.002 in
+    iris_verts := to_out ~scale ~at
+      (add centre_mh (v3 lx ly lz)) :: !iris_verts
+  done;
+  let iris_verts = Array.of_list (List.rev !iris_verts) in
+  for i = 0 to iris_seg - 1 do
+    faces := [ iris_base;
+               iris_base + 1 + i;
+               iris_base + 1 + ((i + 1) mod iris_seg) ] :: !faces
+  done;
+  let verts = Array.append verts iris_verts in
+  (* gaze: rotate ball+iris about the eye centre.
+     yaw degrees + = look to character's left (+x),
+     pitch degrees + = look up. *)
+  let yaw = gaze_yaw *. pi /. 180.
+  and pitch = gaze_pitch *. pi /. 180. in
+  let verts =
+    if yaw = 0. && pitch = 0. then verts
+    else Array.map (fun v ->
+      let d = sub v centre_out in
+      (* pitch about x: front (-y) rises with +pitch *)
+      let d = v3 d.x
+                (d.y *. cos pitch +. d.z *. sin pitch)
+                (-. d.y *. sin pitch +. d.z *. cos pitch) in
+      let d = v3 (d.x *. cos yaw -. d.y *. sin yaw)
+                 (d.x *. sin yaw +. d.y *. cos yaw) d.z in
+      add centre_out d) verts in
   (verts, !faces)
 
 (* ---- brows ----
@@ -519,8 +572,22 @@ let brow_strip ~scale ~at ~verts ~faces ~normals ~w ~side ~base_i =
               end
             end) [ (a, b, c); (a, c, d) ]
       | _ -> ()) faces;
-    if !best_y = infinity then
-      invalid_arg "Mpfb.face: brow station off the skin";
+    if !best_y = infinity then begin
+      (* morphs that translate the whole head (height /
+         proportions macro) can move the brow ridge off the
+         designed station: fall back to the nearest front
+         skin vertex instead of failing the build *)
+      let best_d = ref infinity in
+      Array.iteri (fun i v ->
+        if v.y < at.y -. scale *. 0.3 then begin
+          let d = (v.x -. x) ** 2. +. (v.z -. z) ** 2. in
+          if d < !best_d then begin
+            best_d := d; best_y := v.y; best_n := normals.(i)
+          end
+        end) verts;
+      if !best_y = infinity then
+        invalid_arg "Mpfb.face: brow station off the skin"
+    end;
     (v3 x !best_y z, !best_n) in
   let pts =
     Array.init stations (fun j ->
@@ -818,7 +885,8 @@ let rig_weights ~at ~w v =
    neck pivot (skin + assemblies move together). ---- *)
 let pose_names =
   [ "neutral"; "nod"; "look_up"; "look_down";
-    "turn_left"; "turn_right"; "tilt_left"; "tilt_right" ]
+    "turn_left"; "turn_right"; "tilt_left"; "tilt_right";
+    "jaw_open"; "look_left"; "look_right" ]
 
 (* (pitch about x, yaw about z, roll about y) radians *)
 let pose_angles = function
@@ -829,6 +897,7 @@ let pose_angles = function
   | "turn_right" -> (0., -0.45, 0.)
   | "tilt_left" -> (0., 0., 0.22)
   | "tilt_right" -> (0., 0., -0.22)
+  | "jaw_open" | "look_left" | "look_right" -> (0., 0., 0.)
   | other ->
       invalid_arg ("Mpfb.face: unknown pose " ^ other
                    ^ " (want " ^ String.concat ", " pose_names ^ ")")
@@ -856,7 +925,8 @@ let apply_pose ~at ~w ~pose (m : Mesh.mesh) : Mesh.mesh =
 let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
     ?preset ?(eyes = false) ?(brows = false) ?(hair = "none")
     ?(teeth = false) ?(tongue = false) ?(cavity = false)
-    ?(mouth_open = 0.)
+    ?(mouth_open = 0.) ?(jaw_open = 0.)
+    ?(gaze_yaw = 0.) ?(gaze_pitch = 0.)
     ?(offsets = fun _ -> zero) () : Mesh.mesh =
   if scale <= 0. then
     invalid_arg "Mpfb.face: scale must be positive";
@@ -875,9 +945,48 @@ let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
     if not (List.mem name !known_weights) then
       invalid_arg ("Mpfb.face: unknown morph weight " ^ name))
     weights;
+  if not (jaw_open >= 0. && jaw_open <= 1.) then
+    invalid_arg "Mpfb.face: jaw_open outside 0..1";
+  if abs_float gaze_yaw > 45. || abs_float gaze_pitch > 35. then
+    invalid_arg "Mpfb.face: gaze_yaw/gaze_pitch outside +-45/+-35 deg";
+  let jaw = max mouth_open jaw_open in
   let b = Lazy.force base in
-  let skin = Array.mapi (fun i v ->
+  let skin0 = Array.mapi (fun i v ->
     to_out ~scale ~at (add v (offsets b.orig.(i)))) b.verts_mh in
+  (* jaw articulation: lower-face skin rotates about the
+     ear axis (jaw bone head), weight by height below the
+     mouth line and frontness, so chin/lower lip drop and
+     swing back while cheeks/neck stay.  Angle 0.45 rad
+     at jaw=1 (~26 deg, wide open). *)
+  let skin =
+    if jaw <= 0. then skin0
+    else begin
+      let w = head_width ~scale ~at skin0 in
+      if w <= 0. then skin0
+      else begin
+        let pupil_z = at.z +. 0.0014 in
+        let mouth_z = pupil_z -. 0.39 *. w in
+        let pivot = v3 at.x (at.y -. 0.10 *. w)
+                      (pupil_z -. 0.42 *. w) in
+        let ang = jaw *. 0.45 in
+        Array.map (fun v ->
+          let zw = smoothstep (mouth_z +. 0.06 *. w)
+                     (mouth_z -. 0.18 *. w) v.z in
+          let fw = smoothstep (at.y +. 0.05 *. w)
+                     (at.y -. 0.55 *. w) v.y in
+          let wt = zw *. fw in
+          if wt <= 0. then v
+          else begin
+            let d = sub v pivot in
+            (* rotate about x: front (-y) swings down *)
+            let d' = v3 d.x
+                       (d.y *. cos ang -. d.z *. sin ang)
+                       (d.y *. sin ang +. d.z *. cos ang) in
+            let rot = add pivot d' in
+            add (mul v (1. -. wt)) (mul rot wt)
+          end) skin0
+      end
+    end in
   let verts = ref [ skin ] and faces = ref [ b.faces ] in
   let next = ref (Array.length skin) in
   let append (vs, fs) =
@@ -887,7 +996,7 @@ let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
     List.iter (fun side ->
       let centre_mh =
         add (eye_centre_mh side) (socket_offset b offsets side) in
-      append (eyeball ~scale ~at ~centre_mh ~base_i:!next))
+      append (eyeball ~scale ~at ~centre_mh ~base_i:!next ~gaze_yaw ~gaze_pitch ()))
       [ 1.; -1. ];
   if brows then begin
     let normals = skin_normals skin b.faces in
@@ -919,7 +1028,7 @@ let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
     if w <= 0. then
       invalid_arg "Mpfb.face: cannot measure head width";
     append (mouth_pieces ~at ~w ~teeth ~tongue ~cavity
-              ~mouth_open ~base_i:!next)
+              ~mouth_open:jaw ~base_i:!next)
   end;
   { Mesh.verts = Array.concat (List.rev !verts);
     faces = List.concat (List.rev !faces) }

@@ -33,6 +33,10 @@ type character = {
   hair : string;                (* none | cap | ponytail *)
   teeth : bool; tongue : bool; cavity : bool;
   mouth_open : float;           (* 0..1 *)
+  jaw_open : float;             (* 0..1, jaw articulation *)
+  gaze_yaw : float;             (* degrees, +-45 *)
+  gaze_pitch : float;           (* degrees, +-35 *)
+  units : string;               (* expression units spec *)
   pose : string;                (* Mpfb.pose_names *)
   diffuse : string option;
   roughness : float;
@@ -44,7 +48,9 @@ let default = {
   preset = None; macro = ""; face = []; expr = "";
   intensity = 1.; eyes = false; brows = false;
   hair = "none"; teeth = false; tongue = false;
-  cavity = false; mouth_open = 0.; pose = "neutral";
+  cavity = false; mouth_open = 0.; jaw_open = 0.;
+  gaze_yaw = 0.; gaze_pitch = 0.; units = "";
+  pose = "neutral";
   diffuse = None; roughness = 0.6;
   scale = 0.1; at = zero;
 }
@@ -68,6 +74,11 @@ let check c =
       c.pose (String.concat ", " Mpfb.pose_names);
   if not (c.mouth_open >= 0. && c.mouth_open <= 1.) then
     err "mpfb_character: mouth_open %g outside 0..1" c.mouth_open;
+  if not (c.jaw_open >= 0. && c.jaw_open <= 1.) then
+    err "mpfb_character: jaw_open %g outside 0..1" c.jaw_open;
+  if abs_float c.gaze_yaw > 45. || abs_float c.gaze_pitch > 35. then
+    err "mpfb_character: gaze %g/%g outside +-45/+-35 deg"
+      c.gaze_yaw c.gaze_pitch;
   if not (c.scale > 0.) then
     err "mpfb_character: scale must be positive";
   if not (c.intensity >= 0. && c.intensity <= 2.) then
@@ -169,16 +180,35 @@ let build c =
          ^ String.concat ", " missing) :: !warnings;
     layers := off :: !layers
   end;
+  if String.trim c.units <> "" then begin
+    let p = macro_params c in
+    let total = p.Mpfb_macro.african +. p.Mpfb_macro.asian
+                +. p.Mpfb_macro.caucasian in
+    let races =
+      if total <= 1e-9 then [ ("caucasian", 1.) ]
+      else [ ("african", p.Mpfb_macro.african /. total);
+             ("asian", p.Mpfb_macro.asian /. total);
+             ("caucasian", p.Mpfb_macro.caucasian /. total) ] in
+    layers := Mpfb.unit_offsets races c.units :: !layers
+  end;
   let layers = !layers in
   let offsets i =
     List.fold_left (fun acc f -> add acc (f i)) zero layers in
+  let jaw = max c.jaw_open
+              (if c.pose = "jaw_open" then 0.8 else 0.) in
+  let gaze_yaw = c.gaze_yaw +. (match c.pose with
+                   | "look_left" -> 30. | "look_right" -> -30.
+                   | _ -> 0.) in
   let mesh =
     Mpfb.face ~scale:c.scale ~at:c.at ~eyes:c.eyes
       ~brows:c.brows ~hair:c.hair ~teeth:c.teeth
       ~tongue:c.tongue ~cavity:c.cavity
-      ~mouth_open:c.mouth_open ~offsets () in
+      ~mouth_open:c.mouth_open ~jaw_open:jaw
+      ~gaze_yaw ~gaze_pitch:c.gaze_pitch ~offsets () in
   let mesh =
-    if c.pose = "neutral" then mesh
+    if c.pose = "neutral" || c.pose = "jaw_open"
+       || c.pose = "look_left" || c.pose = "look_right"
+    then mesh
     else
       let skin = Array.sub mesh.Mesh.verts 0
                    (min 4497 (Array.length mesh.Mesh.verts)) in
@@ -222,6 +252,12 @@ let to_json c =
        ",\"teeth\":%b,\"tongue\":%b,\"cavity\":%b,\
         \"mouth_open\":%g,\"pose\":\"%s\""
        c.teeth c.tongue c.cavity c.mouth_open (esc c.pose));
+  if c.jaw_open <> 0. || c.gaze_yaw <> 0. || c.gaze_pitch <> 0.
+     || c.units <> "" then
+    Buffer.add_string b
+      (Printf.sprintf
+         ",\"jaw_open\":%g,\"gaze_yaw\":%g,\"gaze_pitch\":%g,\"units\":\"%s\""
+         c.jaw_open c.gaze_yaw c.gaze_pitch (esc c.units));
   (match c.diffuse with
    | Some d ->
        Buffer.add_string b
@@ -372,6 +408,10 @@ let of_json text =
         | "tongue", JBool b -> c := { !c with tongue = b }
         | "cavity", JBool b -> c := { !c with cavity = b }
         | "mouth_open", JNum x -> c := { !c with mouth_open = x }
+        | "jaw_open", JNum x -> c := { !c with jaw_open = x }
+        | "gaze_yaw", JNum x -> c := { !c with gaze_yaw = x }
+        | "gaze_pitch", JNum x -> c := { !c with gaze_pitch = x }
+        | "units", JStr s -> c := { !c with units = s }
         | "pose", JStr s -> c := { !c with pose = s }
         | "diffuse", JStr s -> c := { !c with diffuse = Some s }
         | "diffuse", JNull -> c := { !c with diffuse = None }
@@ -382,6 +422,7 @@ let of_json text =
         | ("version" | "preset" | "macro" | "face" | "expr"
           | "intensity" | "eyes" | "brows" | "hair" | "teeth"
           | "tongue" | "cavity" | "mouth_open" | "pose"
+          | "jaw_open" | "gaze_yaw" | "gaze_pitch" | "units"
           | "diffuse"
           | "roughness" | "scale" | "at"), _ -> bad ()
         | _ -> err "mpfb_character: unknown field %s" k) fields;
@@ -418,7 +459,10 @@ let catalog_json () =
      \"firmness\",\"african\",\"asian\",\"caucasian\"],\
      \"expressions\":[%s],\"hair\":[%s],\
      \"assembly\":[\"eyes\",\"brows\",\"hair\",\"teeth\",\
-     \"tongue\",\"cavity\"],\"poses\":[%s],\"face\":%s}"
+     \"tongue\",\"cavity\"],\"poses\":[%s],\
+     \"expression_units\":[%s],\
+     \"articulation\":[\"jaw_open\",\"gaze_yaw\",\"gaze_pitch\"],\
+     \"face\":%s}"
     (String.concat ","
        (List.map (fun p ->
           Printf.sprintf "\"%s\"" (Mpfb.preset_name p))
@@ -434,6 +478,9 @@ let catalog_json () =
        (List.map (Printf.sprintf "\"%s\"") Mpfb.hair_styles))
     (String.concat ","
        (List.map (Printf.sprintf "\"%s\"") Mpfb.pose_names))
+    (String.concat ","
+       (List.map (Printf.sprintf "\"%s\"")
+          (Mpfb.expression_unit_names ())))
     face_json
 
 (* ---------- constraint validation on a built mesh ----------

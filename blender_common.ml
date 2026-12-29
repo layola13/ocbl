@@ -2009,17 +2009,20 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "cell"]);
     ("mpfb_face", [], ["scale"; "at"; "preset"; "eyes"; "brows";
       "hair"; "teeth"; "tongue"; "cavity"; "mouth_open"; "pose";
+      "jaw_open"; "gaze_yaw"; "gaze_pitch"; "units";
       "face"; "macro"; "expr"; "intensity"; "diffuse";
       "roughness"; "center"]);
     ("mpfb_rig", [], ["path"; "scale"; "at"; "preset"; "eyes";
       "brows"; "hair"; "teeth"; "tongue"; "cavity";
-      "mouth_open"; "face"; "macro"; "expr"; "intensity"]);
+      "mouth_open"; "jaw_open"; "gaze_yaw"; "gaze_pitch";
+      "units"; "face"; "macro"; "expr"; "intensity"]);
     ("mpfb_catalog", [], ["path"]);
     ("mpfb_validate", [], []);
     ("save_character", [s "path"], ["path"; "preset"; "eyes";
       "brows"; "hair"; "teeth"; "tongue"; "cavity";
-      "mouth_open"; "pose"; "face"; "macro"; "expr"; "intensity";
-      "diffuse"; "roughness"; "scale"; "at"]);
+      "mouth_open"; "pose"; "jaw_open"; "gaze_yaw";
+      "gaze_pitch"; "units"; "face"; "macro"; "expr";
+      "intensity"; "diffuse"; "roughness"; "scale"; "at"]);
     ("load_character", [s "path"], ["path"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
@@ -3531,6 +3534,10 @@ and mpfb_character_of_kwargs kwargs =
     teeth = flag "teeth"; tongue = flag "tongue";
     cavity = flag "cavity";
     mouth_open = kwnum kwargs "mouth_open" 0.;
+    jaw_open = kwnum kwargs "jaw_open" 0.;
+    gaze_yaw = kwnum kwargs "gaze_yaw" 0.;
+    gaze_pitch = kwnum kwargs "gaze_pitch" 0.;
+    units = (match str "units" with Some s -> s | None -> "");
     pose = (match str "pose" with Some s -> s | None -> "neutral");
     hair = (match str "hair" with Some s -> s | None -> "none");
     diffuse = str "diffuse";

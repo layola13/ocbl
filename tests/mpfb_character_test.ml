@@ -43,10 +43,10 @@ let () =
   check "face/macro/expr mesh differs from preset"
     (mesh2.Mesh.verts.(100) <> mesh.Mesh.verts.(100)
      || mesh2.Mesh.verts.(1000) <> mesh.Mesh.verts.(1000));
-  check "skipped macro families warned, not silent"
-    (List.exists (fun w ->
+  check "breast/height/proportions shipped: no skip warning"
+    (not (List.exists (fun w ->
        String.length w > 10
-       && String.sub w 0 10 = "macro fami") warnings);
+       && String.sub w 0 10 = "macro fami") warnings));
 
   (* red probes: illegal values fail loudly *)
   check "unknown preset loud"
@@ -152,6 +152,64 @@ let () =
   check "roundtrip mouth/pose"
     (back_m.teeth && back_m.tongue && back_m.cavity
      && back_m.mouth_open = 0.6 && back_m.pose = "neutral");
+
+  (* breast/height/proportions macro families shipped *)
+  List.iter (fun macro ->
+    let (mm, ws) = build { c with macro } in
+    check ("macro family builds no skip: " ^ macro)
+      (Array.length mm.Mesh.verts = Array.length mesh.Mesh.verts
+       && not (List.exists (fun w ->
+            String.length w > 10
+            && String.sub w 0 10 = "macro fami") ws)))
+    [ "cupsize=1,firmness=0"; "cupsize=0,firmness=1";
+      "height=1"; "height=0"; "proportions=1"; "proportions=0";
+      "height=0.8,proportions=0.2,cupsize=0.9,firmness=0.1,age=60y" ];
+  let (mh1, _) = build { c with macro = "height=1" } in
+  let (mh0, _) = build { c with macro = "height=0" } in
+  check "height extremes differ" (mh1.Mesh.verts <> mh0.Mesh.verts);
+
+  (* expression units shipped (34 x 3 races) *)
+  check "34 expression units"
+    (List.length (Mpfb.expression_unit_names ()) = 34);
+  let (mu, _) = build { c with
+                  units = "eye-left-closure=1,eye-right-closure=1" } in
+  check "units move skin" (mu.Mesh.verts <> mesh.Mesh.verts);
+  check "unknown unit loud"
+    (raises (fun () -> build { c with units = "wink=1" }));
+  check "unit value out of range loud"
+    (raises (fun () -> build { c with
+                        units = "eye-left-closure=3" }));
+
+  (* jaw + gaze articulation *)
+  let (mj, _) = build { cm with jaw_open = 1. } in
+  (* chin vertex = lowest front-face vertex when closed;
+     track the same vertex (it also swings back) *)
+  let chin_i =
+    let best = ref 0 and bz = ref infinity in
+    Array.iteri (fun i v ->
+      if i < 4497 && v.Math.y < -0.08 && v.Math.z < !bz
+      then begin bz := v.Math.z; best := i end) mesh_m.Mesh.verts;
+    !best in
+  let (mclosed, _) = build { cm with mouth_open = 0. } in
+  check "jaw_open drops chin"
+    (mj.Mesh.verts.(chin_i).Math.z
+     < mclosed.Mesh.verts.(chin_i).Math.z -. 0.005);
+  check "jaw_open out of range loud"
+    (raises (fun () -> build { cm with jaw_open = 2. }));
+  let (mg, _) = build { c with gaze_yaw = 30.; gaze_pitch = 10. } in
+  check "gaze moves eyeballs, skin untouched"
+    (Array.sub mg.Mesh.verts 0 4497
+     = Array.sub mesh.Mesh.verts 0 4497
+     && mg.Mesh.verts <> mesh.Mesh.verts);
+  check "gaze out of range loud"
+    (raises (fun () -> build { c with gaze_yaw = 90. }));
+  (* round trip carries jaw/gaze/units *)
+  save path { cm with jaw_open = 0.7; gaze_yaw = 15.;
+              units = "eye-left-closure=0.5" };
+  let back_j = load path in
+  check "roundtrip jaw/gaze/units"
+    (back_j.jaw_open = 0.7 && back_j.gaze_yaw = 15.
+     && back_j.units = "eye-left-closure=0.5");
 
   if !failures > 0 then begin
     Printf.printf "%d FAILURES\n" !failures; exit 1

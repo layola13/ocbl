@@ -16,6 +16,11 @@ save_character/load_character、OBJ 导出示例、23 项测试。
 old 预设响亮失败（catalog 标 supported_presets 4/30）；
 breast/height/proportions 家族缺 target 显式警告跳过；
 teeth/rig/pose 仍缺（下表 P0 余项）。
+2026-12-29 续：年龄 macro 包入库 30 预设全通；teeth/tongue/
+cavity 装配、rig+weights 导出、pose 库落地；breast216/
+height144/proportions108 macro 家族 + expression units
+34x3 CC0 入库（units= 按人种权重混合）；jaw_open 下脸
+皮肤绕耳轴转动、gaze_yaw/pitch 眼球+虹膜转动落地。
 
 ## 已有（不重复造）
 
@@ -58,9 +63,9 @@ teeth/rig/pose 仍缺（下表 P0 余项）。
 7. **Pose 库/姿势参数**（半）：anim 有 cycle，无命名 pose（站立/
    转头/微笑定格）与 pose JSON 存取（MPFB Load pose）。
    AI：`pose(rig, name="head_turn_left", amount=0.7)` / `pose_json=...`
-8. **表情 units 全集**（半）：mpfb_macro 只有 7 预设组合，真
-   expression units 数据未入库。入库即插即用（接口已留）。
-   AI：`expr="smile", intensity=0.8`（已有）+ `expr_units={...}`
+8. **表情 units 全集**（已落地 2026-12-29）：34 units x 3 人种
+   CC0 入库，`units="eye-left-closure=1"` 按人种权重混合；
+   7 个命名预设保留。
 9. **头发资产**（半）：render 有 strand 生成，无发型资产/贴合头皮
    接口（马尾等）。AI：`hair(style="ponytail", color=..., length=0.4)`
 10. **Save/load 角色文件**（缺）：MPFB Manage save files 对应——
