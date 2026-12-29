@@ -1,0 +1,1 @@
+head = load("demos/assets/mpfb/base_head.obj") | morph(dir="demos/assets/mpfb/targets", weights="caucasian-female-young=0.68,asian-female-young=0.32,head-oval=0.18,chin-width-decr=0.13,nose-scale-depth-incr=0.1,nose-scale-horiz-decr=0.12,mouth-lowerlip-volume-incr=0.22,mouth-upperlip-volume-incr=0.20",at=(0,0.06,-0.73))
