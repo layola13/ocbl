@@ -13941,7 +13941,12 @@ let render_fast () =
                        | None -> 0.2)
                     else p.rough_var);
                    a0x;a0y;a0z; a1x;a1y;a1z; a2x;a2y;a2z;
-                   ox;oy;oz |] :: !mats;
+                   ox;oy;oz;
+                   p.clearcoat; p.sheen; p.ior; p.depth;
+                   (let (ex,ey,ez) = p.edge in ex);
+                   (let (_,ey,_) = p.edge in ey);
+                   (let (_,_,ez) = p.edge in ez);
+                   p.dirt |] :: !mats;
         incr mats_n;
         let (tstart, tcount) =
           match List.find_opt (fun (sp, _, _) -> sp == src_p)
@@ -14049,7 +14054,9 @@ let render_fast () =
                | Some c -> c | None -> p.color in
              mats := [| hr; hg; hb; 0.; 0.65;
                         0.; 0.; 0.; 0.; 0.; 1.;
-                        hr; hg; hb; 0.; 4.; 0.; 0. |] :: !mats;
+                        hr; hg; hb; 0.; 4.; 0.; 0.;
+                        1.;0.;0.; 0.;1.;0.; 0.;0.;1.; 0.;0.;0.;
+                        0.; 0.; 1.45; 0.; 0.;0.;0.; 0. |] :: !mats;
              incr mats_n;
              tri_ensure (want * 2);
              let chunk = !tri_arr in
@@ -14230,6 +14237,17 @@ let render_fast () =
          mk (0.6, 3.0, 2.4) 40. 1.6 (Math.v3 1. 1. 1.)]
     end else [] in
   let lights = scene.rlights @ rig in
+  let lights =
+    if scene.rworld.Render.sun_strength > 0.
+       && not (List.exists (fun l -> l.Render.kind = Render.Sun)
+                 scene.rlights)
+    then lights @ [{ (Render.mk_light Render.Sun Math.zero
+                        (Math.neg scene.rworld.Render.sun_dir)
+                        (v3_of_vec scene.sun_color)
+                        scene.rworld.Render.sun_strength)
+                     with Render.radius = scene.sun_size;
+                          camera = true }]
+    else lights in
   scene.lights_count <- List.length lights;
   let lights_arr = Array.concat (List.map (fun l ->
     [| (match l.Render.kind with
@@ -14240,7 +14258,8 @@ let render_fast () =
        l.Render.color.Math.x; l.Render.color.Math.y;
        l.Render.color.Math.z;
        l.Render.power; l.Render.size; l.Render.size2;
-       l.Render.angle; l.Render.radius |]) lights) in
+       l.Render.angle; l.Render.radius;
+       float_of_int l.Render.soft; l.Render.blend |]) lights) in
   let world =
     if studio && sky_default then
       let top = if own then 0.25 else 0.03 in
@@ -15279,12 +15298,6 @@ let render () =
           else (0.45, 0.45) in
         let g = clamp ((clamp lev low top /. max lev 1e-9) ** 0.75)
                   0.01 2.5 in
-        if Sys.getenv_opt "BOB_FAST_METER" <> None then begin
-          let oc = open_out_gen [Open_append; Open_creat] 0o644
-                     "/tmp/fast_meter.log" in
-          Printf.fprintf oc "traced lev=%.4f gain=%.4f\n" lev g;
-          close_out oc
-        end;
         scene.gain <- g; g
       end in
     prep_stage "meter";

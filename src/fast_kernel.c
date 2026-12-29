@@ -58,10 +58,12 @@ static float clampf(float x, float lo, float hi) {
 }
 
 #define TRI_STRIDE 19
-#define MAT_STRIDE 30 /* + uv axes 9 + origin 3 (soft triplanar) */
-#define LIGHT_STRIDE 15
+#define MAT_STRIDE 38 /* + uv axes/origin + clearcoat sheen ior depth edge3 dirt */
+#define LIGHT_STRIDE 17 /* + soft blend */
 #define INST_STRIDE 21 /* + bbox lo3 hi3 */
-#define MAX_LIGHTS 8
+#define MAX_LIGHTS 12
+#define WAYS 32
+#define WAY_N 256
 #define SHADOW_N 1024
 
 typedef struct {
@@ -85,6 +87,7 @@ typedef struct {
   int *tri_id;       /* -1 empty, -2 ground */
   float *bary;       /* 2 per subsample */
   float *shadow[MAX_LIGHTS];
+  float *shadow_mip[MAX_LIGHTS][2];
   V3 sh_eye[MAX_LIGHTS], sh_right[MAX_LIGHTS], sh_up[MAX_LIGHTS],
      sh_fwd[MAX_LIGHTS];
   float sh_half[MAX_LIGHTS], sh_near[MAX_LIGHTS], sh_far[MAX_LIGHTS];
@@ -93,7 +96,19 @@ typedef struct {
      vnorm + cosf per pixel per light) */
   int lkind[MAX_LIGHTS]; V3 lpos[MAX_LIGHTS], ldir[MAX_LIGHTS],
      lcol[MAX_LIGHTS]; float lpower[MAX_LIGHTS], lsize[MAX_LIGHTS],
-     lsize2[MAX_LIGHTS], louter[MAX_LIGHTS];
+     lsize2[MAX_LIGHTS], louter[MAX_LIGHTS], linner[MAX_LIGHTS],
+     lradius[MAX_LIGHTS], lblend[MAX_LIGHTS];
+  int lsoft[MAX_LIGHTS], lrect[MAX_LIGHTS];
+  float dim;
+  /* upstream around(): 32 ways, their sky/room gather, shadow maps */
+  V3 mid; float ball;
+  V3 way_dir[WAYS], way_sky[WAYS], way_room[WAYS];
+  float *way_shadow[WAYS];
+  float *way_mip[WAYS][2];
+  V3 way_eye[WAYS], way_right[WAYS], way_up[WAYS];
+  V3 room_down;
+  V3 far_table[512]; int far_ready;
+  V3 sky_table[4][512]; int sky_ready;
   int sh_ok[MAX_LIGHTS];
   const float *sky; int sky_w, sky_h;
   float sky_rot, sky_blend; /* equirect panorama, rot in turns */
@@ -105,10 +120,11 @@ typedef struct {
   V3 sky_axis[6];    /* ambient sky for axis normals, cached */
 } Fast;
 
-/* 8 subsample offsets (deterministic, upstream-like spread) */
+/* upstream draw.rt ACROSS/DOWN subsample points */
 static const float SUB[8][2] = {
-  {0.125f,0.375f},{0.375f,0.875f},{0.625f,0.125f},{0.875f,0.625f},
-  {0.375f,0.125f},{0.875f,0.375f},{0.125f,0.625f},{0.625f,0.875f}
+  {0.5625f,0.3125f},{0.4375f,0.6875f},{0.8125f,0.5625f},
+  {0.3125f,0.1875f},{0.1875f,0.8125f},{0.0625f,0.4375f},
+  {0.6875f,0.9375f},{0.9375f,0.0625f}
 };
 
 typedef struct { Fast *f; int y0, y1, pass; } Band;
@@ -388,12 +404,35 @@ static void run_bands(Fast *f, int pass, int nthreads) {
 }
 
 /* shadow maps: orthographic depth from each light */
-typedef struct { Fast *f; int li, y0, y1; } ShadowBand;
+typedef struct { Fast *f; int li, y0, y1;
+  float *buf; int n; V3 eye, right, up, dir; float half, focal;
+} ShadowBand;
+
+/* upstream small(): 4x4 nearest pooling; empty below 32 */
+static float *mip_of(const float *buf,int N){
+  int n=N/4;
+  if(n<32) return NULL;
+  float *out=calloc((size_t)n*n,sizeof(float));
+  if(!out) return NULL;
+  for(int y=0;y<n;y++) for(int x=0;x<n;x++){
+    float m=0;
+    for(int j=0;j<4;j++) for(int i=0;i<4;i++){
+      float d=buf[(size_t)(y*4+j)*N+(x*4+i)];
+      if(d>0&&(m==0||d<m)) m=d;
+    }
+    out[(size_t)y*n+x]=m;
+  }
+  return out;
+}
+static void build_mips(const float *buf,int N,float *out[2]){
+  out[0]=mip_of(buf,N);
+  out[1]=out[0]?mip_of(out[0],N/4):NULL;
+}
 static void shadow_band(void *arg) {
-  ShadowBand *b = arg; Fast *f = b->f; int li = b->li;
-  V3 eye = f->sh_eye[li], right = f->sh_right[li];
-  V3 up = f->sh_up[li], dir = f->sh_fwd[li];
-  float half = f->sh_half[li];
+  ShadowBand *b = arg; Fast *f = b->f;
+  V3 eye = b->eye, right = b->right;
+  V3 up = b->up, dir = b->dir;
+  float half = b->half; int N = b->n;
   for (int ii = 0; ii < f->ninsts; ii++) {
    const float *inst = f->insts + (size_t)ii * INST_STRIDE;
    int tstart = (int)inst[0], tcount = (int)inst[1];
@@ -413,13 +452,13 @@ static void shadow_band(void *arg) {
     for (int k = 0; k < 3; k++) {
       V3 q = vsub(xform_p(xa, v3(t[k*3], t[k*3+1], t[k*3+2])), eye);
       sz[k] = vdot(q, dir);
-      if (f->sh_focal[li] > 0) {
+      if (b->focal > 0) {
         float iz = 1.0f / fmaxf(sz[k], 0.02f);
-        sx[k] = SHADOW_N*0.5f + vdot(q, right) * iz * f->sh_focal[li];
-        sy[k] = SHADOW_N*0.5f - vdot(q, up) * iz * f->sh_focal[li];
+        sx[k] = N*0.5f + vdot(q, right) * iz * b->focal;
+        sy[k] = N*0.5f - vdot(q, up) * iz * b->focal;
       } else {
-        sx[k] = (vdot(q, right) / half * 0.5f + 0.5f) * SHADOW_N;
-        sy[k] = (0.5f - vdot(q, up) / half * 0.5f) * SHADOW_N;
+        sx[k] = (vdot(q, right) / half * 0.5f + 0.5f) * N;
+        sy[k] = (0.5f - vdot(q, up) / half * 0.5f) * N;
       }
     }
     if (fmaxf(sz[0], fmaxf(sz[1], sz[2])) < 0.02f) continue;
@@ -431,7 +470,7 @@ static void shadow_band(void *arg) {
     int x1 = (int)ceilf(fmaxf(sx[0], fmaxf(sx[1], sx[2])));
     int y0 = (int)floorf(fminf(sy[0], fminf(sy[1], sy[2])));
     int y1 = (int)ceilf(fmaxf(sy[0], fmaxf(sy[1], sy[2])));
-    x0 = x0 < 0 ? 0 : x0; x1 = x1 >= SHADOW_N ? SHADOW_N-1 : x1;
+    x0 = x0 < 0 ? 0 : x0; x1 = x1 >= N ? N-1 : x1;
     y0 = y0 < b->y0 ? b->y0 : y0; y1 = y1 >= b->y1 ? b->y1-1 : y1;
     if (y1 < y0 || x1 < x0) continue;
     float dw0x = (sy[1]-sy[2]) * inv, dw0y = (sx[2]-sx[1]) * inv;
@@ -447,7 +486,7 @@ static void shadow_band(void *arg) {
         float w2 = 1.0f - w0 - w1;
         if (w0 < 0 || w1 < 0 || w2 < 0) continue;
         float z = w0*sz[0] + w1*sz[1] + w2*sz[2];
-        float *cell = &f->shadow[li][(size_t)y * SHADOW_N + x];
+        float *cell = &b->buf[(size_t)y * N + x];
         if (*cell == 0 || z < *cell) *cell = z;
       }
     }
@@ -498,72 +537,174 @@ static void build_shadow(Fast *f, int li, V3 lo, V3 hi, int nthreads) {
   int rows = (SHADOW_N + nthreads - 1) / nthreads;
   for (int i = 0; i < nthreads; i++) {
     bands[i].f = f; bands[i].li = li;
+    bands[i].buf = f->shadow[li]; bands[i].n = SHADOW_N;
+    bands[i].eye = f->sh_eye[li]; bands[i].right = f->sh_right[li];
+    bands[i].up = f->sh_up[li]; bands[i].dir = f->sh_fwd[li];
+    bands[i].half = f->sh_half[li]; bands[i].focal = f->sh_focal[li];
     bands[i].y0 = i * rows; bands[i].y1 = bands[i].y0 + rows;
     if (bands[i].y1 > SHADOW_N) bands[i].y1 = SHADOW_N;
     if (bands[i].y0 > SHADOW_N) bands[i].y0 = SHADOW_N;
   }
-  if (nthreads == 1) { shadow_band(&bands[0]); return; }
-  for (int i = 0; i < nthreads; i++)
-    pthread_create(&th[i], NULL, shadow_thread, &bands[i]);
-  for (int i = 0; i < nthreads; i++) pthread_join(th[i], NULL);
+  if (nthreads == 1) shadow_band(&bands[0]);
+  else {
+    for (int i = 0; i < nthreads; i++)
+      pthread_create(&th[i], NULL, shadow_thread, &bands[i]);
+    for (int i = 0; i < nthreads; i++) pthread_join(th[i], NULL);
+  }
+  build_mips(f->shadow[li],SHADOW_N,f->shadow_mip[li]);
 }
 
-static float shadow_factor(Fast *f, int li, V3 p, float soft,
-                           float ndl) {
-  if (!f->sh_ok[li]) return 1.0f;
-  V3 q = vsub(p, f->sh_eye[li]);
-  float half = f->sh_half[li];
-  float z = vdot(q, f->sh_fwd[li]);
-  if (z <= 0.02f) return 1.0f;
-  float u, v, texel;
-  if (f->sh_focal[li] > 0) {
-    float iz = 1.0f / z;
-    u = SHADOW_N*0.5f + vdot(q, f->sh_right[li]) * iz * f->sh_focal[li];
-    v = SHADOW_N*0.5f - vdot(q, f->sh_up[li]) * iz * f->sh_focal[li];
-    texel = z / f->sh_focal[li]; /* world metres per texel here */
+/* upstream lit(): three map levels, each nearer point takes its
+   part of a square as wide as its shadow is soft there. Depth
+   here is stored as metres ahead; upstream depth is 1/ahead
+   (perspective) or 1-far*ahead (ortho sun/way maps). */
+static float map_factor(const float *buf, float *mip1, float *mip2,
+                        int N, V3 eye, V3 right,
+                        V3 up, V3 fwd, float half, float focal,
+                        V3 p, float soft, float ndl, V3 ng) {
+  (void)ndl;
+  if (!buf) return -1.0f;
+  float size = focal > 0 ? focal : N/(2.0f*half);
+  float far = focal > 0 ? 0.0f : 0.54f/half;
+  V3 q = vsub(p, eye);
+  float ahead = vdot(q, fwd);
+  float z = focal > 0 ? (ahead > 0 ? 1.0f/ahead : -1.0f)
+                      : 1.0f - far*ahead;
+  if (fmaxf(z, far) <= 0) return -1.0f;
+  float one = far > 0 ? 1.0f : z;
+  float e = far > 0 ? far : z;
+  V3 pa = vadd(p, vmul(ng, 1.5f/(size*one)));
+  V3 qa = vsub(pa, eye);
+  float aahead = vdot(qa, fwd);
+  float ax, ay, az;
+  if (focal > 0) {
+    if (aahead <= 0) return -1.0f;
+    ax = N*0.5f + focal*vdot(qa,right)/aahead;
+    ay = N*0.5f - focal*vdot(qa,up)/aahead;
+    az = 1.0f/aahead;
   } else {
-    u = (vdot(q, f->sh_right[li]) / half * 0.5f + 0.5f) * SHADOW_N;
-    v = (0.5f - vdot(q, f->sh_up[li]) / half * 0.5f) * SHADOW_N;
-    texel = 2.0f * half / SHADOW_N;
+    ax = (vdot(qa,right)/half*0.5f+0.5f)*N;
+    ay = (0.5f-vdot(qa,up)/half*0.5f)*N;
+    az = 1.0f-far*aahead;
   }
-  if (u < 0 || v < 0 || u >= SHADOW_N || v >= SHADOW_N) return 1.0f;
-  /* slope-scaled bias: grazing surfaces need more, facing less */
-  float bias = texel * (0.6f + 2.2f * (1.0f - clampf(ndl,0,1)));
-  float zb = z - bias;
-  /* PCSS-lite: blocker search -> penumbra grows with the gap
-   * between receiver and occluder and with light size (soft) */
-  static const float POISSON[16][2] = {
-    {-0.94f,-0.40f},{0.94f,0.40f},{-0.09f,-0.98f},{0.09f,0.98f},
-    {-0.62f,0.72f},{0.62f,-0.72f},{-0.72f,-0.62f},{0.72f,0.62f},
-    {-0.40f,0.94f},{0.40f,-0.94f},{-0.98f,0.09f},{0.98f,-0.09f},
-    {-0.30f,-0.30f},{0.30f,0.30f},{-0.30f,0.30f},{0.30f,-0.30f}};
-  float bsum = 0; int bcount = 0;
-  for (int i = 0; i < 16; i++) {
-    int x = (int)(u + POISSON[i][0] * 6.0f);
-    int y = (int)(v + POISSON[i][1] * 6.0f);
-    if (x < 0 || y < 0 || x >= SHADOW_N || y >= SHADOW_N) continue;
-    float d = f->shadow[li][(size_t)y * SHADOW_N + x];
-    if (d > 0 && zb > d) { bsum += d; bcount++; }
+  if (!(fmaxf(az,far) > 0 && fminf(ax,ay) >= 4.5f
+        && fmaxf(ax,ay) <= N-4.5f)) return -1.0f;
+  /* plane depth gradient s (upstream View::plane) */
+  float kk = vdot(ng, q);
+  float sx, sy;
+  if (far > 0) {
+    float qq = vdot(ng,fwd)/far;
+    if (fabsf(qq) < 1e-12f) { sx = 0; sy = 0; }
+    else { sx = vdot(ng,right)/(size*qq);
+           sy = -vdot(ng,up)/(size*qq); }
+  } else {
+    if (fabsf(kk) < 1e-12f) { sx = 0; sy = 0; }
+    else { sx = vdot(ng,right)/(focal*kk);
+           sy = -vdot(ng,up)/(focal*kk); }
   }
-  if (!bcount) return 1.0f;
-  float gap = z - bsum / bcount; /* metres behind occluder */
-  float light_r = soft > 0.02f ? soft : 0.12f;
-  float pen_m = clampf(gap * light_r * 2.2f, texel * 1.2f, 0.22f);
-  float rad = clampf(pen_m / texel, 1.2f, 9.0f);
-  float lit = 0;
-  for (int i = 0; i < 16; i++) {
-    float fx = u + POISSON[i][0] * rad;
-    float fy = v + POISSON[i][1] * rad;
-    int x = (int)fx, y = (int)fy;
-    if (x < 0 || y < 0 || x >= SHADOW_N || y >= SHADOW_N) {
-      lit += 1.0f; continue;
+  const float *maps[3] = {buf, mip1, mip2};
+  float dark = 0; int had = 0;
+  for (int lvl = 0; lvl < 3; lvl++) {
+    int n = 2-lvl;
+    int last = lvl == 2;
+    const float *m = maps[n];
+    if (!m) continue;
+    float c = n==0 ? 1.0f : n==1 ? 0.25f : 0.0625f;
+    int row = N >> (2*n);
+    float x = ax*c, y = ay*c;
+    if (!(fminf(x,y) >= 4.5f && fmaxf(x,y) <= row-4.5f)) continue;
+    float k0 = 0.7f/(size*c)*e;
+    float tsx = clampf(sx/c, -40.0f*k0, 40.0f*k0);
+    float tsy = clampf(sy/c, -40.0f*k0, 40.0f*k0);
+    float k = last ? k0*0.5f : k0 + (fabsf(tsx)+fabsf(tsy))*0.6f;
+    float x0 = floorf(x-3.5f), y0 = floorf(y-3.5f);
+    float wide = soft*size*c*one/e;
+    float least = last ? 0.0f : 1.6f;
+    float most = had ? 7.5f : 1e9f;
+    float floor_ = last ? fmaxf(az,0.0f) : 0.0f;
+    float sum = 0, any = 0;
+    for (int i = 0; i < 8; i++) {
+      float base = az + (x0-x)*tsx + (y0-y)*tsy
+                 + tsy*(i+0.5f);
+      for (int j = 0; j < 8; j++) {
+        float dm = m[(size_t)((int)y0+i)*row + ((int)x0+j)];
+        float d = dm <= 0 ? 0.0f
+                : focal > 0 ? 1.0f/dm : 1.0f-far*dm;
+        float over = d - fmaxf(base + tsx*(j+0.5f), floor_);
+        if (over > any) any = over;
+        float w = over*wide/fmaxf(d, one);
+        if (over > k && w >= least && w < most) {
+          float h = clampf(w,1.5f,7.0f)*0.5f;
+          float shx = clampf(h+0.5f-fabsf(x-x0-(j+0.5f)),0,1)
+                      /(2.0f*h);
+          float shy = clampf(h+0.5f-fabsf(y-y0-(i+0.5f)),0,1)
+                      /(2.0f*h);
+          sum += shx*shy;
+        }
+      }
     }
-    float d = f->shadow[li][(size_t)y * SHADOW_N + x];
-    /* soft depth compare over ~1 texel: no hard binary edge */
-    lit += (d == 0) ? 1.0f
-           : clampf(0.5f + (d - zb) / (2.0f*texel), 0.0f, 1.0f);
+    dark += sum;
+    if (dark >= 0.999f) return 0.0f;
+    if (any <= 0) break;
+    had = 1;
   }
-  return lit / 16.0f;
+  return had ? fminf(1.0f-dark, 0.999f) : 1.0f;
+}
+static float shadow_factor(Fast *f, int li, V3 p, float soft,
+                           float ndl, V3 ng) {
+  if (!f->sh_ok[li]) return 1.0f;
+  return map_factor(f->shadow[li], f->shadow_mip[li][0],
+    f->shadow_mip[li][1], SHADOW_N, f->sh_eye[li],
+    f->sh_right[li], f->sh_up[li], f->sh_fwd[li], f->sh_half[li],
+    f->sh_focal[li], p, soft, ndl, ng);
+}
+/* upstream aim() ways: suns with one 256 map; no map where the
+   ground is under an upward way (free = 0 there in around()). */
+typedef struct { Fast *f; int k0, k1; } WayBand;
+static void way_band(void *arg) {
+  WayBand *b = arg; Fast *f = b->f;
+  for (int k = b->k0; k < b->k1; k++) {
+    if (!f->way_shadow[k]) continue;
+    ShadowBand sb; memset(&sb, 0, sizeof sb);
+    sb.f = f; sb.buf = f->way_shadow[k]; sb.n = WAY_N;
+    sb.eye = f->way_eye[k]; sb.right = f->way_right[k];
+    sb.up = f->way_up[k]; sb.dir = f->way_dir[k];
+    sb.half = f->ball * 1.08f; sb.focal = 0;
+    sb.y0 = 0; sb.y1 = WAY_N;
+    shadow_band(&sb);
+    build_mips(f->way_shadow[k],WAY_N,f->way_mip[k]);
+  }
+}
+static void *way_thread(void *arg) { way_band(arg); return NULL; }
+static void build_ways(Fast *f, int nthreads) {
+  for (int k = 0; k < WAYS; k++) {
+    float z = 1.0f - (2.0f*k + 1.0f) / 32.0f;
+    float r = sqrtf(fmaxf(1.0f - z*z, 0.0f));
+    float a = 6.2831853f * (k * 0.6180339887f + 0.13f);
+    V3 d = v3(r*cosf(a), r*sinf(a), z);
+    f->way_dir[k] = d;
+    f->way_eye[k] = vsub(f->mid, vmul(d, f->ball));
+    V3 right = vcross(d, v3(0,0,1));
+    if (vlen(right) < 1e-6f) right = v3(1,0,0);
+    f->way_right[k] = vnorm(right);
+    f->way_up[k] = vcross(f->way_right[k], d);
+    f->way_shadow[k] = (f->ground_on && d.z >= 0) ? NULL
+      : calloc((size_t)WAY_N * WAY_N, sizeof(float));
+  }
+  if (nthreads < 1) nthreads = 1;
+  if (nthreads > 16) nthreads = 16;
+  WayBand bands[16]; pthread_t th[16];
+  int rows = (WAYS + nthreads - 1) / nthreads;
+  for (int i = 0; i < nthreads; i++) {
+    bands[i].f = f; bands[i].k0 = i*rows;
+    bands[i].k1 = bands[i].k0 + rows;
+    if (bands[i].k1 > WAYS) bands[i].k1 = WAYS;
+    if (bands[i].k0 > WAYS) bands[i].k0 = WAYS;
+  }
+  if (nthreads == 1) { way_band(&bands[0]); return; }
+  for (int i = 0; i < nthreads; i++)
+    pthread_create(&th[i], NULL, way_thread, &bands[i]);
+  for (int i = 0; i < nthreads; i++) pthread_join(th[i], NULL);
 }
 
 static V3 sky_color_k(Fast *f, V3 dir, float k_scale) {
@@ -1390,8 +1531,357 @@ static float bw_dragon(float u,float v){
   return clampf(s,0,1);
 }
 
+
+/* ---- upstream draw.rt near/around/mirror/glow/direct/shade ---- */
+#define FPI 3.14159265f
+static float partf(float x){ return clampf(x,0,1); }
+static float smooth_step(float a,float b,float x){
+  float t=clampf((x-a)/(b-a),0,1); return t*t*(3-2*t);
+}
+static V3 mixv(V3 a,V3 b,float t){ return vadd(a,vmul(vsub(b,a),t)); }
+static float lumv(V3 c){ return 0.2126f*c.x+0.7152f*c.y+0.0722f*c.z; }
+static float maxcomp(V3 c){ return fmaxf(c.x,fmaxf(c.y,c.z)); }
+static void onb_dir(V3 d,V3 *t,V3 *b){
+  float sign=d.z>=0?1.0f:-1.0f;
+  float a=-1.0f/(sign+d.z);
+  *t=v3(1.0f+sign*d.x*d.x*a,sign*d.x*d.y*a,-sign*d.x);
+  *b=v3(d.x*d.y*a,sign+d.y*d.y*a,-d.y);
+}
+/* far table[4] room about the camera, approximated by the sky
+   above and the lit ground below (spot()/light() in draw.rt) */
+static V3 table_far(V3 *tab,V3 r);
+static V3 room_radiance(Fast *f,V3 r){
+  if(f->far_ready==2) return v3(0,0,0);
+  if(f->far_ready==1) return table_far(f->far_table,r);
+  V3 sky=sky_color_k(f,r,1.0f);
+  return mixv(f->room_down,sky,smooth_step(-0.02f,0.12f,r.z));
+}
+static V3 cell_dir(int i,float x,float y,float *solid){
+  int row=i/32,col=i%32;
+  float pol=FPI*(y+row)/16.0f;
+  float az=FPI*(x+col-16.0f)/16.0f;
+  if(solid) *solid=sinf(pol)*FPI*FPI/256.0f;
+  return v3(sinf(pol)*cosf(az),sinf(pol)*sinf(az),cosf(pol));
+}
+static V3 table_far(V3 *tab,V3 r){
+  float x=atan2f(r.y,r.x)/FPI*16.0f+47.5f;
+  float y=clampf(acosf(clampf(r.z,-1,1))/FPI*16.0f-0.5f,0,14.999f);
+  V3 sum=v3(0,0,0);
+  for(int i=0;i<4;i++){
+    int a=(int)y+i/2,b=(int)x+i%2;
+    float w=(1.0f-fabsf(y-a))*(1.0f-fabsf(x-b));
+    sum=vadd(sum,vmul(tab[a*32+((b%32)+32)%32],w));
+  }
+  return sum;
+}
+/* upstream skies(): 512-cell sky table, 64 samples a cell,
+   three blurred levels; gather to the 32 ways by nearest. */
+static void build_sky(Fast *f){
+  for(int i=0;i<512;i++){
+    V3 sum=v3(0,0,0);
+    for(int k=0;k<64;k++){
+      V3 d=cell_dir(i,(k%8*2+1)/16.0f,(k/8*2+1)/16.0f,NULL);
+      sum=vadd(sum,sky_color_k(f,d,1.0f));
+    }
+    f->sky_table[0][i]=vmul(sum,1.0f/64.0f);
+  }
+  for(int lvl=1;lvl<=3;lvl++){
+    float k=lvl/4.0f;
+    float k4=k*k*k*k;
+    for(int i=0;i<512;i++){
+      V3 w=cell_dir(i,0.5f,0.5f,NULL);
+      V3 sum=v3(0,0,0); float all=1e-9f;
+      for(int j=0;j<512;j++){
+        float solid; V3 q=cell_dir(j,0.5f,0.5f,&solid);
+        float h=(1.0f+vdot(w,q))*0.5f*(k4-1.0f)+1.0f;
+        float e=solid/(h*h*h*h);
+        sum=vadd(sum,vmul(f->sky_table[0][j],e));
+        all+=e;
+      }
+      f->sky_table[lvl][i]=vmul(sum,1.0f/all);
+    }
+  }
+  f->sky_ready=1;
+}
+static void gather_ways(Fast *f,V3 *tab,V3 *out){
+  for(int k=0;k<WAYS;k++) out[k]=v3(0,0,0);
+  for(int i=0;i<512;i++){
+    float solid; V3 w=cell_dir(i,0.5f,0.5f,&solid);
+    int best=0; float bd=-2;
+    for(int k=0;k<WAYS;k++){
+      float d=vdot(w,f->way_dir[k]);
+      if(d>bd){bd=d;best=k;}
+    }
+    out[best]=vadd(out[best],vmul(tab[i],solid));
+  }
+}
+static V3 sky_rough(Fast *f,V3 r,float rough){
+  if(!f->sky_ready){
+    V3 sharp=sky_color_k(f,r,1.0f);
+    if(rough<0.05f) return sharp;
+    float l=fminf(rough*4.0f,2.999f);
+    return mixv(sharp,sky_hemi(f,r),l/3.0f);
+  }
+  float l=rough<0.05f?0.0f:fminf(rough*4.0f,2.999f);
+  V3 sum=v3(0,0,0);
+  for(int i=0;i<2;i++){
+    int k=(int)l+i;
+    float w=1.0f-fabsf(l-k);
+    if(w>0) sum=vadd(sum,vmul(k>0?table_far(f->sky_table[k],r)
+                                  :sky_color_k(f,r,1.0f),w));
+  }
+  return sum;
+}
+typedef struct { V3 e; float shut; float free_[WAYS];
+                 float lit[MAX_LIGHTS]; } Near;
+static float lamp_free(Fast *f,int li,V3 p,V3 ng){
+  if(li>=MAX_LIGHTS||!f->sh_ok[li]) return 1.0f;
+  int kind=f->lkind[li];
+  V3 wi; float t;
+  if(kind==0){ wi=vmul(f->ldir[li],-1.0f); t=1.0f; }
+  else { V3 d=vsub(f->lpos[li],p); t=fmaxf(vlen(d),1e-4f);
+         wi=vmul(d,1.0f/t); }
+  float size;
+  if(kind==0){
+    float cm=cosf(clampf(f->lradius[li],0,180)*0.5f*FPI/180.0f);
+    size=sqrtf(fmaxf(2.0f*(1.0f-cm),0.0f))*2.0f;
+  } else if(kind==1) size=sqrtf(f->lsize[li]*f->lsize2[li]);
+  else size=fmaxf(f->lradius[li]*2.0f,0.02f);
+  float soft=size/t;
+  float s=shadow_factor(f,li,p,soft,clampf(vdot(ng,wi),0,1),ng);
+  if(s<0) return 1.0f;
+  return kind==1?s:fmaxf(s*1.2f-0.2f,0.0f);
+}
+/* upstream lamp(): net -1 markers are looked at again */
+static float lamp_factor(Fast *f,int li,V3 p,V3 ng,Near *a){
+  float near_=a->lit[li];
+  if(near_>0.9999f||(near_>=0&&(near_<1e-5f||f->lkind[li]==1)))
+    return near_;
+  return lamp_free(f,li,p,ng);
+}
+static void compute_near(Fast *f,V3 p,V3 n,V3 ng,Near *a){
+  V3 e=v3(0,0,0),hid=v3(0,0,0); float shut=0;
+  for(int k=0;k<WAYS;k++){
+    V3 w=f->way_dir[k];
+    float c=vdot(w,n);
+    float free_=f->way_shadow[k]?1.0f:0.0f;
+    if(f->way_shadow[k]&&(c>0||vdot(w,ng)>0)){
+      free_=map_factor(f->way_shadow[k],f->way_mip[k][0],
+        f->way_mip[k][1],WAY_N,f->way_eye[k],
+        f->way_right[k],f->way_up[k],w,f->ball*1.08f,0,
+        p,0.5f,clampf(vdot(ng,w),0,1),ng);
+      if(free_<0) free_=1.0f;
+    }
+    free_=free_*free_*(3.0f-2.0f*free_); /* smooth_t */
+    a->free_[k]=free_;
+    if(c>0){
+      e=vadd(e,vmul(f->way_sky[k],c*free_));
+      hid=vadd(hid,vmul(f->way_room[k],c*(1.0f-free_)));
+      shut+=(1.0f-free_)*c/8.0f;
+    }
+  }
+  float s=f->far_ready==2?1.0f:partf((0.95f-shut)*6.0f);
+  if(f->far_ready==2) hid=v3(0,0,0);
+  V3 sky=vadd(vadd(vmul(e,s),vmul(hid,1.0f-0.5f*shut*shut)),
+              vmul(v3(1,1,1),lumv(hid)*0.12f*(1.0f-s)));
+  a->e=vmul(sky,1.0f/FPI);
+  a->shut=shut;
+  for(int li=0;li<MAX_LIGHTS;li++)
+    a->lit[li]=li<f->nlights?lamp_free(f,li,p,ng):1.0f;
+}
+static float head_on(float ior){
+  float i=fmaxf(ior,1.0f); float r=(i-1.0f)/(i+1.0f);
+  return fmaxf(fminf(1.186f*r*r,0.04f),r*r);
+}
+static float fresnel_dielectric(float cos_i,float eta){
+  float c=clampf(cos_i,0,1); float s2=1-c*c;
+  float st2=s2/(eta*eta);
+  if(st2>=1.0f) return 1.0f;
+  float ct=sqrtf(1-st2);
+  float rs=(c-eta*ct)/(c+eta*ct);
+  float rp=(eta*c-ct)/(eta*c+ct);
+  return 0.5f*(rs*rs+rp*rp);
+}
+static float fresnel_metal(float c,float r,float g){
+  r=clampf(r,0,0.99f); float sr=sqrtf(r);
+  float n=g*(1-r)/(1+r)+(1-g)*(1+sr)/(1-sr);
+  float k2=fmaxf(((n+1)*(n+1)*r-(n-1)*(n-1))/(1-r),0);
+  float c2=c*c,s2=1-c2;
+  float t0=n*n-k2-s2;
+  float ab=sqrtf(t0*t0+4*n*n*k2);
+  float a=sqrtf(fmaxf(0.5f*(ab+t0),0));
+  float t1=ab+c2,t2=2*a*c;
+  float rs=(t1-t2)/(t1+t2);
+  float t3=c2*ab+s2*s2,t4=t2*s2;
+  return 0.5f*rs*(1+(t3-t4)/(t3+t4));
+}
+static float smith_den(float nv,float a2){
+  return nv+sqrtf(a2+(1-a2)*nv*nv);
+}
+/* upstream eval_opaque: BSDF * cos(wi) */
+static V3 eval_opaque(V3 base,float metal,float rough,float ior,
+                      V3 edge,float sheen,float clearcoat,
+                      V3 n,V3 wo,V3 wi){
+  float nl=vdot(n,wi),nv=vdot(n,wo);
+  if(nl<=0||nv<=0) return v3(0,0,0);
+  float hd=head_on(ior);
+  V3 f0=mixv(v3(hd,hd,hd),base,metal);
+  V3 gain=v3(1,1,1);
+  if(metal>0){
+    float r=rough;
+    /* Turquin fit, q(c0,c1,c2)=c0+nv(c1+nv c2) */
+    float q1=2.297f+nv*(-5.805f+nv*2.597f);
+    float q2=-4.639f+nv*(16.53f-nv*8.45f);
+    float q3=2.77f+nv*(-10.374f+nv*5.775f);
+    float e=clampf(1-r*r*(q1+r*(q2+r*q3)),0.25f,1.0f);
+    gain=vadd(gain,vmul(f0,1.0f/e-1.0f));
+  }
+  V3 h=vnorm(vadd(wo,wi));
+  float nh=fmaxf(vdot(n,h),0),vh=fmaxf(vdot(wo,h),0);
+  float ft=1-vh; float k=ft*ft*ft*ft*ft;
+  float cap=fminf(50.0f*maxcomp(f0)+metal,1.0f);
+  V3 fr=vadd(f0,vmul(vsub(v3(cap,cap,cap),f0),k));
+  if(metal>0&&maxcomp(edge)>0){
+    V3 f0s=v3(hd,hd,hd);
+    float cap0=fminf(50.0f*hd+metal,1.0f);
+    V3 sch=vadd(f0s,vmul(vsub(v3(cap0,cap0,cap0),f0s),k));
+    V3 met=v3(fresnel_metal(vh,base.x,edge.x),
+              fresnel_metal(vh,base.y,edge.y),
+              fresnel_metal(vh,base.z,edge.z));
+    fr=mixv(sch,met,metal);
+  }
+  float a=rough*rough,a2=a*a;
+  float d=nh*nh*(a2-1)+1;
+  float x=a2/(FPI*d*d*smith_den(nv,a2));
+  float cos4=4*nv*nl;
+  float much=x*cos4/(smith_den(nl,a2)*(cos4+1e-12f));
+  V3 dull=vmul(base,(1-metal)/FPI);
+  V3 out=vadd(vmulv(dull,vsub(v3(1,1,1),fr)),
+              vmul(vmulv(fr,gain),much));
+  if(sheen>0){
+    float ss=(1-nh*nh)/(FPI*(nl+nv-nl*nv));
+    out=vadd(out,vmul(mixv(base,v3(1,1,1),0.1f),ss*sheen*0.45f));
+  }
+  if(clearcoat>0){
+    float ca=0.0025f,ca2=ca*ca;
+    float cd=nh*nh*(ca2-1)+1;
+    float cx=ca2/(FPI*cd*cd*smith_den(nv,ca2));
+    float cmuch=cx*cos4/(smith_den(nl,ca2)*(cos4+1e-12f));
+    float c=clearcoat*(0.04f+0.96f*k);
+    out=vadd(vmul(out,1-c),vmul(v3(1,1,1),c*cmuch));
+  }
+  return vmul(out,nl);
+}
+static V3 direct_light(Fast *f,V3 p,V3 n,V3 ng,V3 base,float metal,
+                       float rough,float ior,V3 edge,float sheen,
+                       float clearcoat,V3 wo,V3 dull,Near *a){
+  V3 l=v3(0,0,0);
+  for(int li=0;li<f->nlights&&li<MAX_LIGHTS;li++){
+    int kind=f->lkind[li];
+    V3 wi; float t;
+    if(kind==0){ wi=vmul(f->ldir[li],-1.0f); t=1.0f; }
+    else { V3 d=vsub(f->lpos[li],p); t=fmaxf(vlen(d),1e-4f);
+           wi=vmul(d,1.0f/t); }
+    V3 color=f->lcol[li]; float much=f->lpower[li];
+    float wrap=0,sharp=1.0f;
+    if(kind==1){
+      float area=f->lsize[li]*f->lsize2[li];
+      color=vmul(f->lcol[li],
+                 fmaxf(f->lpower[li],0)/(FPI*area));
+      much=fmaxf(-vdot(wi,f->ldir[li]),0)*area/(t*t+area/FPI);
+      wrap=fminf(sqrtf(area/(t*t*FPI)),0.5f);
+      sharp=smooth_step(0.25f,0.45f,rough);
+    } else if(kind!=0){
+      much=much/(4.0f*FPI*t*t);
+      if(kind==3)
+        much*=smooth_step(f->louter[li],f->linner[li],
+                          -vdot(wi,f->ldir[li]));
+    }
+    float c=vdot(n,wi);
+    float hid=partf((c+wrap)/(2.0f*wrap+0.02f));
+    float cw=c<wrap?fmaxf(c+wrap,0)*(c+wrap)/(4.0f*wrap):c;
+    if(much*maxcomp(color)>=f->dim&&cw>0){
+      V3 ev=eval_opaque(base,metal,rough,ior,edge,sheen,clearcoat,
+                        n,wo,wi);
+      V3 fr=mixv(vmul(dull,cw/FPI),ev,sharp);
+      float free_=lamp_factor(f,li,p,ng,a);
+      l=vadd(l,vmul(vmulv(fr,color),
+                    much*(1.0f-(1.0f-free_)*hid)));
+    }
+  }
+  return l;
+}
+static V3 glow_light(Fast *f,Near *a,V3 p,V3 ng,V3 r,float rough){
+  V3 l=v3(0,0,0);
+  float much=smooth_step(0.45f,0.25f,rough);
+  if(much<=0) return l;
+  for(int li=0;li<f->nlights&&li<MAX_LIGHTS;li++){
+    int kind=f->lkind[li];
+    float dn=vdot(r,f->ldir[li]);
+    float k2=0; V3 le=v3(0,0,0);
+    if(kind==0){
+      float cm=cosf(clampf(f->lradius[li],0,180)*0.5f*FPI/180.0f);
+      if(!a&&-dn>cm){
+        k2=1.0f;
+        float om=2*FPI*(1-cm);
+        if(om>1e-9f) le=vmul(f->lcol[li],fmaxf(f->lpower[li],0)/om);
+      }
+    } else if(kind==1&&dn<-1e-3f){
+      float t=vdot(vsub(f->lpos[li],p),f->ldir[li])/dn;
+      if(t>0){
+        V3 q=vsub(vadd(p,vmul(r,t)),f->lpos[li]);
+        V3 lt,lb;
+        if(f->lrect[li]){
+          V3 hh=vcross(v3(0,0,1),f->ldir[li]);
+          lt=vlen(hh)>1e-6f?vnorm(hh):v3(1,0,0);
+          lb=vcross(f->ldir[li],lt);
+        } else onb_dir(f->ldir[li],&lt,&lb);
+        float w=t*fmaxf(rough*rough*2.0f,0.003f);
+        float su=f->lsize[li]*0.5f,sv=f->lsize2[li]*0.5f;
+        float u=vdot(q,lt)/su,v=vdot(q,lb)/sv;
+        float ou=fmaxf(fminf(u+w/su,1.0f)-fmaxf(u-w/su,-1.0f),0)
+                 /(2.0f*w/su);
+        float ov=fmaxf(fminf(v+w/sv,1.0f)-fmaxf(v-w/sv,-1.0f),0)
+                 /(2.0f*w/sv);
+        k2=ou*ov*much;
+        if(f->lsoft[li]==1){
+          float fu=1-powf(fminf(fabsf(u),1.0f),4);
+          float fv=1-powf(fminf(fabsf(v),1.0f),4);
+          k2*=fu*fv*1.5625f;
+        } else if(f->lsoft[li]==2){
+          float fu=1-powf(fminf(fabsf(u),1.0f),4);
+          float fv=1-powf(fminf(fabsf(v),1.0f),4);
+          float kk=fu*fv*1.5625f;
+          k2*=(fminf(fabsf(u),fabsf(v))<0.05f)?0.05f*kk:1.13f*kk;
+        }
+        le=vmul(f->lcol[li],fmaxf(f->lpower[li],0)/
+                (FPI*f->lsize[li]*f->lsize2[li]));
+      }
+    }
+    if(k2>0&&(a||kind==0)&&!( !a&&kind==1))
+      l=vadd(l,vmul(le,k2*(a?lamp_factor(f,li,p,ng,a):1.0f)));
+  }
+  return l;
+}
+static V3 mirror_light(Fast *f,Near *a,V3 p,V3 ng,V3 r,float rough,V3 e){
+  float dull=smooth_step(0.3f,0.6f,rough);
+  V3 l=e;
+  if(dull<1.0f){
+    float sum=0,nn=1e-9f;
+    for(int k=0;k<WAYS;k++){
+      float c=vdot(r,f->way_dir[k])-0.8f;
+      if(c>0){ sum+=c*c*a->free_[k]; nn+=c*c; }
+    }
+    float open=smooth_step(0.4f,0.9f,sum/nn)
+              *smooth_step(0.95f,0.75f,a->shut);
+    if(f->ground_on)
+      open*=smooth_step(-0.3f*rough-0.01f,0.3f*rough+0.01f,r.z);
+    l=mixv(mixv(room_radiance(f,r),sky_rough(f,r,rough),open),e,dull);
+  }
+  return vadd(l,glow_light(f,a,p,ng,r,rough));
+}
 static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
-                      float ao) {
+                      V3 ng, Near *near_) {
   V3 base = v3(m[0], m[1], m[2]);
   float metal = m[3], rough = clampf(m[4], 0.03f, 1.0f);
   int mat_kind = (int)(m[14] + 0.5f);
@@ -1457,115 +1947,269 @@ static V3 shade_point(Fast *f, V3 p, V3 n, const float *m, V3 view,
     }
   }
   V3 emit = vmul(v3(m[5], m[6], m[7]), m[8]);
-  /* environment ambient: hemisphere table by normal z */
-  /* ambient: picture dampened so sunset colours do not
-     dye white walls; background uses the full picture */
-  V3 amb;
+  float clearcoat=m[30], sheen=m[31];
+  float ior=m[32]>0?m[32]:1.45f;
+  if(f->far_ready==2){ clearcoat=0; emit=v3(0,0,0); ior=1.0f; }
+  V3 edge=v3(m[34],m[35],m[36]);
+  /* upstream look(): dirt where little sky gets */
   {
-    float wx = n.x*n.x, wy = n.y*n.y, wz = n.z*n.z;
-    float ws = wx + wy + wz + 1e-9f;
-    amb = vadd(vadd(vmul(f->sky_axis[n.x >= 0 ? 0 : 1], wx/ws),
-                    vmul(f->sky_axis[n.y >= 0 ? 2 : 3], wy/ws)),
-               vmul(f->sky_axis[n.z >= 0 ? 4 : 5], wz/ws));
+    float k=partf(m[37]*near_->shut);
+    base=vmulv(base,v3(1-0.7f*k,1-0.74f*k,1-0.8f*k));
+    rough+=(1.0f-rough)*k;
   }
-  /* AO fully gates ambient; direct light below is gated by
-   * sqrt(ao) so contact areas darken without going black */
-  float ao_pow = powf(ao, 0.85f);
-  /* ambient bounce fill: hemisphere sky + warm floor bounce,
-   * AO only partly gates it (bounced light reaches corners) */
-  float ao_amb = 0.28f + 0.72f * ao;
-  /* upstream shade(): dull * SKY/pi, SKY = pi * hemisphere mean */
-  V3 col = vmulv(base, vmul(amb, (1.0f - metal) * 0.75f
-                            * f->ambient_scale * ao_amb));
-  if (metal > 0.01f) {
-    /* upstream shine * mirror(): metal reflects the room */
-    V3 refl = vnorm(vsub(vmul(n, 2.0f * vdot(n, view)), view));
-    float dull = clampf((rough - 0.3f) / 0.3f, 0, 1);
-    V3 env = vadd(vmul(sky_color_k(f, refl, 0.6f), 1-dull),
-                  vmul(amb, dull));
-    col = vadd(col, vmulv(base, vmul(env, metal
-      * (1.0f - 0.5f * rough) * f->ambient_scale * ao_amb)));
-  }
-  for (int li = 0; li < f->nlights && li < MAX_LIGHTS; li++) {
-    int kind = f->lkind[li];
-    V3 lpos = f->lpos[li];
-    V3 ldir0 = f->ldir[li];
-    V3 lcol = f->lcol[li];
-    float power = f->lpower[li], size = f->lsize[li];
-    V3 to_l; float dist, atten;
-    if (kind == 0) { /* sun */
-      to_l = vmul(ldir0, -1.0f);
-      dist = 1e9f; atten = power;
-    } else {
-      V3 d = vsub(lpos, p);
-      dist = vlen(d);
-      to_l = vmul(d, 1.0f / fmaxf(dist, 1e-6f));
-      /* upstream draw.rt direct(): area le=P/(pi*A) with
-         much=cos*A/(t^2+A/pi); point/spot much=P/(4*pi*t^2);
-         diffuse then takes c/pi.  Here diff=base*ndl*atten/pi,
-         so atten carries those pi factors (was pi / 4*pi too
-         bright, washing the studio scene to flat grey). */
-      if (kind == 1) { /* area */
-        float facing = clampf(vdot(ldir0, vmul(to_l, -1.0f)), 0, 1);
-        float area = size * f->lsize2[li];
-        atten = power * facing
-          / (3.14159265f * (dist * dist + area / 3.14159265f));
-      } else {
-        atten = power / (4.0f * 3.14159265f
-                         * fmaxf(dist * dist, 0.01f));
-      }
-      if (kind == 3) { /* spot */
-        float cosang = vdot(ldir0, vmul(to_l, -1.0f));
-        float outer = f->louter[li];
-        atten *= clampf((cosang - outer) / fmaxf(1-outer, 1e-4f), 0, 1);
-      }
-    }
-    float ndl = vdot(n, to_l);
-    float ndl_w = clampf(ndl, 0, 1);
-    if (ndl_w <= 0.001f || atten * ndl_w < 0.0015f) continue;
-    float sh = shadow_factor(f, li, vadd(p, vmul(n, 0.006f)),
-                             size, fmaxf(ndl,0.05f));
-    sh = 0.16f + 0.84f * sh; /* upstream lamp free(): shadowed is dark */
-    sh *= powf(ao, 0.55f); /* contact shadow at the foot */
-    float k = ndl_w * atten * sh / 3.14159265f;
-    V3 diff = vmulv(base, vmul(lcol, k * (1.0f - metal * 0.85f)));
-    /* GGX-ish specular */
-    V3 hv = vnorm(vadd(to_l, view));
-    float ndh = clampf(vdot(n, hv), 0, 1);
-    float ft = 1.0f - clampf(vdot(hv, view),0,1);
-    float fres = 0.045f + 0.955f * ft*ft*ft*ft*ft;
-    V3 spec;
-    if (ndl > 0) {
-      float alpha = rough * rough;
-      float denom = ndh*ndh*(alpha*alpha-1.0f) + 1.0f;
-      float D = alpha*alpha / (3.14159265f * denom * denom);
-      V3 f0 = vadd(vmul(v3(1,1,1), (1-metal)*fres), vmul(base, metal));
-      spec = vmulv(f0, vmul(lcol, D * ndl * atten * sh * 0.12f));
-    } else spec = v3(0,0,0);
-    col = vadd(col, vadd(diff, spec));
-  }
-  /* glossy env reflection (ceramic glaze / lacquer / polished):
-   * fresnel-weighted hemisphere reflection, sharper as rough->0 */
-  if (rough < 0.38f && metal < 0.5f && m[9] < 0.5f) {
-    V3 refl = vsub(vmul(n, 2.0f * vdot(n, view)), view);
-    float ft2 = 1.0f - clampf(vdot(n, view), 0, 1);
-    float fres2 = 0.045f + 0.955f * ft2*ft2*ft2*ft2*ft2;
-    float gloss = (1.0f - rough / 0.38f);
-    V3 env = sky_color_k(f, vnorm(refl), 0.6f);
-    col = vadd(col, vmul(env, fres2 * gloss * gloss * 0.38f * ao_amb));
-  }
-  if (f->sun_strength > 0) {
-    V3 to_l = vnorm(f->sun_dir);
-    float ndl = clampf(vdot(n, to_l), 0, 1);
-    col = vadd(col, vmulv(base,
-      vmul(f->sun_color, ndl * f->sun_strength * 0.35f * ao_pow)));
-  }
-  return vadd(col, emit);
+  /* upstream shade() */
+  float nv=fmaxf(vdot(n,view),near_->shut*near_->shut*0.4f+0.2f);
+  float ft=1.0f-nv; float fw=ft*ft*ft*ft*ft;
+  float rr=1.0f-rough;
+  float q=fminf(rr*rr,expf(-6.4324058f*nv))*rr+0.0425f-0.0275f*rough;
+  float hd=head_on(ior);
+  float most=hd+(maxcomp(base)-hd)*metal;
+  V3 shine=vadd(vmul(mixv(v3(hd,hd,hd),base,metal),
+                     -1.04f*q+1.04f-0.572f*rough),
+                vmul(v3(1,1,1),
+                     fmaxf(1.04f*q+0.022f*rough-0.04f,0)
+                     *fminf(most*50.0f,1.0f)));
+  float coat=clearcoat*(0.04f+0.96f*fw);
+  V3 dull=vmulv(base,vmul(vsub(v3(1,1,1),shine),
+                          (1.0f-metal)*(1.0f-coat)));
+  V3 e=near_->e;
+  V3 refl=vnorm(vsub(vmul(n,2.0f*nv),view));
+  /* wo for direct/eval is the true view; refl uses nv as upstream */
+  V3 col=vadd(vmulv(dull,e),
+              vmul(vadd(vmul(e,sheen*0.25f*fw),
+                        vmulv(shine,mirror_light(f,near_,p,ng,refl,rough,e))),
+                   1.0f-coat));
+  if(clearcoat>0)
+    col=vadd(col,vmul(mirror_light(f,near_,p,ng,refl,0.05f,e),coat));
+  col=vadd(col,vmul(emit,1.0f-coat));
+  col=vadd(col,direct_light(f,p,n,ng,base,metal,rough,ior,edge,
+                            sheen,clearcoat,view,dull,near_));
+  return col;
 }
 
+
+/* upstream light()/spot(): room table[4] about the camera.
+   Each of 512 ways is looked at from a box about a point before
+   the camera; here a ray cast stands in for the side sheets.
+   Mean solve: c = l + base*shut*(1-metal)*mean. */
+static void build_far(Fast *f){
+  f->far_ready=2;
+  float near_=fmaxf(vdot(vsub(f->mid,f->eye),f->fwd)-f->ball,0.1f);
+  V3 from=vadd(f->eye,vmul(f->fwd,near_*0.8f));
+  int step=f->ntris>20000?(f->ntris+19999)/20000:1;
+  V3 rows_l[512], rows_b[512]; float rows_ok[512];
+  for(int i=0;i<512;i++){
+    int row=i/32, col=i%32;
+    float pol=FPI*(0.5f+row)/16.0f;
+    float az=FPI*(0.5f+col-16.0f)/16.0f;
+    V3 d=v3(sinf(pol)*cosf(az),sinf(pol)*sinf(az),cosf(pol));
+    float best=1e30f; int bti=-1,bii=-1; float bu=0,bv=0;
+    for(int ii=0;ii<f->ninsts;ii++){
+      const float *inst=f->insts+(size_t)ii*INST_STRIDE;
+      const float *m0=f->mats+(size_t)(int)inst[2]*MAT_STRIDE;
+      if(m0[9]>0.01f||m0[10]<0.99f) continue;
+      if((m0[5]+m0[6]+m0[7])*m0[8]>0.01f) continue;
+      const float *xa=inst+3;
+      int identity=xa[0]==1&&xa[5]==1&&xa[10]==1&&xa[1]==0&&xa[2]==0
+        &&xa[3]==0&&xa[4]==0&&xa[6]==0&&xa[7]==0&&xa[8]==0&&xa[9]==0
+        &&xa[11]==0;
+      if(identity) xa=NULL;
+      int tstart=(int)inst[0],tcount=(int)inst[1];
+      for(int ti=tstart;ti<tstart+tcount;ti+=step){
+        const float *t=f->tris+(size_t)ti*TRI_STRIDE;
+        V3 p0=xform_p(xa,v3(t[0],t[1],t[2]));
+        V3 e1=vsub(xform_p(xa,v3(t[3],t[4],t[5])),p0);
+        V3 e2=vsub(xform_p(xa,v3(t[6],t[7],t[8])),p0);
+        V3 h=vcross(d,e2); float det=vdot(e1,h);
+        if(fabsf(det)<1e-12f) continue;
+        float inv=1.0f/det;
+        V3 sv=vsub(from,p0);
+        float u=vdot(sv,h)*inv;
+        if(u<0||u>1) continue;
+        V3 q=vcross(sv,e1);
+        float v=vdot(d,q)*inv;
+        if(v<0||u+v>1) continue;
+        float tt=vdot(e2,q)*inv;
+        if(tt>1e-4f&&tt<best){best=tt;bti=ti;bii=ii;bu=u;bv=v;}
+      }
+    }
+    float gt=-1;
+    if(f->ground_on&&!f->transparent&&fabsf(d.z)>1e-9f)
+      gt=(f->ground_z-from.z)/d.z;
+    V3 l,base_shut=v3(0,0,0); float ok=1;
+    if(gt>0&&gt<best){
+      V3 p=vadd(from,vmul(d,gt));
+      float gm[MAT_STRIDE]={f->ground_color.x,f->ground_color.y,
+        f->ground_color.z,0,f->ground_rough,0,0,0,0,0,1,
+        0,0,0,18,18,0.3f,0};
+      Near nr; compute_near(f,p,v3(0,0,1),v3(0,0,1),&nr);
+      l=shade_point(f,p,v3(0,0,1),gm,vmul(d,-1.0f),v3(0,0,1),&nr);
+      if(f->sweep.z>0){
+        float px=p.x-f->sweep.x,py=p.y-f->sweep.y;
+        float r=sqrtf(px*px+py*py)/f->sweep.z;
+        float far=smooth_step(2.5f,12.0f,r);
+        V3 glow=mixv(v3(0.55f,0.55f,0.55f),f->whor,far);
+        float k=smooth_step(0.5f,3.25f,r);
+        l=mixv(l,vmul(glow,f->wstrength),k);
+      }
+      base_shut=vmul(f->ground_color,nr.shut);
+    } else if(bti>=0){
+      const float *t=f->tris+(size_t)bti*TRI_STRIDE;
+      const float *inst=f->insts+(size_t)bii*INST_STRIDE;
+      const float *m=f->mats+(size_t)(int)inst[2]*MAT_STRIDE;
+      const float *xa=inst+3;
+      int identity=xa[0]==1&&xa[5]==1&&xa[10]==1&&xa[1]==0&&xa[2]==0
+        &&xa[3]==0&&xa[4]==0&&xa[6]==0&&xa[7]==0&&xa[8]==0&&xa[9]==0
+        &&xa[11]==0;
+      if(identity) xa=NULL;
+      float w0=1-bu-bv;
+      V3 p=vadd(from,vmul(d,best));
+      V3 n=v3(0,0,0);
+      float ws[3]={w0,bu,bv};
+      for(int k=0;k<3;k++)
+        n=vadd(n,vmul(v3(t[9+k*3],t[9+k*3+1],t[9+k*3+2]),ws[k]));
+      n=xform_n(xa,vnorm(n));
+      if(vdot(n,d)>0) n=vmul(n,-1.0f);
+      Near nr; compute_near(f,p,n,n,&nr);
+      l=shade_point(f,p,n,m,vmul(d,-1.0f),n,&nr);
+      base_shut=vmul(v3(m[0],m[1],m[2]),nr.shut*(1.0f-m[3]));
+    } else {
+      l=vadd(sky_color_k(f,d,1.0f),glow_light(f,NULL,from,d,d,0.0f));
+    }
+    rows_l[i]=l; rows_b[i]=base_shut; rows_ok[i]=ok;
+  }
+  V3 sum=v3(0,0,0),much=v3(0,0,0); float nn=1e-9f;
+  for(int i=0;i<512;i++){
+    int row=i/32;
+    float pol=FPI*(0.5f+row)/16.0f;
+    float okw=rows_ok[i]*sinf(pol)*FPI*FPI/256.0f;
+    sum=vadd(sum,vmul(rows_l[i],okw));
+    much=vadd(much,vmul(rows_b[i],okw));
+    nn+=okw;
+  }
+  V3 mean=v3(sum.x/(nn-much.x*0.8f),sum.y/(nn-much.y*0.8f),
+             sum.z/(nn-much.z*0.8f));
+  for(int i=0;i<512;i++)
+    f->far_table[i]=rows_ok[i]>0
+      ? vadd(rows_l[i],vmulv(rows_b[i],mean)) : mean;
+  f->far_ready=1;
+}
+
+
+/* upstream net/between(): around() at every GRID=4th pixel,
+   interpolated by plane/normal weights; lamp range > 0.12
+   becomes the -1 marker lamp() looks at again. */
+typedef struct { int valid; V3 p,n,ng; Near nr; } Knot;
+static V3 pixel_dir(Fast *f,float px,float py){
+  if(f->ortho_h>0) return f->fwd;
+  float u=(2.0f*px/f->w-1.0f)*f->tan_half*f->aspect;
+  float v=(1.0f-2.0f*py/f->h+f->shift_y)*f->tan_half;
+  return vnorm(vadd(f->fwd,vadd(vmul(f->right,u),vmul(f->up,v))));
+}
+static int knot_surface(Fast *f,int x,int y,V3 *p,V3 *n,V3 *ng){
+  size_t base=((size_t)y*f->w+x)*8;
+  int ti=f->tri_id[base], ii=f->inst_id[base];
+  V3 dir=pixel_dir(f,x+0.5f,y+0.5f);
+  if(ti>=0){
+    const float *t=f->tris+(size_t)ti*TRI_STRIDE;
+    const float *inst=f->insts+(size_t)ii*INST_STRIDE;
+    const float *m=f->mats+(size_t)(int)inst[2]*MAT_STRIDE;
+    const float *xa=inst+3;
+    int identity=xa[0]==1&&xa[5]==1&&xa[10]==1&&xa[1]==0&&xa[2]==0
+      &&xa[3]==0&&xa[4]==0&&xa[6]==0&&xa[7]==0&&xa[8]==0&&xa[9]==0
+      &&xa[11]==0;
+    if(identity) xa=NULL;
+    float w1=f->bary[base*2],w2=f->bary[base*2+1],w0=1-w1-w2;
+    float ws[3]={w0,w1,w2};
+    *p=v3(0,0,0); *n=v3(0,0,0);
+    for(int k=0;k<3;k++){
+      *p=vadd(*p,vmul(v3(t[k*3],t[k*3+1],t[k*3+2]),ws[k]));
+      *n=vadd(*n,vmul(v3(t[9+k*3],t[9+k*3+1],t[9+k*3+2]),ws[k]));
+    }
+    *p=xform_p(xa,*p);
+    *n=xform_n(xa,vnorm(*n));
+    if(vdot(*n,dir)>0&&m[9]<=0.01f) *n=vmul(*n,-1.0f);
+    *ng=*n;
+    return 1;
+  }
+  if(f->ground_on&&!f->transparent&&fabsf(dir.z)>1e-9f){
+    float gt=(f->ground_z-f->eye.z)/dir.z;
+    if(gt>0){
+      *p=vadd(f->eye,vmul(dir,gt));
+      *n=*ng=v3(0,0,dir.z<0?1.0f:-1.0f);
+      return 1;
+    }
+  }
+  return 0;
+}
+typedef struct { Knot *knots; int gw,j0; } Net;
+static void net_build(Fast *f,int y0,int y1,Net *net){
+  net->gw=(f->w+3)/4+2;
+  net->j0=y0/4;
+  int j1=(y1-1)/4+1;
+  int gh=j1-net->j0+1;
+  net->knots=calloc((size_t)net->gw*gh,sizeof(Knot));
+  if(!net->knots) return;
+  for(int j=net->j0;j<=j1;j++)
+    for(int i=0;i<net->gw;i++){
+      int kx=i*4<f->w?i*4:f->w-1;
+      int ky=j*4<f->h?j*4:f->h-1;
+      Knot *kn=&net->knots[(size_t)(j-net->j0)*net->gw+i];
+      kn->valid=knot_surface(f,kx,ky,&kn->p,&kn->n,&kn->ng);
+      if(kn->valid) compute_near(f,kn->p,kn->n,kn->ng,&kn->nr);
+    }
+}
+static void near_between(Fast *f,Net *net,float px,float py,
+                         V3 p,V3 n,V3 ng,int shine,Near *a){
+  if(!net->knots){ compute_near(f,p,n,ng,a); return; }
+  float xq=floorf(px)*0.25f, yq=floorf(py)*0.25f;
+  int i=(int)floorf(xq), j=(int)floorf(yq);
+  float d=fmaxf(vlen(vsub(p,f->eye)),0.01f);
+  float w[4]; const Knot *kn[4];
+  float sum=1e-9f;
+  for(int k=0;k<4;k++){
+    int ii=i+k%2, jj=j+k/2;
+    kn[k]=NULL; w[k]=0;
+    if(ii<0||ii>=net->gw||jj<net->j0) continue;
+    const Knot *q=&net->knots[(size_t)(jj-net->j0)*net->gw+ii];
+    if(!q->valid) continue;
+    float share=(1.0f-fabsf(ii-xq))*(1.0f-fabsf(jj-yq))+1e-3f;
+    float near_=partf(1.0f-fabsf(vdot(vsub(q->p,p),ng))/(d*0.02f));
+    float same=partf(vdot(q->n,n)*4.0f-3.0f);
+    w[k]=share*near_*same;
+    kn[k]=q;
+    sum+=w[k];
+  }
+  if(sum<0.02f){ compute_near(f,p,n,ng,a); return; }
+  float inv=1.0f/sum;
+  a->e=v3(0,0,0); a->shut=0;
+  for(int k=0;k<WAYS;k++) a->free_[k]=0;
+  for(int li=0;li<MAX_LIGHTS;li++) a->lit[li]=0;
+  for(int k=0;k<4;k++){
+    if(!kn[k]||w[k]<=0) continue;
+    float wk=w[k]*inv;
+    a->e=vadd(a->e,vmul(kn[k]->nr.e,wk));
+    a->shut+=kn[k]->nr.shut*wk;
+    if(shine) for(int q=0;q<WAYS;q++)
+      a->free_[q]+=kn[k]->nr.free_[q]*wk;
+    for(int li=0;li<MAX_LIGHTS;li++)
+      a->lit[li]+=kn[k]->nr.lit[li]*wk;
+  }
+  for(int li=0;li<MAX_LIGHTS;li++){
+    float lo=1.0f,hi=0;
+    for(int k=0;k<4;k++){
+      if(!kn[k]||w[k]<=0){ hi=1e6f; continue; }
+      float v=kn[k]->nr.lit[li];
+      if(v<lo) lo=v;
+      if(v>hi) hi=v;
+    }
+    if(hi-lo>0.12f) a->lit[li]=-1.0f;
+  }
+}
 static void shade_band(void *arg) {
   ShadeBand *b = arg; Fast *f = b->f;
   int ch = f->transparent ? 4 : 3;
+  Net net; net_build(f,b->y0,b->y1,&net);
   for (int y = b->y0; y < b->y1; y++) {
     for (int x = 0; x < f->w; x++) {
       size_t base = ((size_t)y * f->w + x) * 8;
@@ -1573,17 +2217,33 @@ static void shade_band(void *arg) {
          shading once per distinct surface in the pixel,
          weighted by coverage (upstream draw.rt shape) */
       int ids[8]; int iids[8]; int cnt[8];
-      float bw1[8], bw2[8]; int ng = 0;
+      float bw1[8], bw2[8], sumx[8], sumy[8]; int ng = 0;
       for (int s = 0; s < f->ss; s++) {
         int ti = f->tri_id[base+s];
         int ii = f->inst_id[base+s];
         int g = 0;
-        while (g < ng && !(ids[g] == ti && iids[g] == ii)) g++;
+        /* upstream alike(): same material, first normals alike
+           (dot > 0.96), not windows; shade once at the centroid */
+        while (g < ng) {
+          if (ids[g] == ti && iids[g] == ii) break;
+          if (ti >= 0 && ids[g] >= 0 && iids[g] == ii) {
+            const float *ta = f->tris + (size_t)ids[g]*TRI_STRIDE;
+            const float *tb = f->tris + (size_t)ti*TRI_STRIDE;
+            float d = ta[9]*tb[9] + ta[10]*tb[10] + ta[11]*tb[11];
+            const float *inst = f->insts + (size_t)ii*INST_STRIDE;
+            const float *m = f->mats
+              + (size_t)(int)inst[2]*MAT_STRIDE;
+            if (d > 0.96f && (int)m[17] != 11) break;
+          }
+          g++;
+        }
         if (g == ng) { ids[ng] = ti; iids[ng] = ii; cnt[ng] = 0;
-                       bw1[ng] = 0; bw2[ng] = 0; ng++; }
+                       bw1[ng] = 0; bw2[ng] = 0;
+                       sumx[ng] = 0; sumy[ng] = 0; ng++; }
         cnt[g]++;
         bw1[g] += f->bary[(base+s)*2];
         bw2[g] += f->bary[(base+s)*2+1];
+        sumx[g] += SUB[s][0]; sumy[g] += SUB[s][1];
       }
       if (f->glass_only) {
         int any_glass = 0;
@@ -1598,17 +2258,17 @@ static void shade_band(void *arg) {
         if (!any_glass) continue;
       }
       V3 acc = v3(0,0,0); float alpha_acc = 0;
-      float ao = ssao_factor(f, x, y);
-      float px = x + 0.5f, py = y + 0.5f;
-      V3 dir;
-      if (f->ortho_h > 0) dir = f->fwd;
-      else {
-        float u = (2.0f*px/f->w - 1.0f) * f->tan_half * f->aspect;
-        float v = (1.0f - 2.0f*py/f->h + f->shift_y) * f->tan_half;
-        dir = vnorm(vadd(f->fwd,
-                    vadd(vmul(f->right, u), vmul(f->up, v))));
-      }
       for (int g = 0; g < ng; g++) {
+        /* upstream paint(): look at the group's centroid */
+        float px = x + sumx[g]/cnt[g], py = y + sumy[g]/cnt[g];
+        V3 dir;
+        if (f->ortho_h > 0) dir = f->fwd;
+        else {
+          float u = (2.0f*px/f->w - 1.0f) * f->tan_half * f->aspect;
+          float v = (1.0f - 2.0f*py/f->h + f->shift_y) * f->tan_half;
+          dir = vnorm(vadd(f->fwd,
+                      vadd(vmul(f->right, u), vmul(f->up, v))));
+        }
         int ti = ids[g];
         float wgt = cnt[g] / (float)f->ss;
         if (ti == -1) {
@@ -1625,8 +2285,10 @@ static void shade_band(void *arg) {
               f->ground_color.y, f->ground_color.z, 0,
               f->ground_rough, 0,0,0, 0, 0, 1,
               0,0,0, 18, 18, 0.3f, 0};
+            Near nr; near_between(f,&net,px,py,p,v3(0,0,1),
+              v3(0,0,1),f->ground_rough<0.6f,&nr);
             V3 l = shade_point(f, p, v3(0,0,1), gm,
-                               vmul(dir, -1.0f), ao);
+                               vmul(dir, -1.0f), v3(0,0,1), &nr);
             if (f->sweep.z > 0) {
               float px = p.x - f->sweep.x, py = p.y - f->sweep.y;
               float r = sqrtf(px*px + py*py) / f->sweep.z;
@@ -1642,7 +2304,8 @@ static void shade_band(void *arg) {
             acc = vadd(acc, vmul(l, wgt));
             alpha_acc += wgt;
           } else if (!f->transparent)
-            acc = vadd(acc, vmul(sky_color_k(f, dir, 1.0f), wgt));
+            acc = vadd(acc, vmul(vadd(sky_color_k(f, dir, 1.0f),
+              glow_light(f,NULL,f->eye,dir,dir,0.0f)), wgt));
           continue;
         }
         alpha_acc += wgt;
@@ -1658,8 +2321,10 @@ static void shade_band(void *arg) {
           float gm[MAT_STRIDE] = {f->ground_color.x, f->ground_color.y,
             f->ground_color.z, 0, f->ground_rough, 0,0,0, 0, 0, 1,
             0,0,0, 18, 18, 0.3f, 0}; /* ground: paint noise */
+          Near nr; near_between(f,&net,px,py,p,v3(0,0,1),
+            v3(0,0,1),f->ground_rough<0.6f,&nr);
           V3 l = shade_point(f, p, v3(0,0,1), gm,
-                             vmul(dir, -1.0f), ao);
+                             vmul(dir, -1.0f), v3(0,0,1), &nr);
           if (f->sweep.z > 0) {
             float px = p.x - f->sweep.x, py = p.y - f->sweep.y;
             float r = sqrtf(px*px + py*py) / f->sweep.z;
@@ -1687,28 +2352,97 @@ static void shade_band(void *arg) {
         if (identity) xa = NULL;
         V3 p = v3(0,0,0), n = v3(0,0,0);
         float ws[3] = {w0, w1, w2};
-        for (int k = 0; k < 3; k++) {
-          p = vadd(p, vmul(v3(t[k*3],t[k*3+1],t[k*3+2]), ws[k]));
-          n = vadd(n, vmul(v3(t[9+k*3],t[9+k*3+1],t[9+k*3+2]), ws[k]));
+        if (f->ortho_h <= 0) {
+          V3 q0 = xform_p(xa, v3(t[0],t[1],t[2]));
+          V3 q1 = xform_p(xa, v3(t[3],t[4],t[5]));
+          V3 q2 = xform_p(xa, v3(t[6],t[7],t[8]));
+          V3 fn = vcross(vsub(q1,q0), vsub(q2,q0));
+          float den = vdot(dir, fn);
+          if (fabsf(den) > 1e-12f) {
+            float tt = vdot(vsub(q0,f->eye), fn) / den;
+            if (tt > 0) {
+              p = vadd(f->eye, vmul(dir, tt));
+              V3 e1 = vsub(q1,q0), e2 = vsub(q2,q0), ep = vsub(p,q0);
+              float d00 = vdot(e1,e1), d01 = vdot(e1,e2);
+              float d11 = vdot(e2,e2), d20 = vdot(ep,e1);
+              float d21 = vdot(ep,e2);
+              float dd = d00*d11 - d01*d01;
+              if (fabsf(dd) > 1e-12f) {
+                ws[1] = (d11*d20 - d01*d21)/dd;
+                ws[2] = (d00*d21 - d01*d20)/dd;
+                ws[0] = 1.0f - ws[1] - ws[2];
+              }
+            }
+          }
         }
-        p = xform_p(xa, p);
+        if (p.x==0 && p.y==0 && p.z==0) {
+          for (int k = 0; k < 3; k++)
+            p = vadd(p, vmul(v3(t[k*3],t[k*3+1],t[k*3+2]), ws[k]));
+          p = xform_p(xa, p);
+        }
+        for (int k = 0; k < 3; k++)
+          n = vadd(n, vmul(v3(t[9+k*3],t[9+k*3+1],t[9+k*3+2]), ws[k]));
         n = xform_n(xa, vnorm(n));
-        if (vdot(n, dir) > 0 && m[9] <= 0.01f) n = vmul(n, -1.0f);
-        V3 c = shade_point(f, p, n, m, vmul(dir, -1.0f), ao);
-        if (m[9] > 0.01f || m[10] < 0.99f) {
-          float ft = 1.0f - clampf(vdot(n, vmul(dir,-1.0f)),0,1);
-          float fres = 0.04f + 0.96f * ft*ft*ft*ft*ft;
-          int gx = x + (int)(n.x * 24.0f);
-          int gy = y - (int)(n.z * 24.0f);
-          gx = gx < 0 ? 0 : gx >= f->w ? f->w-1 : gx;
-          gy = gy < 0 ? 0 : gy >= f->h ? f->h-1 : gy;
-          size_t gi = ((size_t)gy * f->w + gx) * 3;
-          V3 behind = v3(f->hdr[gi], f->hdr[gi+1], f->hdr[gi+2]);
-          /* alpha is opacity (1 = opaque): blend weight is
-             alpha plus fresnel reflection, not 1-alpha */
-          float a = clampf(fres + m[10] * (1.0f - fres), 0.02f, 0.95f);
-          if (m[9] > 0.01f) a = clampf(fres + 0.15f, 0.05f, 0.9f);
-          c = vadd(vmul(behind, 1.0f-a), vmul(c, a));
+        V3 ng = n;
+        if (vdot(n, dir) > 0 && m[9] <= 0.01f) { n = vmul(n,-1.0f); ng = n; }
+        Near nr; near_between(f,&net,px,py,p,n,ng,
+          m[4]<0.6f||m[30]+m[9]>0,&nr);
+        V3 c = shade_point(f, p, n, m, vmul(dir, -1.0f), ng, &nr);
+        if (f->glass_only && (m[9] > 0.01f || m[10] < 0.99f)) {
+          /* upstream through(): refraction-offset under-layer,
+             fresnel_dielectric mix with mirror, direct glint only,
+             then alpha mix over the under picture */
+          size_t gi = ((size_t)y * f->w + x) * 3;
+          V3 behind0 = v3(f->hdr[gi], f->hdr[gi+1], f->hdr[gi+2]);
+          V3 behind = behind0;
+          float ior = m[32]>0?m[32]:1.45f;
+          if (m[9] > 0.01f) {
+            float ex=inst[18]-inst[15], ey=inst[19]-inst[16],
+                  ez=inst[20]-inst[17];
+            float thick = 1.0f/sqrtf((dir.x/fmaxf(ex,1e-6f))*(dir.x/fmaxf(ex,1e-6f))
+              +(dir.y/fmaxf(ey,1e-6f))*(dir.y/fmaxf(ey,1e-6f))
+              +(dir.z/fmaxf(ez,1e-6f))*(dir.z/fmaxf(ez,1e-6f)));
+            float deep = vlen(vsub(p,f->eye)) + thick;
+            float focal = f->ortho_h>0 ? f->h/(2.0f*f->ortho_h)
+                                       : f->h/(2.0f*f->tan_half);
+            float off = thick*(1.0f-1.0f/ior)*0.5f/fmaxf(deep,1e-6f)*focal;
+            float sx = x - vdot(n,f->right)*off;
+            float sy = y + vdot(n,f->up)*off;
+            int x0=(int)floorf(sx), y0=(int)floorf(sy);
+            float tx=sx-x0, ty=sy-y0;
+            V3 g=v3(0,0,0);
+            for(int kk=0;kk<4;kk++){
+              int xx=x0+(kk%2), yy=y0+(kk/2);
+              xx=xx<0?0:xx>=f->w?f->w-1:xx;
+              yy=yy<0?0:yy>=f->h?f->h-1:yy;
+              float wgt2=(1-fabsf(xx-sx))*(1-fabsf(yy-sy));
+              size_t ii=((size_t)yy*f->w+xx)*3;
+              g=vadd(g,vmul(v3(f->hdr[ii],f->hdr[ii+1],f->hdr[ii+2]),wgt2));
+            }
+            behind=g;
+            V3 base=v3(m[0],m[1],m[2]);
+            V3 absorb=base;
+            if(m[33]>0){
+              float ee=thick/m[33];
+              absorb=v3(powf(fmaxf(base.x,1e-4f),ee),
+                        powf(fmaxf(base.y,1e-4f),ee),
+                        powf(fmaxf(base.z,1e-4f),ee));
+            }
+            float cdot=vdot(n,dir);
+            V3 refl=vnorm(vsub(dir,vmul(n,2.0f*cdot)));
+            float fres=fresnel_dielectric(fabsf(cdot),ior);
+            V3 gg=mixv(vmulv(behind,absorb),
+                       mirror_light(f,&nr,p,ng,refl,clampf(m[4],0.03f,1),nr.e),
+                       fres);
+            V3 glint=direct_light(f,p,n,ng,v3(0,0,0),m[3],
+                       fmaxf(clampf(m[4],0.03f,1),0.08f),ior,
+                       v3(m[34],m[35],m[36]),m[31],m[30],
+                       vmul(dir,-1.0f),v3(0,0,0),&nr);
+            V3 emit=vmul(v3(m[5],m[6],m[7]),m[8]);
+            c=mixv(c,vadd(vadd(gg,glint),emit),
+                   m[9]*(1.0f-m[3]));
+          }
+          c=mixv(behind0,c,partf(m[10]));
         }
         acc = vadd(acc, vmul(c, wgt));
       }
@@ -1722,6 +2456,7 @@ static void shade_band(void *arg) {
         f->out[oi+3] = (unsigned char)(alpha_acc * 255.0f);
     }
   }
+  free(net.knots);
 }
 
 static void *shade_thread(void *arg) { shade_band(arg); return NULL; }
@@ -1829,7 +2564,17 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
     f.lpower[li] = L[10];
     f.lsize[li] = fmaxf(L[11], 0.01f);
     f.lsize2[li] = L[12] > 0 ? L[12] : f.lsize[li];
-    f.louter[li] = cosf(L[13] * 3.14159265f / 180.0f);
+    f.lrect[li] = L[12] > 0;
+    f.louter[li] = cosf(L[13] * 0.5f * 3.14159265f / 180.0f);
+    f.lblend[li] = L[16];
+    f.linner[li] = cosf(L[13] * 0.5f
+      * (1.0f - clampf(L[16],0,1)) * 3.14159265f / 180.0f);
+    f.lradius[li] = L[14];
+    f.lsoft[li] = (int)L[15];
+    if (f.lkind[li] == 0)
+      f.dim += f.lpower[li]
+        * fmaxf(f.lcol[li].x,fmaxf(f.lcol[li].y,f.lcol[li].z))
+        * 0.003f;
   }
   f.out = (unsigned char *)Bytes_val(out_v);
   size_t npix = (size_t)f.w * f.h;
@@ -1853,6 +2598,32 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
             fmaxf(hi.z,inst[20]));
   }
   if (ntris == 0) { lo = v3(-1,-1,-1); hi = v3(1,1,1); }
+  f.mid = vmul(vadd(lo,hi),0.5f);
+  f.ball = fmaxf(vlen(vsub(hi,lo))*0.5f,0.1f) + 0.001f;
+  /* room_down: lit ground radiance for the far table */
+  {
+    float irr = 0;
+    for (int li = 0; li < nlights && li < MAX_LIGHTS; li++) {
+      V3 wi; float t;
+      if (f.lkind[li] == 0) { wi = vmul(f.ldir[li],-1.0f); t = 1; }
+      else { V3 d = vsub(f.lpos[li],f.mid);
+             t = fmaxf(vlen(d),1e-4f); wi = vmul(d,1.0f/t); }
+      float c = fmaxf(wi.z,0.0f);
+      if (f.lkind[li] == 1) {
+        float area = f.lsize[li]*f.lsize2[li];
+        float le = f.lpower[li]/(3.14159265f*area);
+        float much = fmaxf(-vdot(wi,f.ldir[li]),0)*area
+                     /(t*t+area/3.14159265f);
+        irr += le*much*c/3.14159265f;
+      } else if (f.lkind[li] == 0) {
+        irr += f.lpower[li]*c/3.14159265f;
+      } else {
+        irr += f.lpower[li]/(4*3.14159265f*t*t)*c/3.14159265f;
+      }
+    }
+    f.room_down = vmul(f.ground_color,
+      irr + lumv(f.sky_axis[4])*0.66f);
+  }
   /* BOB_FAST_TIMING=1: per-phase ms to stderr (profiling) */
   struct timespec ft0, ft1;
   int ftiming = getenv("BOB_FAST_TIMING") != NULL;
@@ -1863,6 +2634,14 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
      only when fill dominates projection (few tris, big
      surfaces); many-tri scenes stay single-threaded */
     build_shadow(&f, li, lo, hi, ntris < 8192 ? nthreads : 1);
+  build_ways(&f, nthreads);
+  build_sky(&f);
+  gather_ways(&f,f.sky_table[0],f.way_sky);
+  for (int k = 0; k < WAYS; k++)
+    f.way_room[k] = vmul(room_radiance(&f,f.way_dir[k]),
+                         3.14159265f/8.0f);
+  build_far(&f);
+  gather_ways(&f,f.far_table,f.way_room);
   if (ftiming) { clock_gettime(CLOCK_MONOTONIC, &ft1);
     fprintf(ftlog ? ftlog : stderr, "fast shadow %.1fms\n",
       (ft1.tv_sec-ft0.tv_sec)*1e3+(ft1.tv_nsec-ft0.tv_nsec)/1e6);
@@ -1963,13 +2742,15 @@ CAMLprim value caml_fast_render(value tris_v, value mats_v,
       f.out[i*ch+2] = to_byte(f.hdr[i*3+2], f.exposure * gain);
     }
     Store_double_field(params_v, 54, gain);
-    if (getenv("BOB_FAST_METER")) {
-      FILE *mf = fopen("/tmp/fast_meter.log", "a");
-      if (mf) { fprintf(mf, "fast lev=%.4f gain=%.4f low=%.3f top=%.3f\n",
-                        lev, gain, prm[52], prm[53]); fclose(mf); }
-    }
   }
-  for (int li = 0; li < MAX_LIGHTS; li++) free(f.shadow[li]);
+  for (int li = 0; li < MAX_LIGHTS; li++) {
+    free(f.shadow[li]); free(f.shadow_mip[li][0]);
+    free(f.shadow_mip[li][1]);
+  }
+  for (int k = 0; k < WAYS; k++) {
+    free(f.way_shadow[k]); free(f.way_mip[k][0]);
+    free(f.way_mip[k][1]);
+  }
   free(f.depth); free(f.tri_id); free(f.inst_id);
   free(f.bary); free(f.hdr);
   free(tris); free(mats); free(lights); free(insts);
