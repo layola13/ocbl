@@ -63,8 +63,9 @@ let bends root n bent =
   out
 
 (* upstream shade with crease angle in degrees; smooth=0 means auto *)
-let shade ?(crease = 30.) ?(smooth = 0.) ?(uv = []) (m : Mesh.mesh) =
-  let vs, tidx = Mesh.tri_idx m in
+let shade ?(crease = 30.) ?(smooth = 0.) ?(uv = []) ?(even = true) (m : Mesh.mesh) =
+  let vs, tidx =
+    if even && uv = [] then Mesh.even_idx m else Mesh.tri_idx m in
   let nt = Array.length tidx / 3 in
   let ts = Array.init nt (fun i ->
     (tidx.(3 * i), tidx.(3 * i + 1), tidx.(3 * i + 2))) in

@@ -807,6 +807,7 @@ let rim_rings p z0 z1 w segs top bot cap =
 
 (* upstream extrude2d (mesh.rt): prism, single cap faces *)
 let extrude2d pts z0 z1 =
+  let pts = Flat.dedup_outline pts in
   let z0, z1 = min z0 z1, max z0 z1 in
   let n = List.length pts in
   let ccw = Csg.area2 pts > 0. in

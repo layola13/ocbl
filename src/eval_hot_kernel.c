@@ -1686,3 +1686,295 @@ CAMLprim value caml_eval_weld_join(value verts, value eps_v,
     Store_field(result, j, Field(verts, order[j]));
   CAMLreturn(result);
 }
+
+/* Flat-face triangulation: remove straight-edge and planar interior vertices,
+ * then perform Lawson flips within the affected coplanar triangles. */
+typedef struct { double x, y, z; } even_vec;
+
+static even_vec even_sub(even_vec a, even_vec b) {
+  return (even_vec){ a.x - b.x, a.y - b.y, a.z - b.z };
+}
+
+static double even_dot(even_vec a, even_vec b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+static even_vec even_cross(even_vec a, even_vec b) {
+  return (even_vec){ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
+                     a.x * b.y - a.y * b.x };
+}
+
+static double even_len(even_vec a) { return sqrt(even_dot(a, a)); }
+
+static even_vec even_norm(even_vec a) {
+  double n = even_len(a);
+  if (n <= 1e-300) return (even_vec){0, 0, 1};
+  double scale = 1 / n;
+  return (even_vec){a.x * scale, a.y * scale, a.z * scale};
+}
+
+static even_vec even_point(value verts, int i) {
+  return (even_vec){VERT(verts, i, 0), VERT(verts, i, 1), VERT(verts, i, 2)};
+}
+
+static even_vec even_normal(even_vec a, even_vec b, even_vec c) {
+  return even_cross(even_sub(b, a), even_sub(c, a));
+}
+
+static void even_angle(even_vec c, even_vec a, even_vec b, double *x, double *y) {
+  a = even_sub(a, c);
+  b = even_sub(b, c);
+  *x = even_dot(a, b);
+  *y = even_len(even_cross(a, b));
+}
+
+typedef struct {
+  value verts;
+  int *of, *twin;
+  even_vec *up;
+  int *todo;
+  size_t pending, capacity;
+} even_flats;
+
+static int even_next(int h) { return h % 3 == 2 ? h - 2 : h + 1; }
+
+static even_vec even_at(const even_flats *m, int h) {
+  return even_point(m->verts, m->of[h]);
+}
+
+static int even_level(const even_flats *m, int h, int g) {
+  return even_dot(m->up[h / 3], m->up[g / 3]) > 1.0 - 1e-11;
+}
+
+static void even_join(even_flats *m, int a, int b) {
+  if (a >= 0) m->twin[a] = b;
+  if (b >= 0) m->twin[b] = a;
+}
+
+static void even_push(even_flats *m, int h) {
+  if (m->pending == m->capacity) {
+    m->capacity *= 2;
+    m->todo = SCRATCH_INT(22, m->capacity);
+  }
+  m->todo[m->pending++] = h;
+}
+
+static void even_link(even_flats *m, int n) {
+  size_t capacity = 1;
+  while (capacity < 2 * (size_t)n) capacity *= 2;
+  int *table = SCRATCH_INT(23, capacity);
+  memset(table, 0xff, capacity * sizeof(*table));
+  size_t mask = capacity - 1;
+  for (int h = 0; h < n; h++) {
+    int a = m->of[h], b = m->of[even_next(h)];
+    for (int back = 0; back < 2; back++) {
+      uint64_t key = ((uint64_t)(uint32_t)a << 32) | (uint32_t)b;
+      size_t i = ((key * UINT64_C(0x9E3779B97F4A7C15)) >> 32) & mask;
+      int g = table[i];
+      while (g >= 0 && (m->of[g] != a || m->of[even_next(g)] != b)) {
+        i = (i + 1) & mask;
+        g = table[i];
+      }
+      if (!back) table[i] = h;
+      else if (g >= 0 && a != b && m->twin[g] < 0) even_join(m, g, h);
+      int swap = a;
+      a = b;
+      b = swap;
+    }
+  }
+}
+
+static int even_fan(const even_flats *m, int h, int *fan, int *count, int n) {
+  int g = h;
+  *count = 0;
+  do {
+    fan[(*count)++] = h;
+    h = m->twin[even_next(even_next(h))];
+  } while (h >= 0 && h != g && *count < n);
+  return h == g;
+}
+
+static void even_drop(even_flats *m, const int *fan, int count) {
+  even_vec p = even_at(m, fan[0]), ends[2] = {p, p};
+  int ridges = 0;
+  for (int i = 0; i < count; i++) {
+    int h = fan[i];
+    if (!even_level(m, h, m->twin[h]))
+      ends[ridges++ % 2] = even_at(m, even_next(h));
+  }
+  double x, y;
+  even_angle(p, ends[0], ends[1], &x, &y);
+  if (count < 3 || (ridges > 0 && (ridges != 2 || y > -1e-7 * x))) return;
+  for (int i = 0; i < count; i++) {
+    int h = fan[i], g = m->twin[h];
+    if (ridges != 0 && even_level(m, h, g)) continue;
+    even_vec w = even_at(m, even_next(h));
+    int fits = 1;
+    for (int j = 0; j < count && fits; j++) {
+      int f = fan[j], a = even_next(f);
+      if (f != h && f != even_next(g))
+        fits = even_dot(even_norm(even_normal(w, even_at(m, a),
+                        even_at(m, even_next(a)))), m->up[f / 3]) > 0.5;
+    }
+    if (fits) {
+      int to = m->of[even_next(h)];
+      for (int j = 0; j < count; j++) m->of[fan[j]] = to;
+      int removed[2] = {h, g};
+      for (int j = 0; j < 2; j++) {
+        int f = removed[j], a = even_next(f), b = even_next(a);
+        even_join(m, m->twin[a], m->twin[b]);
+        m->of[f] = m->of[a] = m->of[b] = -1;
+      }
+      return;
+    }
+  }
+}
+
+static void even_turn(even_flats *m, int h) {
+  int g = m->twin[h];
+  if (g < 0 || m->of[h] < 0) return;
+  even_vec p = m->up[h / 3], q = m->up[g / 3];
+  int p_flat = even_dot(p, p) == 0, q_flat = even_dot(q, q) == 0;
+  if (!even_level(m, h, g) && !p_flat && !q_flat) return;
+
+  int h1 = even_next(h), g1 = even_next(g);
+  int h2 = even_next(h1), g2 = even_next(g1);
+  even_vec a = even_at(m, h), b = even_at(m, g);
+  even_vec c = even_at(m, h2), d = even_at(m, g2);
+  even_vec normal = p_flat ? q : p;
+  double s, x, t, y;
+  even_angle(c, a, b, &s, &x);
+  even_angle(d, a, b, &t, &y);
+  s *= y;
+  t *= x;
+  double tolerance = 1e-6 * (fabs(s) + fabs(t) + x * y);
+  if (s + t > tolerance) return;
+
+  double diagonal = even_len(even_sub(c, d));
+  double first = even_dot(even_normal(d, even_at(m, h1), c), normal);
+  double second = even_dot(even_normal(c, even_at(m, g1), d), normal);
+  if ((s + t < -tolerance || diagonal < even_len(even_sub(a, b)) * (1.0 - 1e-6))
+      && fmin(first, second) > 1e-9 * diagonal * diagonal) {
+    m->up[h / 3] = m->up[g / 3] = normal;
+    int x = m->twin[g1], y = m->twin[h1];
+    m->of[h1] = m->of[g2];
+    m->of[g1] = m->of[h2];
+    even_join(m, h, x);
+    even_join(m, g, y);
+    even_join(m, h1, g1);
+    even_push(m, h);
+    even_push(m, h2);
+    even_push(m, g);
+    even_push(m, g2);
+  }
+}
+
+static void even_settle(even_flats *m, int n) {
+  size_t left = 16 * (size_t)n;
+  while (m->pending > 0 && left > 0) {
+    left--;
+    even_turn(m, m->todo[--m->pending]);
+  }
+  m->pending = 0;
+}
+
+CAMLprim value caml_eval_even_triangles(value verts, value corners, value face_idx,
+                                         value face_offsets) {
+  CAMLparam4(verts, corners, face_idx, face_offsets);
+  mlsize_t nv = Wosize_val(verts), count = Wosize_val(corners);
+  if (count > INT32_MAX || nv > INT32_MAX)
+    caml_invalid_argument("even triangulation exceeds the index range");
+  int nf = Wosize_val(face_offsets) - 1;
+  char *near = SCRATCH_CHAR(21, nv);
+  memset(near, 0, nv);
+  int at = 0, any = 0, fan = 0, before[3] = {-1, -1, -1};
+  for (int f = 0; f < nf; f++) {
+    int start = Int_val(Field(face_offsets, f));
+    int end = Int_val(Field(face_offsets, f + 1));
+    int size = end - start, good = 1;
+    for (int i = 2; i < size && at + 2 < count; i++, at += 3) {
+      int t[3] = {Int_val(Field(corners, at)), Int_val(Field(corners, at + 1)),
+                  Int_val(Field(corners, at + 2))};
+      if (good) {
+        even_vec a = even_point(verts, t[0]), b = even_point(verts, t[1]);
+        even_vec c = even_point(verts, t[2]);
+        double x, y;
+        even_angle(a, b, c, &x, &y);
+        even_vec ab = even_sub(a, b), ca = even_sub(c, a);
+        double far = fmax(even_dot(ab, ab), even_dot(ca, ca));
+        double limit = size > 4 ? 0.015 : size == 4 ? 1e-6 : 0;
+        if (size == 3) {
+          if (before[0] == t[0] && before[2] == t[1] && y < far * 0.02) {
+            even_vec u = even_normal(a, b, c);
+            even_vec v = even_normal(a, even_point(verts, before[1]),
+                                      even_point(verts, before[2]));
+            if (even_dot(u, v) > (1.0 - 1e-11) * even_len(u) * even_len(v)) {
+              fan++;
+              if (fan > 1) limit = 1;
+            }
+          } else fan = 0;
+        }
+        if (y < far * limit) {
+          good = 0;
+          any = 1;
+          for (int j = start; j < end; j++) near[Int_val(Field(face_idx, j))] = 1;
+        }
+      }
+      memcpy(before, t, sizeof(t));
+    }
+  }
+  if (!any) CAMLreturn(Val_long(count));
+
+  int *work = SCRATCH_INT(19, 3 * count);
+  even_flats m = { .verts = verts, .of = work, .twin = work + count,
+                   .up = scratch_bytes(20, count / 3 * sizeof(even_vec)),
+                   .todo = SCRATCH_INT(22, count), .capacity = count };
+  int *around = work + 2 * count;
+  int n = 0, out = 0;
+  for (int i = 0; i < count; i += 3) {
+    int a = Int_val(Field(corners, i)), b = Int_val(Field(corners, i + 1));
+    int c = Int_val(Field(corners, i + 2));
+    if (near[a] || near[b] || near[c]) {
+      even_vec p = even_point(verts, a), q = even_point(verts, b);
+      even_vec r = even_point(verts, c);
+      double x, y;
+      even_angle(p, q, r, &x, &y);
+      int flat = y <= 1e-6 * (fabs(x) + y);
+      m.up[n / 3] = flat ? (even_vec){0, 0, 0} : even_norm(even_normal(p, q, r));
+      if (flat) {
+        even_push(&m, n);
+        even_push(&m, n + 1);
+        even_push(&m, n + 2);
+      }
+      m.of[n++] = a;
+      m.of[n++] = b;
+      m.of[n++] = c;
+    } else {
+      Field(corners, out++) = Val_int(a);
+      Field(corners, out++) = Val_int(b);
+      Field(corners, out++) = Val_int(c);
+    }
+  }
+  memset(m.twin, 0xff, n * sizeof(*m.twin));
+  even_link(&m, n);
+  even_settle(&m, n);
+  for (int h = 0; h < n; h++) {
+    int v = m.of[h];
+    if (v >= 0 && near[v]) {
+      near[v] = 0;
+      int found;
+      if (even_fan(&m, h, around, &found, n)) even_drop(&m, around, found);
+    }
+  }
+  for (int h = 0; h < n; h++)
+    if (m.twin[h] < 0 || h < m.twin[h]) even_push(&m, h);
+  even_settle(&m, n);
+  for (int i = 0; i < n; i += 3) {
+    if (m.of[i] >= 0) {
+      Field(corners, out++) = Val_int(m.of[i]);
+      Field(corners, out++) = Val_int(m.of[i + 1]);
+      Field(corners, out++) = Val_int(m.of[i + 2]);
+    }
+  }
+  CAMLreturn(Val_int(out));
+}
