@@ -2600,7 +2600,7 @@ let ray_grid_new (m : Mesh.mesh) lo hi =
   done;
   ray_grid_build vs tidx !at (vmax lo mlo) (vmin hi mhi) s
 
-let ray_inside rg p0 =
+let ray_laps rg p0 =
   let oy, oz = rg.rg_off in
   let py = p0.y +. oy and pz = p0.z +. oz in
   let ky = (py -. rg.rg_lo.y) /. rg.rg_cy in
@@ -2637,7 +2637,10 @@ let ray_inside rg p0 =
       end
     end
   done;
-  !laps mod 2 <> 0
+  !laps
+
+let ray_inside rg p = ray_laps rg p mod 2 <> 0
+let ray_wound rg p = ray_laps rg p > 0
 
 (* upstream cut: split with coplanar counted as front *)
 let cut_eps seps pl p front back =
@@ -3967,6 +3970,35 @@ let tri_copy (m : Mesh.mesh) =
   { Mesh.verts = vs;
     faces = List.map (fun (a, b, c) -> [a; b; c]) ts }
 
+(* Cut self-crossing faces and keep regions with solid only behind them.
+   On coincident faces, keep only the earliest source face. *)
+let untangle (m : Mesh.mesh) =
+  let lo, hi = Mesh.bbox m in
+  let size = max (len (sub hi lo)) 1e-12 in
+  let seps = eps *. min 1. size in
+  let eps = 1e-9 *. size in
+  let t = tri_copy m in
+  let ps = Array.of_list (to_polys t) in
+  let grid = grid_new (Array.map (fun p -> p.bx) ps) in
+  let ray = ray_grid_new t lo hi in
+  let near = ref [] and out = ref [] in
+  Array.iteri (fun i p ->
+    let low, high = p.bx in
+    grid_query grid low high eps near;
+    let crossing = List.filter_map (fun j ->
+      if j <> i && may_cross p ps.(j) eps then Some ps.(j) else None) !near in
+    List.iter (fun f ->
+      let c = centroid_poly f in
+      let d = mul f.n (eps *. 10.) in
+      if ray_wound ray (sub c d) && not (ray_wound ray (add c d))
+         && not (List.exists (fun j ->
+           let q = ps.(j) in
+           j < i && abs_float (dot q.n c -. q.w) < eps
+           && pt_in_convex c q.v q.n 0.) !near)
+      then out := f :: !out)
+      (split_local p crossing eps seps)) ps;
+  from_polys (merge_fragments (List.rev !out) ps)
+
 (* upstream boolean_regions(a, b, op, relative, sides, flush) *)
 let boolean_regions (a : Mesh.mesh) (b : Mesh.mesh) op relative sides flush =
   let alo, ahi = Mesh.bbox a and blo, bhi = Mesh.bbox b in
@@ -4420,12 +4452,46 @@ let near_or_moved (a : Mesh.mesh ref) (b : Mesh.mesh) op =
     end else r in
   go r (1e-5 *. e)
 
+(* Remove shells with less than a millionth of the signed total volume. *)
+let drop_dust (m : Mesh.mesh) =
+  let vs, ts = Mesh.tri_mesh m in
+  let parent = Array.init (Array.length vs) Fun.id in
+  let rec root i =
+    let p = parent.(i) in
+    if p = i then i
+    else begin
+      parent.(i) <- parent.(p);
+      root parent.(i)
+    end in
+  List.iter (fun (a, b, c) ->
+    parent.(root a) <- root b;
+    parent.(root b) <- root c) ts;
+  let volumes = Array.make (Array.length vs) 0. in
+  let origin, _ = Mesh.bbox m in
+  let total = List.fold_left (fun total (a, b, c) ->
+    let v = dot (sub vs.(a) origin)
+        (cross (sub vs.(b) origin) (sub vs.(c) origin)) in
+    let i = root a in
+    volumes.(i) <- volumes.(i) +. v;
+    total +. v) 0. ts in
+  let faces = List.filter (function
+    | (a :: _ :: _ :: _) -> abs_float volumes.(root a) >= 1e-6 *. total
+    | _ -> false) m.faces in
+  { m with faces }
+
 (* upstream boolean_in: near the tool it is changed in place *)
 let boolean_in (a : Mesh.mesh) (b : Mesh.mesh) op =
   let a = ref a in
   let r = match near_or_moved a b op with
     | Ok () -> !a
-    | Error _ -> boolean_try !a b op true in
+    | Error _ ->
+        let out = boolean_try !a b op true in
+        let out =
+          if not (is_watertight out) && is_watertight !a && is_watertight b then
+            let clean = drop_dust (boolean_try (untangle !a) (untangle b) op false) in
+            if clean.faces <> [] && is_watertight clean then clean else out
+          else out in
+        drop_unused out in
   prof_dump (); r
 
 (* upstream boolean *)
