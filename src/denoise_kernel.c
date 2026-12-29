@@ -1299,10 +1299,11 @@ CAMLprim value caml_denoise_light_bc(value *argv, int argn) {
  * denoise_pass/denoise_band/apart): the image planes are f32
  * (set_pixel clamps min(x,1e15) then rounds to f32), prep /
  * light / allow / final are f64 math stored back to f32, and
- * the six NLM passes are f32x8.  Details the old f64 kernel
- * above did not have: guide s starts at 0 (most(0, apart)),
- * patch means replicate the frame edge (col[lo]=col[lo+1],
- * col[hi+1]=col[hi], mean 1/((rows)*3)), and the output
+ * the six NLM passes are f32x8.  Guide apart is upstream rel=0
+ * form (len2-min-0.5v)/(2.5v+least), far=max(0,alb,nrm) scaled
+ * (size+2noise)/(size+5noise); patch means replicate frame
+ * edges and divide by 9; corner taps skipped (upstream i+j>3);
+ * and the output
  * variance is sqrt(v*sqrt(v*var_in)) after v=wsum-normalised
  * vsum*r*r.  Guide cache (steps 1/2 run twice) stores raw
  * s=max(0,sa,sn) per tap/pixel, bit-identical reuse.
@@ -1424,6 +1425,17 @@ static float dn32_apart_s(const float *p, const float *q, size_t P,
   return (dot_e - vp - (vp < vq ? vp : vq))
        / (k * v + rel * (dot_p + dot_q) + least);
 }
+/* upstream apart() with rel=0 (guide): (len2-min-0.5v)/(2.5v+least) */
+static float dn32_guide_s(const float *p, const float *q, size_t P,
+                          int i, int j, float vp, float vq,
+                          float least) {
+  float ex = p[i] - q[j], ey = p[P + i] - q[P + j],
+        ez = p[2 * P + i] - q[2 * P + j];
+  float v = vp + vq;
+  return (ex * ex + ey * ey + ez * ez - (vp < vq ? vp : vq)
+          - 0.5f * v)
+       / (2.5f * v + least);
+}
 typedef struct {
   dn32 *d;
   const float *cur;
@@ -1464,20 +1476,20 @@ static void dn32_main_pixel(dn32_job *jb, int tap, int ox, int oy,
       const float *tn = d->nrm + (size_t)y * S;
       const float *tqn = d->nrm + (size_t)z * S;
       s = 0;
-      float sa = dn32_apart_s(ta, tqa, P, x, j,
+      float sa = dn32_guide_s(ta, tqa, P, x, j,
                               ta[3 * P + x], tqa[3 * P + j],
-                              1.2f, 0.0f, 0.006f);
+                              0.006f);
       s = s > sa ? s : sa;
-      float sn = dn32_apart_s(tn, tqn, P, x, j,
+      float sn = dn32_guide_s(tn, tqn, P, x, j,
                               tn[3 * P + x], tqn[3 * P + j],
-                              1.2f, 0.0f, 0.036f);
+                              0.036f);
       s = s > sn ? s : sn;
       if (jb->guide_mode == 1)
         jb->guide[(size_t)tap * P + (size_t)y * S + x] = s;
     }
     float cx = p[x], cy = p[P + x], cz = p[2 * P + x];
     float l = 1e-4f + cx * cx + cy * cy + cz * cz;
-    s = s * (l / (l + 5.0f * p[3 * P + x]));
+    s = s * ((l + 2.0f * p[3 * P + x]) / (l + 5.0f * p[3 * P + x]));
     float mx = s > m ? s : m;
     float f = 1.0f - 0.25f * mx;
     f = f > 0.0f ? f : 0.0f;
@@ -1519,6 +1531,7 @@ static void dn32_band_scalar(dn32_job *jb) {
   static const float kernel[5] = {0.0625f, 0.25f, 0.375f, 0.25f, 0.0625f};
   int back = step * 2;
   for (int tap = 0; tap < 25; tap++) {
+    if (tap == 0 || tap == 4 || tap == 20 || tap == 24) continue;
     int ox = (tap % 5) * step, oy = (tap / 5) * step;
     float ky = kernel[tap % 5] * kernel[tap / 5];
     int own = tap == 12;
@@ -1548,18 +1561,17 @@ static void dn32_band_scalar(dn32_job *jb) {
     int ystart = jb->y0 > top ? jb->y0 : top;
     int yend = jb->y1 < end ? jb->y1 : end;
     for (int y = ystart; y < yend; y++) {
-      int from = (y > first + 1 ? y : first + 1) - 1;
-      int to = y + 2 < last ? y + 2 : last;
+      int r0 = y - 1 < top ? top : y - 1;
+      int r2 = y + 1 > end - 1 ? end - 1 : y + 1;
       for (int x = lo; x < hi; x++) {
-        float ssum = 0;
-        for (int p = from; p < to; p++)
-          ssum += dist[(size_t)(p - jb->y0 + 1) * S + x];
-        col[x + 1] = ssum;
+        col[x + 1] = dist[(size_t)(r0 - jb->y0 + 1) * S + x]
+                   + dist[(size_t)(y - jb->y0 + 1) * S + x]
+                   + dist[(size_t)(r2 - jb->y0 + 1) * S + x];
       }
       col[lo] = col[lo + 1];
       col[hi + 1] = col[hi];
       int z = y + oy - back;
-      float mean = 1.0f / (float)((to - from) * 3);
+      float mean = 1.0f / 9.0f;
       for (int x = lo; x < hi; x++)
         dn32_main_pixel(jb, tap, ox, oy, ky, own, y, z, x,
                         mean, col, sums, rb);
@@ -1606,6 +1618,28 @@ TARGET_AVX2 static inline __m256 dn32_apart_v(
       _mm256_set1_ps(least));
   return _mm256_div_ps(num, den);
 }
+TARGET_AVX2 static inline __m256 dn32_guide_v(
+    const float *p, const float *q, size_t P, int i, int j,
+    __m256 vp, __m256 vq, float least) {
+  __m256 ex = _mm256_sub_ps(_mm256_loadu_ps(p + i),
+                            _mm256_loadu_ps(q + j));
+  __m256 ey = _mm256_sub_ps(_mm256_loadu_ps(p + P + i),
+                            _mm256_loadu_ps(q + P + j));
+  __m256 ez = _mm256_sub_ps(_mm256_loadu_ps(p + 2 * P + i),
+                            _mm256_loadu_ps(q + 2 * P + j));
+  __m256 dot_e = _mm256_add_ps(
+      _mm256_add_ps(_mm256_mul_ps(ex, ex), _mm256_mul_ps(ey, ey)),
+      _mm256_mul_ps(ez, ez));
+  __m256 v = _mm256_add_ps(vp, vq);
+  __m256 mn = _mm256_blendv_ps(vq, vp, _mm256_cmp_ps(vp, vq, _CMP_LT_OQ));
+  __m256 num = _mm256_sub_ps(
+      _mm256_sub_ps(dot_e, mn),
+      _mm256_mul_ps(_mm256_set1_ps(0.5f), v));
+  __m256 den = _mm256_add_ps(
+      _mm256_mul_ps(_mm256_set1_ps(2.5f), v),
+      _mm256_set1_ps(least));
+  return _mm256_div_ps(num, den);
+}
 TARGET_AVX2 static void dn32_band_avx2(dn32_job *jb) {
   dn32 *d = jb->d;
   int w = d->w, h = d->h, S = d->S, step = jb->step;
@@ -1618,6 +1652,7 @@ TARGET_AVX2 static void dn32_band_avx2(dn32_job *jb) {
   int back = step * 2;
   __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f);
   for (int tap = 0; tap < 25; tap++) {
+    if (tap == 0 || tap == 4 || tap == 20 || tap == 24) continue;
     int ox = (tap % 5) * step, oy = (tap / 5) * step;
     float kyf = kernel[tap % 5] * kernel[tap / 5];
     __m256 ky = _mm256_set1_ps(kyf);
@@ -1658,21 +1693,23 @@ TARGET_AVX2 static void dn32_band_avx2(dn32_job *jb) {
     int ystart = jb->y0 > top ? jb->y0 : top;
     int yend = jb->y1 < end ? jb->y1 : end;
     for (int y = ystart; y < yend; y++) {
-      int from = (y > first + 1 ? y : first + 1) - 1;
-      int to = y + 2 < last ? y + 2 : last;
+      int r0 = y - 1 < top ? top : y - 1;
+      int r2 = y + 1 > end - 1 ? end - 1 : y + 1;
       int cx8 = lo;
       for (; cx8 + 8 <= hi; cx8 += 8) {
-        __m256 ssum = zero;
-        for (int p = from; p < to; p++)
-          ssum = _mm256_add_ps(ssum, _mm256_loadu_ps(
-              dist + (size_t)(p - jb->y0 + 1) * S + cx8));
+        __m256 ssum = _mm256_add_ps(
+            _mm256_add_ps(_mm256_loadu_ps(
+                dist + (size_t)(r0 - jb->y0 + 1) * S + cx8),
+              _mm256_loadu_ps(
+                dist + (size_t)(y - jb->y0 + 1) * S + cx8)),
+            _mm256_loadu_ps(
+                dist + (size_t)(r2 - jb->y0 + 1) * S + cx8));
         _mm256_storeu_ps(col + cx8 + 1, ssum);
       }
       for (; cx8 < hi; cx8++) {
-        float ssum = 0;
-        for (int p = from; p < to; p++)
-          ssum += dist[(size_t)(p - jb->y0 + 1) * S + cx8];
-        col[cx8 + 1] = ssum;
+        col[cx8 + 1] = dist[(size_t)(r0 - jb->y0 + 1) * S + cx8]
+                     + dist[(size_t)(y - jb->y0 + 1) * S + cx8]
+                     + dist[(size_t)(r2 - jb->y0 + 1) * S + cx8];
       }
       col[lo] = col[lo + 1];
       col[hi + 1] = col[hi];
@@ -1684,7 +1721,7 @@ TARGET_AVX2 static void dn32_band_avx2(dn32_job *jb) {
       const float *tn = d->nrm + (size_t)y * S;
       const float *tqn = d->nrm + (size_t)z * S;
       size_t row = (size_t)(y - jb->y0) * S;
-      float meanf = 1.0f / (float)((to - from) * 3);
+      float meanf = 1.0f / 9.0f;
       __m256 mean = _mm256_set1_ps(meanf);
       int x = lo;
       for (; x + 8 <= hi; x += 8) {
@@ -1703,16 +1740,16 @@ TARGET_AVX2 static void dn32_band_avx2(dn32_job *jb) {
                                 + (size_t)y * S + x);
           } else {
             s = zero;
-            s = dn32_most(s, dn32_apart_v(
+            s = dn32_most(s, dn32_guide_v(
                 ta, tqa, P, x, j,
                 _mm256_loadu_ps(ta + 3 * P + x),
                 _mm256_loadu_ps(tqa + 3 * P + j),
-                1.2f, 0.0f, 0.006f));
-            s = dn32_most(s, dn32_apart_v(
+                0.006f));
+            s = dn32_most(s, dn32_guide_v(
                 tn, tqn, P, x, j,
                 _mm256_loadu_ps(tn + 3 * P + x),
                 _mm256_loadu_ps(tqn + 3 * P + j),
-                1.2f, 0.0f, 0.036f));
+                0.036f));
             if (jb->guide_mode == 1)
               _mm256_storeu_ps(jb->guide + (size_t)tap * P
                                + (size_t)y * S + x, s);
@@ -1726,10 +1763,12 @@ TARGET_AVX2 static void dn32_band_avx2(dn32_job *jb) {
                                 _mm256_mul_ps(cx, cx)),
                   _mm256_mul_ps(cy, cy)),
               _mm256_mul_ps(cz, cz));
+          __m256 noise = _mm256_loadu_ps(p + 3 * P + x);
           s = _mm256_mul_ps(s, _mm256_div_ps(
-              l, _mm256_add_ps(l, _mm256_mul_ps(
-                  _mm256_set1_ps(5.0f),
-                  _mm256_loadu_ps(p + 3 * P + x)))));
+              _mm256_add_ps(l, _mm256_mul_ps(
+                  _mm256_set1_ps(2.0f), noise)),
+              _mm256_add_ps(l, _mm256_mul_ps(
+                  _mm256_set1_ps(5.0f), noise))));
           __m256 f = _mm256_sub_ps(
               one, _mm256_mul_ps(_mm256_set1_ps(0.25f),
                                  dn32_most(s, m)));

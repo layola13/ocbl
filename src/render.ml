@@ -6330,11 +6330,18 @@ let denoise_pass_rows cur var alb nrm avar nvar w h step ys =
         +. rel *. ((px *. px +. py *. py +. pz *. pz)
                    +. (qx *. qx +. qy *. qy +. qz *. qz))
         +. least) in
+  (* upstream apart() rel=0 (guide): (len2-min-0.5v)/(2.5v+least) *)
+  let guide_s px py pz qx qy qz vp vq least =
+    let ex = px -. qx and ey = py -. qy and ez = pz -. qz in
+    (ex *. ex +. ey *. ey +. ez *. ez -. min vp vq
+     -. 0.5 *. (vp +. vq))
+    /. (2.5 *. (vp +. vq) +. least) in
   (* dmap rows the 3x3 patch can touch *)
   let ylo = if nrows = 0 then 0 else max 0 (ys.(0) - 1) in
   let yhi = if nrows = 0 then -1 else min (h - 1) (ys.(nrows - 1) + 1) in
   for ty = 0 to 4 do
     for tx = 0 to 4 do
+      if abs (tx - 2) + abs (ty - 2) <= 3 then begin
       let ox = (tx - 2) * step and oy = (ty - 2) * step in
       let ky = kernel.(tx) *. kernel.(ty) in
       (* colour distance map for this tap, reused by the 3x3 patch *)
@@ -6362,26 +6369,28 @@ let denoise_pass_rows cur var alb nrm avar nvar w h step ys =
             let g =
               if tx = 2 && ty = 2 then ky
               else begin
-                let m = ref 0. and cnt = ref 0 in
+                let top = max 0 (-oy) and end_ = min h (h - oy) in
+                let lo = max 0 (-ox) and hi = min w (w - ox) in
+                let m = ref 0. in
                 for py = -1 to 1 do
+                  let yy = min (max (y + py) top) (end_ - 1) in
                   for px = -1 to 1 do
-                    if inside (x+px) (y+py) && inside (nx+px) (ny+py)
-                    then begin
-                      m := !m +. dmap.(idx (x+px) (y+py-ylo)); incr cnt
-                    end
+                    let xx = min (max (x + px) lo) (hi - 1) in
+                    m := !m +. dmap.(idx xx (yy - ylo))
                   done
                 done;
-                let m = !m /. float_of_int (max !cnt 1) in
+                let m = !m /. 9. in
                 let ai = alb.(i) and aj = alb.(j)
                 and ni = nrm.(i) and nj = nrm.(j) in
-                let sg = max (apart_s ai.x ai.y ai.z aj.x aj.y aj.z
-                                      avar.(i) avar.(j) 1.2 0. 0.006)
-                             (apart_s ni.x ni.y ni.z nj.x nj.y nj.z
-                                      nvar.(i) nvar.(j) 1.2 0. 0.036) in
+                let sg = max 0.
+                           (max (guide_s ai.x ai.y ai.z aj.x aj.y aj.z
+                                         avar.(i) avar.(j) 0.006)
+                                (guide_s ni.x ni.y ni.z nj.x nj.y nj.z
+                                         nvar.(i) nvar.(j) 0.036)) in
                 let ci = cur.(i) in
                 let l = 1e-4 +. (ci.x *. ci.x +. ci.y *. ci.y
                                  +. ci.z *. ci.z) in
-                let sg = sg *. (l /. (l +. 5. *. var.(i))) in
+                let sg = sg *. ((l +. 2. *. var.(i)) /. (l +. 5. *. var.(i))) in
                 let f = max (1. -. 0.25 *. max sg m) 0. in
                 let f = f *. f in
                 f *. f *. ky
@@ -6395,6 +6404,7 @@ let denoise_pass_rows cur var alb nrm avar nvar w h step ys =
           end
         done
       done
+      end
     done
   done;
   (* flat float array: out.xyz, ovar per pixel (marshal-cheap) *)
@@ -6404,7 +6414,9 @@ let denoise_pass_rows cur var alb nrm avar nvar w h step ys =
     out.(i * 4) <- sums.(i * 3) *. r;
     out.(i * 4 + 1) <- sums.(i * 3 + 1) *. r;
     out.(i * 4 + 2) <- sums.(i * 3 + 2) *. r;
-    out.(i * 4 + 3) <- vsums.(i) *. r *. r
+    let v = vsums.(i) *. r *. r in
+    out.(i * 4 + 3) <-
+      sqrt (v *. sqrt (v *. var.(ys.(i / w) * w + i mod w)))
   done;
   out
 
