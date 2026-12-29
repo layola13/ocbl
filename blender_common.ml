@@ -12647,6 +12647,12 @@ let lex_cache :
 let run_script s =
   let digest = Digest.string s in
   kept_script := digest;
+  (* a fresh script has no current line yet: the depth scan
+     below can fail before the statement loop sets cur_line,
+     and eval_script prefixes failures with it -- left over
+     from the previous batch script it prefixed 54/55's
+     "expression too deep" with that script's last line *)
+  cur_line := 0; call_at := (0, 0);
   (match !lex_cache with
    | Some (d, t, tp, pj, isc, csc) when d = digest ->
        toks := t; tok_pos := tp; peek_jump := pj;
@@ -15681,6 +15687,13 @@ let reset () =
   scene.lights_count <- 0; scene.render_stats <- ""; scene.fast <- false;
   scene.wire <- ""; scene.wire_hidden <- true; scene.wire_step <- 1; scene.gate_spec <- ""; scene.gate_ref <- ""; scene.gate_stage <- "all"; scene.res_tier <- 0; scene.size_set <- false;
   scene.groups <- []; scene.scene_pivot <- ""; scene.unit <- "m"; scene.log <- [];
+  (* upstream Interp::reset is a fresh Interp (assets/binds/
+     swings/kept/texts/defs/pick/posing/held kept), so the
+     smooth()/flat() scene default starts at 0 again; leaving
+     it set made every later batch script export with the
+     earlier script's smooth angle (test_batch: 43's smooth(35)
+     poisoned 48/52/53 GLB normals) *)
+  scene.default_smooth <- 0.;
   scene.used <- []; scene.last <- None; loose := []; owed := [];
   sync_name_sets ();
   stmt_more := false; chain_more := false;
@@ -18702,6 +18715,13 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
      only for a --scene eval *)
   scene.collect_inst <- scene_all;
   scene.held_bbox <- None; scene.held_view <- None;
+  (* scoped flags a failed job may have left set (animated-GLB
+     sampling sets quiet_warn/fast_bind/clip_pick around frame
+     reruns without a guard; the parser's no_if/no_pipe likewise):
+     a fresh eval starts clean, as upstream's fresh Interp does.
+     Not in reset(): film reruns set them before calling reset. *)
+  quiet_warn := false; fast_bind := false; clip_pick := 0;
+  assert_approx := false; no_if := false; no_pipe := false;
   reset ();
   scene.strict <- strict;
   (* upstream eval_with: the first eval is frame 0 with the
@@ -18771,11 +18791,13 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
               scene.last, scene.clips, scene.frames, scene.fps,
               scene.groups, scene.unit, scene.rlights,
               scene.render_size, scene.spp, scene.transparent,
-              scene.shutter, scene.placements, scene.glb_groups) in
+              scene.shutter, scene.placements, scene.glb_groups,
+              scene.default_smooth) in
   let restore () =
     let (parts, warn, log, used, last, clips, frames, fps0,
          groups, unit, rlights, size, spp, transparent,
-         shutter, placements, glb_groups) = snap in
+         shutter, placements, glb_groups, default_smooth) = snap in
+    scene.default_smooth <- default_smooth;
     scene.parts <- parts; scene.placements <- placements;
     scene.glb_groups <- glb_groups;
     (* warnings the render itself raised (--fast draws no...)
