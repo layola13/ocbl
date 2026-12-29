@@ -116,3 +116,13 @@ Bench name-set now 230/236 = 97.5%; remaining DIFF 4:
 test_batch (300s internal timeout under load, D's 200/200
 not reproduced here), test_buildings 1F, test_fast 1F,
 test_shell_points 2F (pre-D red, verified on 5a30240).
+
+## Segment H integration (2026-12-29)
+
+Segment H (shell/denoise/fast draw.rt port) integrated onto
+93b0072. test_shell_points and test_buildings green.
+Bench name-set now 232/236 = 98.3%; remaining DIFF 2:
+test_fast 1F (RMS 19.233 vs <16), test_batch (240s runner
+timeout, cumulative render time). feature-SKIP test_live/
+test_walk remain. Next: segment I fast spot-side raster +
+batch parallel/cache semantics.

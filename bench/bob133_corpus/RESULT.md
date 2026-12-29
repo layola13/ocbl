@@ -141,3 +141,23 @@ test_fast 1F (close_to_traced_picture), test_shell_points 2F
 regression, earlier SAME not reproduced).
 tests/run_tests.sh TESTS_OK.
 Name-set: combined SAME 230, rate 230/236 = 97.5%.
+
+## Segment H integration (2026-12-29)
+
+H 2d9c0e5/5978b8a/430121b (shell upstream turned>0 +
+offset_raw most=1e-9 + boolean_try + convex invert-append;
+denoise upstream guide apart/far scaling/patch replicate/corner
+skip; fast draw.rt near/around/light + lit maps + net +
+sky/room tables) cherry-picked onto 93b0072 clean.
+Rebuilt ./bob (OCaml 4.14.2, BOB_SKIP_SERVER=1).
+Full corpus re-run: cases 179 SAME/0 DIFF/3 SKIP,
+tests 53 SAME/2 DIFF/4 SKIP. test_shell_points OK (10 tests)
+and test_buildings OK (9 tests) — both new green.
+Targeted: test_draw 4/4, test_default_look 7/7,
+test_shaders 2/2, test_film 2/2 OK; tests/run_tests.sh
+TESTS_OK. Remaining DIFF: test_fast 1F (RMS 19.233 vs <16;
+far-table/spot-side raster residual, see segment I),
+test_batch (runner 240s timeout; cumulative render time,
+not a hang — segment H profile 311.6s total over 239 lines).
+feature-SKIP test_live/test_walk stay in denominator.
+Name-set: combined SAME 232, rate 232/236 = 98.3%.

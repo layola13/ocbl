@@ -5,7 +5,7 @@ ococ, reference semantics = Bndrwe/bob (Bob-Pipe, MIT). Complete
 1:1 surface is the calibre; no simplified version passed off as
 done. Unimplemented ops fail loudly.
 
-## Now (segment 1, main session, OCaml)
+## Now (segment 1, main session, OCaml 4.14.2)
 
 - `blender_common.ml`: .pipe parser (box/cyl/sphere/torus,
   cut/add/intersect/bevel/move/rot/mat, named args, at=[...],
