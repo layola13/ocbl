@@ -164,8 +164,14 @@ let sd_segment a b r p =
   let h = clamp (vdot pa ba /. vdot ba ba) 0. 1. in
   vlen (vsub pa (vscale h ba)) -. r
 let sd_segments_indexed segs =
-  (* segs: (a,b,r) list; spatial hash so SDF queries stay fast *)
-  let cell = 0.25 in
+  (* segs: (a,b,r) list; spatial hash so SDF queries stay fast.
+     The cell grows with the fattest segment: a fixed cell
+     makes a fat tube fill (2r/cell)^3 buckets. *)
+  let span = List.fold_left (fun acc ((ax,ay,az),(bx,by,bz),r) ->
+    max acc (max (abs_float (bx-.ax) +. 2.*.r)
+              (max (abs_float (by-.ay) +. 2.*.r)
+                   (abs_float (bz-.az) +. 2.*.r)))) 0. segs in
+  let cell = max 0.25 (span /. 64.) in
   let table : (int*int*int, (vec*vec*float) list) Hashtbl.t =
     Hashtbl.create 1024 in
   List.iter (fun ((ax,ay,az),(bx,by,bz),r) ->
@@ -990,6 +996,8 @@ let toks = ref [||] and pos = ref 0
 let here () =
   if Array.length !tok_pos = 0 then (max 1 !cur_line, 1)
   else !tok_pos.(min !pos (Array.length !tok_pos - 1))
+let dot_hint t =
+  if t = Sym '.' then "; use a | move(0,0,1) and sin(x)" else ""
 let explain_suffix () =
   (* upstream explain(): a line starting with a Python block word *)
   let i = ref (min !pos (Array.length !toks - 1)) in
@@ -1004,7 +1012,7 @@ let explain_suffix () =
    pair counting as one edit. *)
 let spec_names = lazy (
   String.split_on_char ' '
-    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add unwrap deform noise scatter repair solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face mpfb_face mpfb_rig mpfb_catalog mpfb_validate save_character load_character")
+    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add smooth_cut smooth_intersect unwrap deform noise scatter repair vcolor tangents decal_anchor intent solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face mpfb_face mpfb_rig mpfb_catalog mpfb_validate save_character load_character")
 let known_names = lazy (
   Lazy.force spec_names @ String.split_on_char ' '
     "abs acos asin atan atan2 bbox chamfer2d check connected ease ellipse2d exp flick float floor keys len light linspace log max min noise offset2d photo pivot pow range rect2d regpoly2d round scale scatter section section_area section_loops size_x size_y size_z slot2d sqrt str subdivide sum tan union2d volume zip")
@@ -1195,6 +1203,8 @@ let pose_then_memo :
    and for the frame reruns of an animated export, whose first
    eval already warned. *)
 let quiet_warn = ref false
+let bounces_set = ref false
+let assert_approx = ref false
 (* GLB film sampling: after the first sampled frame, bind()
    reuses the first frame's bent mesh/weights/skin for the same
    rest mesh + only-list and only swaps in the current pose rig
@@ -1802,6 +1812,10 @@ let rec arith op a b : value =
   | VItems l, VPart q ->
       let q = settle_part q in
       VItems (List.map (fun v -> arith op v (VPart q)) l)
+  | VPart p, VItems l
+    when List.for_all (function VPart _ -> true | _ -> false) l ->
+      (* a part cut by a list of tools is cut by all of them *)
+      List.fold_left (fun acc v -> arith op acc v) (VPart p) l
   | VPart p, VItems l ->
       let p = settle_part p in
       VItems (List.map (fun v -> arith op (VPart p) v) l)
@@ -1919,17 +1933,17 @@ let signatures : (string * (string * arg_kind) list * string list) list =
   let n x = (x, ANum) and a x = (x, AAny) and s x = (x, AStr)
   and v x = (x, AVec) and p x = (x, APart) in
   [ ("box", [n "sx"; n "sy"; n "sz"], shape_kw @ ["sx"; "sy"; "sz"; "width"; "depth"; "height"]);
-    ("cyl", [n "r"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"]);
-    ("cone", [n "r0"; n "r1"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"; "segments"; "height"]);
+    ("cyl", [n "r"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"; "r"; "h"; "radius"; "segments"]);
+    ("cone", [n "r0"; n "r1"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"; "segments"; "height"; "r0"; "r1"; "h"]);
     ("sphere", [n "r"; n "segs"], shape_kw @ ["segs"; "rings"; "d"; "diameter"; "radius"; "segments"]);
     ("icosphere", [n "r"; n "subdiv"], shape_kw @ ["seed"]);
     ("torus", [n "R"; n "r"; n "segs"], shape_kw @ ["axis"; "segs"; "rings"; "segments"; "major"; "minor"; "radius"]);
-    ("pipe", [n "ro"; n "ri"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"]);
+    ("pipe", [n "ro"; n "ri"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"; "ro"; "ri"; "h"; "r"; "segments"]);
     ("polygon", [n "n"; n "r"; n "h"], shape_kw @ ["axis"; "segs"; "d"; "diameter"]);
     ("plane", [n "sx"; n "sy"], shape_kw);
     ("extrude2d", [a "profile"; n "z0"; n "z1"], shape_kw @ ["holes"; "h"]);
     ("revolve", [a "profile"; n "segs"], shape_kw @ ["segs"; "segments"; "smooth"]);
-    ("tube", [a "pts"; a "r"], shape_kw @ ["r"; "segs"; "segments"; "closed"; "cap"; "scales"; "radius"]);
+    ("tube", [a "pts"; a "r"], shape_kw @ ["r"; "segs"; "segments"; "closed"; "cap"; "scales"; "radius"; "d"; "diameter"; "scale"; "scale_end"; "taper"]);
     ("arc_tube", [v "center"; n "rx"; n "rz"; n "start"; n "end"; n "r"],
      shape_kw @ ["r"; "segs"; "center"; "rx"; "rz"; "start"; "end"]);
     ("sweep", [a "profile"; a "path"], shape_kw @ ["closed"; "scale"; "scales"; "scale_end"; "twist"; "segs"; "cap"; "up"]);
@@ -1984,16 +1998,18 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("smooth", [n "angle"], ["angle"]);
     ("flat", [], []);
     ("mat", [a "part"; s "name"], mat_kw);
-    ("color", [n "r"; n "g"; n "b"; n "a"], ["r"; "g"; "b"; "a"]);
+    ("color", [a "r"; n "g"; n "b"; n "a"], ["r"; "g"; "b"; "a"; "color"]);
     ("inset", [a "sel"; n "amt"; n "depth"], ["sel"; "amt"; "depth"; "amount"]);
     ("unwrap", [n "angle"; n "margin"], ["angle"; "margin"]);
-    ("decimate", [n "ratio"], ["ratio"; "keep"]);
+    ("decimate", [n "ratio"], ["ratio"; "keep"; "faces"; "target_faces"]);
+    ("lod", [n "ratio"], ["ratio"; "keep"; "faces"; "target_faces"]);
     ("repair", [], ["tol"; "fill"; "wind"; "weld_tol"]);
     ("bisect", [v "normal"; n "offset"; n "clear_inner"],
      ["normal"; "offset"; "clear_inner"]);
     ("pivot", [a "at"], ["at"]);
-    ("smooth_add", [p "b"; n "r"], ["r"; "k"; "voxel_size"; "size"]);
-    ("smooth_cut", [p "b"; n "r"], ["r"; "k"; "voxel_size"; "size"]);
+    ("smooth_add", [p "b"; n "r"], ["r"; "k"; "voxel_size"; "size"; "at"]);
+    ("smooth_cut", [p "b"; n "r"], ["r"; "k"; "voxel_size"; "size"; "at"]);
+    ("smooth_intersect", [p "b"; n "r"], ["r"; "k"; "voxel_size"; "size"; "at"]);
     ("deform", [s "kind"; a "axis"; n "angle"], ["kind"; "mode"; "angle"; "factor"; "axis";
       "dir"; "amount"; "amp"; "scale"; "seed"; "path"; "corners";
       "pts"; "points"; "subdivs"; "octaves"]);
@@ -2086,7 +2102,8 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("swing_clear", [p "a"; p "b"],
      ["a"; "b"; "origin"; "axis"; "deg"; "steps"; "tol"; "angle"; "max_deg"]);
     ("slide_clear", [p "a"; p "b"],
-     ["a"; "b"; "dir"; "dist"; "steps"; "tol"; "distance"]);
+     ["a"; "b"; "dir"; "dist"; "steps"; "tol"; "distance";
+      "moving"; "obstacle"]);
     ("volume", [p "part"], ["part"]);
     ("bbox", [p "part"], ["part"]);
     ("section", [p "part"; n "z"], ["part"; "p"; "z"]);
@@ -2193,7 +2210,9 @@ let signature_table :
 let validate_args ~pipe name (args, kwargs) =
   let name = match name with
     | "cube" -> "box" | "cylinder" -> "cyl" | "uvsphere" -> "sphere"
-    | "tube_cyl" -> "pipe" | "lathe" -> "revolve" | "prism" -> "polygon"
+    | "tube_cyl" -> "pipe" | "lathe" -> "revolve"
+    | "prism" ->
+        (match args with VNum _ :: _ -> "polygon" | _ -> "extrude2d")
     | "ngon" -> "polygon" | "text" -> "text3d"
     | "translate" -> "move" | "rotate" -> "rot" | "chamfer" -> "bevel"
     | "hollow" -> "solidify" | "subdivide" -> "subsurf" | "union" -> "add"
@@ -2558,7 +2577,7 @@ let rec parse_expr () : value =
       let depth = ref 0 and i = ref start and found = ref None in
       while !found = None && !toks.(!i) <> Eof
             && not (!depth = 0 && (match !toks.(!i) with
-                      | Sym ('\n'|','|')'|']'|'|') -> true
+                      | Sym ('\n'|','|')'|']') -> true
                       | Id "for" -> true | _ -> false)) do
         (match !toks.(!i) with
          | Sym ('('|'[') -> incr depth
@@ -2607,6 +2626,13 @@ let rec parse_expr () : value =
        | _ -> failwith (pos_str else_at ^ ": expected else"))
 
 and parse_cmp () : value =
+  if peek () = Id "not" then begin
+    ignore (next ());
+    match parse_cmp () with
+    | VNum x -> VNum (if x = 0. then 1. else 0.)
+    | VNone -> VNum 1.
+    | _ -> VNum 0.
+  end else
   let v = parse_pipe_expr () in
   match peek () with
   | Id "or" ->
@@ -2641,9 +2667,14 @@ and parse_cmp () : value =
       let rhs = parse_pipe_expr () in
       (match v, rhs with
        | VNum a, VNum b ->
+           let eq =
+             if !assert_approx
+             then abs_float (a -. b)
+                  <= 1e-9 *. max 1. (max (abs_float a) (abs_float b))
+             else a = b in
            VNum (if (match op with
                      | "<" -> a < b | "<=" -> a <= b | ">" -> a > b
-                     | ">=" -> a >= b | "==" -> a = b | _ -> a <> b)
+                     | ">=" -> a >= b | "==" -> eq | _ -> not eq)
                  then 1. else 0.)
        | VStr a, VStr b ->
            VNum (if (match op with "==" -> a = b | "!=" -> a <> b | _ -> false)
@@ -2745,6 +2776,7 @@ and parse_pow () : value =
       (match parse_pow () with
        | VNum x -> VNum (-.x)
        | VVec (x,y,z) -> VVec (-.x,-.y,-.z)
+       | VStr ("x" | "y" | "z" as a) -> VStr ("-" ^ a)
        | _ -> failwith "bad unary -")
   | _ ->
       let v = parse_unary () in
@@ -2785,6 +2817,7 @@ and parse_unary () : value =
       (match parse_unary () with
        | VNum x -> VNum (-.x)
        | VVec (x,y,z) -> VVec (-.x,-.y,-.z)
+       | VStr ("x" | "y" | "z" as a) -> VStr ("-" ^ a)
        | _ -> failwith "bad unary -")
   | _ ->
       let v = parse_primary () in
@@ -2793,7 +2826,10 @@ and parse_unary () : value =
         | Sym '[' ->
             ignore (next ());
             let lo_v = if peek () = Sym ':' then 0.
-                       else num (parse_expr ()) in
+                       else (match parse_expr () with
+                             | VNum x -> x
+                             | _ -> failwith
+                                      "cannot index a list with that") in
             if peek () = Sym ':' then begin
               ignore (next ());
               let hi_v = if peek () = Sym ']' then Float.max_float
@@ -2811,7 +2847,7 @@ and parse_unary () : value =
                 | VList l -> VList (slice l)
                 | VVec (x, y, z) ->
                     VItems (slice [VNum x; VNum y; VNum z])
-                | _ -> failwith "cannot index a value")
+                | _ -> failwith "cannot index that value")
             end else begin
             expect_sym ']';
             let i = int_of_float lo_v in
@@ -2833,7 +2869,7 @@ and parse_unary () : value =
                     failwith (Printf.sprintf
                                 "index %d out of range (length %d)" i len)
                   else VStr (String.make 1 str.[j])
-              | _ -> failwith "not indexable")
+              | _ -> failwith "cannot index that value")
             end
         | _ -> v
       in loop v
@@ -2861,15 +2897,16 @@ and parse_args () : value list * (string * value) list =
                (match peek () with
                 | Sym (',' | ')') -> ()
                 | t -> failwith (Printf.sprintf
-                          "%s: expected ',' or ')' in call, found %s"
-                          (pos_str (here ())) (tok_text t))));
+                          "%s: expected ',' or ')' in call, found %s%s"
+                          (pos_str (here ())) (tok_text t)
+                          (dot_hint t))));
         loop ()
     | _ -> pos_args := parse_expr () :: !pos_args;
            (match peek () with
             | Sym (',' | ')') -> ()
             | t -> failwith (Printf.sprintf
-                      "%s: expected ',' or ')' in call, found %s"
-                      (pos_str (here ())) (tok_text t)));
+                      "%s: expected ',' or ')' in call, found %s%s"
+                      (pos_str (here ())) (tok_text t) (dot_hint t)));
            loop ()
   in loop (); no_if := saved_no_if; no_pipe := saved_no_pipe;
   (List.rev !pos_args, List.rev !kw_args)
@@ -3120,8 +3157,9 @@ and parse_primary () : value =
                | None -> VStr name (* bare word: vertical, area, steel... *)))
   | t ->
       let at = !tok_pos.(max 0 (!pos - 1)) in
-      failwith (Printf.sprintf "%s: unexpected %s%s"
-                  (pos_str at) (tok_text t) (explain_suffix ()))
+      failwith (Printf.sprintf "%s: unexpected %s%s%s"
+                  (pos_str at) (tok_text t) (explain_suffix ())
+                  (dot_hint t))
 
 and mk_part sdf = VPart { sdf; color=(0.8,0.8,0.8); mat_name="default";
                           metal=0.; rough=0.5; emissive=(0.,0.,0.);
@@ -4507,7 +4545,17 @@ and offset_raw (m : Mesh.mesh) t top tol =
         r.(u) <- r.(u) +. reg *. ga.(u)
       done;
       out_verts.(i) <- (match solve3 a r with
-                        | Some q -> q | None -> guess)
+                        | Some q ->
+                            (* normals nearly in one plane make
+                               the solve fly off; no vertex of an
+                               offset moves many times t *)
+                            let d = Math.sub q p in
+                            let lim = 4. *. abs_float t in
+                            let l = Math.len d in
+                            if l > lim && l > 0. then
+                              Math.add p (Math.mul d (lim /. l))
+                            else q
+                        | None -> guess)
     end
   done;
   let adj = Array.make n [] in
@@ -4720,11 +4768,106 @@ and deform_mesh (m : Mesh.mesh) md ax ang k steps c8 =
   let l0 = mesh_axis_comp lo ax and len = mesh_axis_comp sz ax in
   let st = if md = 4 then 6
     else if steps > 0 then max steps 2
-    else if md = 2 then 8
-    else int_of_float (clamp (ceil (abs_float ang /. 12.)) 8. 24.) in
-  let n = deform_steps (List.length ts) (longest_edge tv ts) len st in
-  let o = deform_grid m tv ts n
-      (1e-9 *. (Math.len lo +. Math.len hi +. 1.)) in
+    else if md = 2 then 12
+    else int_of_float (clamp (ceil (abs_float ang *. 2.)) 16. 360.) in
+  let st = if md < 3 && steps = 0 && md <> 2
+    then min st (max 16 (6000 / max 1 (List.length ts)))
+    else st in
+  let other = max (mesh_axis_comp sz ((ax + 1) mod 3))
+                  (mesh_axis_comp sz ((ax + 2) mod 3)) in
+  let o =
+    if md < 3 && steps = 0 && len < 0.99 *. other
+         && List.length ts <= 50 then begin
+      (* Twisting or bending about a short axis: band slices
+         leave long faces chorded across the turn and the
+         volume drifts, so cut an even grid instead, sized
+         to stay under the face budget. *)
+      let ntri = max 1 (List.length ts) in
+      let n = ref 1 in
+      while !n < 16 && ntri * (!n * 2) * (!n * 2) <= 7000 do
+        n := !n * 2
+      done;
+      deform_grid m tv ts !n
+        (1e-9 *. (Math.len lo +. Math.len hi +. 1.))
+    end else if md = 4 then begin
+      let n = deform_steps (List.length ts) (longest_edge tv ts)
+                len st in
+      deform_grid m tv ts n
+        (1e-9 *. (Math.len lo +. Math.len hi +. 1.))
+    end else begin
+      (* Faces are cut across the axis only: slice every
+         triangle by the band planes perpendicular to the
+         axis, so a long part twisted about a short axis
+         does not explode into a grid. *)
+      let verts = ref [] and nv = ref 0 and faces = ref [] in
+      let add_vert p = verts := p :: !verts; incr nv; !nv - 1 in
+      let clip cax poly plane keep_above =
+        let inside p =
+          let d = mesh_axis_comp p cax -. plane in
+          if keep_above then d >= -1e-12 else d <= 1e-12 in
+        let cross p q =
+          let dp = mesh_axis_comp p cax -. plane in
+          let dq = mesh_axis_comp q cax -. plane in
+          let t = if dp = dq then 0. else dp /. (dp -. dq) in
+          Math.lerp p q t in
+        match poly with
+        | [] -> []
+        | first :: _ ->
+            let out = ref [] in
+            let rec go prev = function
+              | [] -> ()
+              | cur :: rest ->
+                  (match inside prev, inside cur with
+                   | true, true -> out := cur :: !out
+                   | true, false -> out := cross prev cur :: !out
+                   | false, true ->
+                       out := cur :: cross prev cur :: !out
+                   | false, false -> ());
+                  go cur rest in
+            go first (List.tl poly @ [first]);
+            List.rev !out in
+      (* About a short axis, also cut across the long axis:
+         long faces chorded over the whole length lose
+         volume no matter how fine the axis bands are. *)
+      let sets =
+        if md < 3 && steps = 0 && len < 0.99 *. other then
+          let lax = if mesh_axis_comp sz ((ax + 1) mod 3)
+                       >= mesh_axis_comp sz ((ax + 2) mod 3)
+                    then (ax + 1) mod 3 else (ax + 2) mod 3 in
+          let sta = int_of_float
+            (clamp (ceil (abs_float ang /. 3.)) 16. 48.) in
+          [(ax, sta, l0, len);
+           (lax, 8, mesh_axis_comp lo lax,
+            mesh_axis_comp sz lax)]
+        else [(ax, st, l0, len)] in
+      List.iter (fun (ta, tb, tc) ->
+        let pieces = ref [[tv.(ta); tv.(tb); tv.(tc)]] in
+        List.iter (fun (cax, cst, cl0, clen) ->
+          let out = ref [] in
+          List.iter (fun poly ->
+            for j = 0 to cst - 1 do
+              let b0 = cl0 +. clen *. float j /. float cst in
+              let b1 = cl0 +. clen *. float (j + 1) /. float cst in
+              let q = clip cax (clip cax poly b0 true) b1 false in
+              if List.length q >= 3 then out := q :: !out
+            done) !pieces;
+          pieces := !out) sets;
+        List.iter (fun poly ->
+          match poly with
+          | p0 :: rest when List.length rest >= 2 ->
+              let i0 = add_vert p0 in
+              let rec fan prev = function
+                | [] -> ()
+                | q :: tl ->
+                    let iq = add_vert q in
+                    faces := [i0; prev; iq] :: !faces;
+                    fan iq tl in
+              fan (add_vert (List.hd rest)) (List.tl rest)
+          | _ -> ()) !pieces) ts;
+      Mesh.weld { Mesh.verts = Array.of_list (List.rev !verts);
+                  faces = List.rev !faces }
+        (1e-9 *. (Math.len lo +. Math.len hi +. 1.))
+    end in
   let c = Math.lerp lo hi 0.5 in
   let span = max len 1e-6 in
   let g = ang *. Float.pi /. 180. in
@@ -5457,26 +5600,29 @@ and gap_fast (a : Mesh.mesh) (b : Mesh.mesh) =
           end
         end) tt;
       !count mod 2 = 1 in
-    List.for_all inside_dir
-      [v3 1. 0. 0.; v3 0. 1. 0.; v3 0. 0. 1.;
-       v3 0.577350269 0.577350269 0.577350269;
-       v3 0.267261242 0.534522484 0.801783726] in
+    let dirs =
+      [v3 1. 0.31 0.17; v3 0.23 1. 0.41; v3 0.53 0.19 1.;
+       v3 1. 0.77 0.33; v3 (-0.41) 0.29 1.] in
+    let odd = List.length (List.filter inside_dir dirs) in
+    odd * 2 > List.length dirs in
   let vertex_inside (m : Mesh.mesh) tt bt =
     (* With best > 0 overlap can only be containment, so one vertex off
        the other surface decides; partial overlap crosses (best = 0) and
        is caught by edges_cross below. *)
-    let result = ref None in
+    let nv = Array.length m.Mesh.verts in
+    let stride = max 1 (nv / 512) in
+    let found = ref false in
     let i = ref 0 in
-    while !result = None && !i < Array.length m.Mesh.verts do
+    while not !found && !i < nv do
       let v = m.Mesh.verts.(!i) in
       let dmin = ref 1e300 in
       Array.iteri (fun j (x,y,z) ->
         if pt_box_dist v bt.(j) < !dmin then
           dmin := min !dmin (Gauge.point_tri_dist v x y z)) tt;
-      if !dmin > 1e-7 then result := Some (inside v tt);
-      incr i
+      if !dmin > 1e-7 && inside v tt then found := true;
+      i := !i + stride
     done;
-    !result = Some true in
+    !found in
   let seg_cross p q (x,y,z) =
     let dir = sub q p in
     let e1 = sub y x and e2 = sub z x in
@@ -5514,8 +5660,42 @@ and gap_fast (a : Mesh.mesh) (b : Mesh.mesh) =
         end
       done) m.Mesh.faces;
     !found in
+  let samples_inside (m : Mesh.mesh) tm tt bt =
+    (* surface points of m strictly inside the other solid mean
+       shared room even when no vertex is inside and no edge
+       properly crosses a face (face-aligned boxes, rotated
+       boxes whose edges pierce faces): sample the centroid and
+       triangle centroids pulled a quarter toward it *)
+    let n = Array.length m.Mesh.verts in
+    if n = 0 then false
+    else begin
+      let cen = Array.fold_left (fun acc v -> add acc v) zero
+                  m.Mesh.verts in
+      let cen = mul cen (1. /. float_of_int n) in
+      let stride = max 1 (Array.length tm / 128) in
+      let pts = ref [cen] in
+      Array.iteri (fun i (x,y,z) ->
+        if i mod stride = 0 then begin
+          let c = mul (add x (add y z)) (1. /. 3.) in
+          pts := add c (mul (sub cen c) 0.25) :: !pts
+        end) tm;
+      List.exists (fun p ->
+        let dmin = ref 1e300 in
+        Array.iteri (fun j (x,y,z) ->
+          if pt_box_dist p bt.(j) < !dmin then
+            dmin := min !dmin (Gauge.point_tri_dist p x y z)) tt;
+        !dmin > 1e-7 && inside p tt) !pts
+    end in
+  let (alo, ahi) = Mesh.bbox a and (blo, bhi) = Mesh.bbox b in
+  let boxes_meet =
+    alo.x <= bhi.x && blo.x <= ahi.x
+    && alo.y <= bhi.y && blo.y <= ahi.y
+    && alo.z <= bhi.z && blo.z <= ahi.z in
   if vertex_inside a tb bb || vertex_inside b ta ba
-     || (!best <= 1e-7 && (edges_cross a tb bb || edges_cross b ta ba))
+     || (boxes_meet && (edges_cross a tb bb || edges_cross b ta ba))
+     || (boxes_meet
+         && (samples_inside a ta tb bb
+             || samples_inside b tb ta ba))
   then -1e-6
   else !best
 and gap_on_way_fast (a : Mesh.mesh) (b : Mesh.mesh) end_ steps more to_ =
@@ -5874,7 +6054,9 @@ and call_user_body name body_start saved_pos : value =
 and call name (args, kwargs) : value =
   let name = match name with
     | "cube" -> "box" | "cylinder" -> "cyl" | "uvsphere" -> "sphere"
-    | "tube_cyl" -> "pipe" | "lathe" -> "revolve" | "prism" -> "polygon"
+    | "tube_cyl" -> "pipe" | "lathe" -> "revolve"
+    | "prism" ->
+        (match args with VNum _ :: _ -> "polygon" | _ -> "extrude2d")
     | "ngon" -> "polygon" | "text" -> "text3d"
     | "translate" -> "move" | "rotate" -> "rot"
     | "chamfer" -> "bevel" | "hollow" -> "solidify"
@@ -5884,7 +6066,78 @@ and call name (args, kwargs) : value =
     | "remove" -> "del" | "unit" -> "units"
     | "lamp" -> "light" | "sky" -> "world"
     | "settings" -> "render" | other -> other in
+  (* d=/diameter= is the diameter where r= is the radius *)
+  let (args, kwargs) =
+    let dia = match List.assoc_opt "d" kwargs,
+                    List.assoc_opt "diameter" kwargs with
+      | Some v, _ -> Some v
+      | None, Some v -> Some v
+      | None, None -> None in
+    match dia with
+    | None -> (args, kwargs)
+    | Some dv when List.mem name
+                     ["cyl"; "sphere"; "cone"; "pipe"; "tube"] ->
+        let kwargs = List.filter
+          (fun (k, _) -> k <> "d" && k <> "diameter") kwargs in
+        let both () = failwith (Printf.sprintf
+          "%s: both r and d are given; give one" name) in
+        (match name, dv with
+         | "tube", VItems ds ->
+             if List.length args > 1
+                || List.mem_assoc "r" kwargs then both ();
+             (args, ("r", VItems
+                       (List.map (fun x -> VNum (num x /. 2.)) ds))
+                    :: kwargs)
+         | "tube", _ ->
+             if List.length args > 1
+                || List.mem_assoc "r" kwargs then both ();
+             (args, ("r", VNum (num dv /. 2.)) :: kwargs)
+         | "cone", _ ->
+             if args <> [] || List.mem_assoc "r0" kwargs then both ();
+             ([VNum (num dv /. 2.);
+               VNum (kwnum kwargs "r1" 0.5);
+               VNum (kwnum kwargs "h" 1.)], kwargs)
+         | "pipe", _ ->
+             if args <> [] || List.mem_assoc "ro" kwargs
+                || List.mem_assoc "r" kwargs then both ();
+             ([VNum (num dv /. 2.);
+               VNum (kwnum kwargs "ri" 0.25);
+               VNum (kwnum kwargs "h" 1.)], kwargs)
+         | _, _ ->
+             if args <> [] || List.mem_assoc "r" kwargs
+                || List.mem_assoc "radius" kwargs then both ();
+             ([VNum (num dv /. 2.)], kwargs))
+    | Some _ -> (args, kwargs) in
   let shape v = shape_transform kwargs v in
+  (let dims = match name, args with
+     | "box", ([VNum _] | [VNum _; VNum _] | [VNum _; VNum _; VNum _]) ->
+         Some (List.map (fun a -> ("size", num a)) args)
+     | "cyl", [VNum r; VNum h] -> Some [("r", r); ("h", h)]
+     | "cyl", [VNum r] -> Some [("r", r)]
+     | "sphere", [VNum r] -> Some [("r", r)]
+     | "icosphere", [VNum r] -> Some [("r", r)]
+     | "torus", [VNum big; VNum small] ->
+         Some [("R", big); ("r", small)]
+     | "pipe", [VNum ro; VNum ri; VNum h] ->
+         Some [("ro", ro); ("h", h)]
+     | "cone", [VNum r0; VNum r1; VNum h] ->
+         if r0 < 0. || r1 < 0. || (r0 = 0. && r1 = 0.) then
+           failwith (Printf.sprintf
+             "%s: cone: a radius must be above 0"
+             (pos_str !call_at));
+         Some [("h", h)]
+     | "polygon", [VNum n; VNum r; VNum h] ->
+         Some [("n", n -. 2.); ("r", r); ("h", h)]
+     | "plane", [VNum a; VNum b] -> Some [("sx", a); ("sy", b)]
+     | _ -> None in
+   match dims with
+   | Some ds ->
+       List.iter (fun (nm, x) ->
+         if not (x > 0.) then
+           failwith (Printf.sprintf
+             "%s: %s: argument '%s' must be above 0"
+             (pos_str !call_at) name nm)) ds
+   | None -> ());
   match funcs_get name with
   | Some (params, defaults, body_start) ->
       let saved_pos = !pos in
@@ -5962,9 +6215,14 @@ and call name (args, kwargs) : value =
   | "ceil", [a] -> VNum (ceil (num a))
   | "round", [a] -> VNum (floor (num a +. 0.5))
   | "min", (_ :: _ as l) ->
-      VNum (List.fold_left (fun acc v -> min acc (num v)) infinity l)
+      let flat = List.concat_map
+        (function VItems xs -> xs | v -> [v]) l in
+      VNum (List.fold_left (fun acc v -> min acc (num v)) infinity flat)
   | "max", (_ :: _ as l) ->
-      VNum (List.fold_left (fun acc v -> max acc (num v)) neg_infinity l)
+      let flat = List.concat_map
+        (function VItems xs -> xs | v -> [v]) l in
+      VNum (List.fold_left (fun acc v -> max acc (num v))
+              neg_infinity flat)
   | "clamp", [a;lo;hi] -> VNum (clamp (num a) (num lo) (num hi))
   | "radians", [a] -> VNum (num a *. Float.pi /. 180.)
   | "degrees", [a] -> VNum (num a *. 180. /. Float.pi)
@@ -6541,12 +6799,40 @@ and call name (args, kwargs) : value =
            "%s: easing '%s' is not one of smooth, linear, hold, in, out, bounce, spring"
            (pos_str !call_at) how))
   | "lerp", [a;b;x] ->
-      (match a,b with
-       | VNum a, VNum b -> VNum (a+.(b-.a)*.num x)
-       | VVec (ax,ay,az), VVec (bx,by,bz) ->
-           let t = num x in
-           VVec (ax+.(bx-.ax)*.t, ay+.(by-.ay)*.t, az+.(bz-.az)*.t)
-       | _ -> a)
+      let t = num x in
+      let rec go a b = match a, b with
+        | VNum a, VNum b -> VNum (a+.(b-.a)*.t)
+        | VVec (ax,ay,az), VVec (bx,by,bz) ->
+            if az = 0. && bz = 0.
+            then VItems [VNum (ax+.(bx-.ax)*.t);
+                         VNum (ay+.(by-.ay)*.t)]
+            else VVec (ax+.(bx-.ax)*.t, ay+.(by-.ay)*.t,
+                       az+.(bz-.az)*.t)
+        | VItems xs, VItems ys
+          when List.length xs = List.length ys ->
+            VItems (List.map2 go xs ys)
+        | VStr a, VStr b
+          when String.length a = 7 && a.[0] = '#'
+               && String.length b = 7 && b.[0] = '#' ->
+            let rgb s =
+              let v = int_of_string ("0x" ^ String.sub s 1 6) in
+              (float_of_int ((v lsr 16) land 255) /. 255.,
+               float_of_int ((v lsr 8) land 255) /. 255.,
+               float_of_int (v land 255) /. 255.) in
+            let (ar,ag,ab) = rgb a and (br,bg,bb) = rgb b in
+            VItems [VNum (ar+.(br-.ar)*.t);
+                    VNum (ag+.(bg-.ag)*.t);
+                    VNum (ab+.(bb-.ab)*.t)]
+        | VRig ra, VRig rb
+          when Array.length !(ra.Rig.bones)
+               = Array.length !(rb.Rig.bones) ->
+            let r = Rig.clone ra in
+            Rig.toward r rb t;
+            VRig r
+        | _ -> failwith (Printf.sprintf
+                 "%s: lerp: cannot go between those values"
+                 (pos_str !call_at)) in
+      go a b
   | "keys", [VNum t; VList keys] ->
       call "keys" ([VNum t; VItems (List.map (fun v -> VVec v) keys)], kwargs)
   | "keys", [VNum t; VItems keys] ->
@@ -6559,6 +6845,16 @@ and call name (args, kwargs) : value =
         | _ -> failwith (Printf.sprintf
             "%s: keys: key is not (time, value) or (time, value, \"easing\") with a time no less than the last"
             (pos_str !call_at))) keys in
+      let kind = function
+        | VNum _ -> 0 | VVec _ -> 1 | VItems _ -> 2
+        | VStr _ -> 3 | VRig _ -> 4 | _ -> 5 in
+      (match keys with
+       | (_, v0, _) :: rest
+         when List.exists (fun (_, v, _) -> kind v <> kind v0) rest ->
+           failwith (Printf.sprintf
+             "%s: keys: cannot go between those values"
+             (pos_str !call_at))
+       | _ -> ());
       (match keys with
        | [] -> failwith (Printf.sprintf
            "%s: keys: key 1 is missing: keys(t, [(0, 1), (2, 5)])"
@@ -6601,6 +6897,10 @@ and call name (args, kwargs) : value =
                  (pos_str !call_at) how) in
            if k = 1. then v2
            else call "lerp" ([v1; v2; VNum k], []))
+  | "keys", _ ->
+      failwith (Printf.sprintf
+        "%s: keys: key 1 is missing: keys(t, [(0, 1), (2, 5)])"
+        (pos_str !call_at))
   | "resample", [VList pts] | "resample", [VList pts; VNum _] ->
       (* upstream mesh.rt sample_path: intervals total, cubic *)
       let n = match args with
@@ -6641,7 +6941,11 @@ and call name (args, kwargs) : value =
         | VNum x -> x <> 0. | VStr "true" -> true | _ -> false in
       let like = match kw kwargs "names" VNone with
         | VStr "humanoid" -> 1 | VStr "mixamo" -> 2
-        | VStr "unreal" -> 3 | _ -> 0 in
+        | VStr "unreal" -> 3 | VStr "bob" -> 0
+        | VStr other -> failwith (Printf.sprintf
+            "%s: skeleton: names='%s' is not humanoid, mixamo or unreal"
+            (pos_str !call_at) other)
+        | _ -> 0 in
       let joints = List.filter_map (fun (k, v) ->
         match v with
         | VVec (x,y,z)
@@ -6889,6 +7193,72 @@ and call name (args, kwargs) : value =
               "%s: sweep: unknown cap '%s' (valid: flat round round_tip)"
               (pos_str !call_at) other)
         | _ -> 0 in
+      List.iteri (fun i x ->
+        if x < 0. || (x = 0. && i > 0
+                      && i < List.length scale - 1) then
+          failwith (pos_str !call_at
+            ^ ": sweep: scales must be above 0 except at an end"))
+        scale;
+      (match path with
+       | (ax,ay,az) :: (bx,by,bz) :: _
+         when Math.len top > 0. ->
+           let d = Math.norm (Math.v3 (bx-.ax) (by-.ay) (bz-.az)) in
+           let u = Math.norm top in
+           if abs_float (Math.dot d u) > 0.999999 then
+             failwith (pos_str !call_at
+               ^ ": sweep: up= must not run along the path")
+       | _ -> ());
+      if closed then begin
+        let clean =
+          let rec go = function
+            | a :: (b :: _ as rest) when a = b -> go rest
+            | a :: rest -> a :: go rest
+            | [] -> [] in
+          let c = go path in
+          match c with
+          | first :: _ ->
+              (match List.rev c with
+               | last :: rest when last = first && rest <> [] ->
+                   List.rev rest
+               | _ -> c)
+          | [] -> c in
+        let scale =
+          List.fold_left (fun acc (x,y,z) ->
+            max acc (max (abs_float x)
+                       (max (abs_float y) (abs_float z))))
+            1. clean in
+        let distinct =
+          List.fold_left (fun acc ((x,y,z) as q) ->
+            if List.exists (fun (a,b,c) ->
+                 abs_float (x-.a) < 1e-9 *. scale
+                 && abs_float (y-.b) < 1e-9 *. scale
+                 && abs_float (z-.c) < 1e-9 *. scale) acc
+            then acc else q :: acc) [] clean in
+        if List.length distinct < 3 then
+          failwith
+            "sweep: closed path of 3 or more distinct points";
+        let n = List.length clean in
+        if n >= 3 then begin
+          let a = Array.of_list clean in
+          for i = 0 to n - 1 do
+            let (px,py,pz) = a.((i + n - 1) mod n) in
+            let (cx,cy,cz) = a.(i) in
+            let (nx,ny,nz) = a.((i + 1) mod n) in
+            let ux, uy, uz = cx-.px, cy-.py, cz-.pz in
+            let vx, vy, vz = nx-.cx, ny-.cy, nz-.cz in
+            let lu = sqrt (ux*.ux+.uy*.uy+.uz*.uz) in
+            let lv = sqrt (vx*.vx+.vy*.vy+.vz*.vz) in
+            if lu > 0. && lv > 0. then begin
+              let sx = ux/.lu +. vx/.lv in
+              let sy = uy/.lu +. vy/.lv in
+              let sz = uz/.lu +. vz/.lv in
+              if sx*.sx +. sy*.sy +. sz*.sz < 1e-18 then
+                failwith
+                  "sweep: a closed path does not double back on itself"
+            end
+          done
+        end
+      end;
       let m = Mesh.sweep
         (List.map (fun (x,y,z) -> Math.v3 x y z) path) prof scale
         (kwnum kwargs "twist" 0.) closed true top cap in
@@ -6912,8 +7282,30 @@ and call name (args, kwargs) : value =
   | "grounded", [VPart p] ->
       let (_,(_,_,c),_) = part_stats p in
       VNum (if abs_float (c -. kwnum kwargs "z" 0.) < 0.2 then 1. else 0.)
+  | "connected", [] -> failwith "connected: expected a part"
   | "connected", [VPart p] ->
-      let (v,_,_) = part_stats p in VNum (if v > 0. then 1. else 0.)
+      (match p.mesh with
+       | Some m when m.Mesh.faces <> [] ->
+           let nf = List.length m.Mesh.faces in
+           let parent = Array.init nf (fun i -> i) in
+           let rec find i =
+             if parent.(i) = i then i
+             else (parent.(i) <- find parent.(i); parent.(i)) in
+           let by_vert = Hashtbl.create 1024 in
+           List.iteri (fun fi f ->
+             List.iter (fun vi ->
+               match Hashtbl.find_opt by_vert vi with
+               | Some fj ->
+                   let a = find fi and b = find fj in
+                   if a <> b then parent.(a) <- b
+               | None -> Hashtbl.replace by_vert vi fi) f)
+             m.Mesh.faces;
+           let roots = Hashtbl.create 16 in
+           for i = 0 to nf - 1 do
+             Hashtbl.replace roots (find i) ()
+           done;
+           VNum (if Hashtbl.length roots <= 1 then 1. else 0.)
+       | _ -> VNum 0.)
   | "section_area", [VPart p; VNum z] ->
       VNum (fst (section_of_part p z))
   | "section", sargs when
@@ -6956,6 +7348,16 @@ and call name (args, kwargs) : value =
         done
       done;
       VNum !best
+  | ("swing_clear" | "slide_clear") as nm, [] ->
+      let part_kw names =
+        let rec go = function
+          | [] -> VNone
+          | k :: rest -> (match kw kwargs k VNone with
+                          | VNone -> go rest | v -> v) in
+        go names in
+      (match part_kw ["a"; "moving"], part_kw ["b"; "obstacle"] with
+       | VPart _ as a, (VPart _ as b) -> call nm ([a; b], kwargs)
+       | _ -> failwith (nm ^ ": expected a part"))
   | ("swing_clear" | "slide_clear") as nm, [VPart a; VPart b] ->
       let turns = nm = "swing_clear" in
       (match a.mesh, b.mesh with
@@ -6965,7 +7367,12 @@ and call name (args, kwargs) : value =
            let dirv = match kw kwargs (if turns then "axis" else "dir") VNone with
              | VStr "x" -> (1.,0.,0.) | VStr "-x" -> (-1.,0.,0.)
              | VStr "y" -> (0.,1.,0.) | VStr "-y" -> (0.,-1.,0.)
+             | VStr "z" -> (0.,0.,1.)
              | VStr "-z" -> (0.,0.,-1.) | VVec d -> d
+             | VStr other ->
+                 failwith (Printf.sprintf
+                   "%s: %s must be x, y or z, not '%s'"
+                   nm (if turns then "axis" else "dir") other)
              | _ -> if turns then (0.,0.,1.) else (1.,0.,0.) in
            let dl = sqrt (let (x,y,z)=dirv in x*.x+.y*.y+.z*.z) in
            let (dx,dy,dz) = if dl > 0. then
@@ -6974,6 +7381,8 @@ and call name (args, kwargs) : value =
                         (if turns then 90. else 1.) in
            let steps = int_of_float (kwnum kwargs "steps" 24.) in
            let tol = kwnum kwargs "tol" 0. in
+           if tol < 0. then
+             failwith (nm ^ ": tol must not be negative");
            let to_ (p : Math.v3) t =
              if turns then begin
                (* upstream lang.rt about(): quaternion turn, whose
@@ -7202,7 +7611,7 @@ and call name (args, kwargs) : value =
   | "circle2d", [VNum r] ->
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
-      value_of_loops (Flat.circle2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 64.)) r)
+      value_of_loops (Flat.circle2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 32.)) r)
   | "smooth", _ ->
       (match args with
        | (VPart _ | VItems _ | VList []) as base :: rest ->
@@ -7235,11 +7644,25 @@ and call name (args, kwargs) : value =
              "centimeter";"centimeters";"centimetre";"centimetres";"um";
              "micron";"microns";"micrometer";"micrometers";"micrometre";
              "micrometres";"in";"inch";"inches";"ft";"foot";"feet"] in
-           if not (List.mem (String.lowercase_ascii u) known) then
+           let u_norm =
+             let t = String.trim u |> String.lowercase_ascii in
+             match t with
+             | "m" | "meter" | "meters" | "metre" | "metres" -> "m"
+             | "cm" | "centimeter" | "centimeters" | "centimetre"
+             | "centimetres" -> "cm"
+             | "mm" | "millimeter" | "millimeters" | "millimetre"
+             | "millimetres" -> "mm"
+             | "um" | "micron" | "microns" | "micrometer"
+             | "micrometers" | "micrometre" | "micrometres" -> "um"
+             | "in" | "inch" | "inches" -> "in"
+             | "ft" | "foot" | "feet" -> "ft"
+             | _ -> "" in
+           if u_norm = "" then
              failwith (Printf.sprintf
                "%s: units: unknown unit '%s' (valid: m, cm, mm, um, in, ft)"
                (pos_str !call_at) u);
-           scene.unit <- u
+           ignore known;
+           scene.unit <- u_norm
        | None -> ());
       VNone
   | "del", _ ->
@@ -7893,6 +8316,9 @@ and call name (args, kwargs) : value =
       let seed = kwnum kwargs "seed" 0. in
       let sel = match kw kwargs "faces" VNone with
         | VStr f -> f | _ -> "" in
+      if not (count >= 1.) then
+        failwith (pos_str !call_at
+                  ^ ": scatter: count must be at least 1");
       let n = max 1 (min 65536 (int_of_float count)) in
       (match p.mesh with
        | Some m ->
@@ -8021,7 +8447,7 @@ and call name (args, kwargs) : value =
   | "cyl", [r;h;VNum sg] ->
       call "cyl" ([r;h], ("segs", VNum sg) :: kwargs)
   | "cyl", [r;h] ->
-      let segs = count_clamp (kwnum kwargs "segs" 64.) 3. 4096. in
+      let segs = count_clamp (kwnum kwargs "segs" 32.) 3. 4096. in
       let v = mk_mesh_part (sd_cyl (num r) (num h))
                 (Mesh.make_cyl (num r) (num h) segs) in
       shape v
@@ -8029,17 +8455,17 @@ and call name (args, kwargs) : value =
       call "cone" ([r0;r1;h], ("segs", VNum sg) :: kwargs)
   | "cone", [r0;r1;h] ->
       let segs = count_clamp
-        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) 3. 4096. in
+        (kwnum kwargs "segs" (kwnum kwargs "segments" 32.)) 3. 4096. in
       shape (mk_mesh_part (sd_cone (num r0) (num r1) (num h))
                 (Mesh.make_cone (num r0) (num r1) (num h) segs))
   | "pipe", [ro;ri;h;VNum sg] ->
       call "pipe" ([ro;ri;h], ("segs", VNum sg) :: kwargs)
-  | "pipe", [ro;ri;h] -> shape (mk_mesh_part (sd_pipe (num ro) (num ri) (num h)) (Mesh.make_pipe (num ro) (num ri) (num h) (count_clamp (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) 3. 4096.)))
+  | "pipe", [ro;ri;h] -> shape (mk_mesh_part (sd_pipe (num ro) (num ri) (num h)) (Mesh.make_pipe (num ro) (num ri) (num h) (count_clamp (kwnum kwargs "segs" (kwnum kwargs "segments" 32.)) 3. 4096.)))
   | "sphere", [r; VNum sg] ->
       call "sphere" ([r], ("segs", VNum sg) :: kwargs)
   | "sphere", [r] ->
       let segs = count_clamp
-        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) 4. 4096. in
+        (kwnum kwargs "segs" (kwnum kwargs "segments" 32.)) 4. 4096. in
       let rings = count_clamp
         (kwnum kwargs "rings" (float_of_int (Mesh.default_rings segs)))
         3. 2048. in
@@ -8049,7 +8475,7 @@ and call name (args, kwargs) : value =
       call "torus" ([big;small], ("segs", VNum sg) :: kwargs)
   | "torus", [big;small] ->
       let segs = count_clamp
-        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) 3. 4096. in
+        (kwnum kwargs "segs" (kwnum kwargs "segments" 32.)) 3. 4096. in
       let rings = count_clamp
         (kwnum kwargs "rings" (float_of_int (Mesh.default_rings segs)))
         3. 2048. in
@@ -8416,9 +8842,20 @@ and call name (args, kwargs) : value =
         set_part ?placement nm part) copies;
       VNum (float_of_int n)
   | "extrude2d", sketch :: rest ->
-      let (z0, z1) = match rest with
-        | [VNum z0; VNum z1] -> (z0, z1)
-        | [VNum h] -> (0., h)
+      let (z0, z1) =
+        let h_kw = match kw kwargs "h" VNone with
+          | VNum h -> Some h | _ -> None in
+        let z0_kw = match kw kwargs "z0" VNone with
+          | VNum z -> Some z | _ -> None in
+        match rest, h_kw, z0_kw with
+        | [VNum a; VNum b], _, _ -> (a, b)
+        | [VNum a], Some h, _ -> (a, a +. h)
+        | [VNum h], None, Some z0 -> (z0, z0 +. h)
+        | [VNum h], None, None -> (0., h)
+        | [], Some h, Some z0 -> (z0, z0 +. h)
+        | [], Some h, None -> (0., h)
+        | [], None, Some z0 -> (z0, 1.)
+        | [], None, None -> (0., 1.)
         | _ -> failwith "extrude2d: expected (sketch, z0, z1)" in
       if z0 = z1 then failwith "extrude2d: z0 and z1 must differ";
       let ls = match loops_of_value sketch with
@@ -8534,7 +8971,7 @@ and call name (args, kwargs) : value =
           scene.warn <- scene.warn
             @ ["revolve: profile crosses itself"];
       let pts =
-        if closed_profile || kwnum kwargs "smooth" 1. = 0.
+        if closed_profile || kwnum kwargs "smooth" 0. = 0.
            || List.length raw < 3
         then raw
         else
@@ -8625,6 +9062,14 @@ and call name (args, kwargs) : value =
           (sx/.n, sy/.n, sz/.n) in
       let closed = match kw kwargs "closed" VNone with
         | VNum x -> x <> 0. | _ -> false in
+      if closed then begin
+        let distinct =
+          List.fold_left (fun acc p ->
+            if List.mem p acc then acc else p :: acc) [] pts in
+        if List.length distinct < 3 then
+          failwith
+            "tube: path needs at least 2 distinct points (3 if closed)"
+      end;
       let cap = match kw kwargs "cap" VNone with
         | VStr "round" -> 1 | VStr "round_tip" -> 2
         | VStr "flat" -> 0
@@ -8784,8 +9229,10 @@ and call name (args, kwargs) : value =
         (kwnum kwargs "frames" (float_of_int scene.frames));
       scene.fps <- kwnum kwargs "fps" scene.fps;
       scene.shutter <- kwnum kwargs "shutter" scene.shutter;
-      scene.bounces <- int_of_float
-        (kwnum kwargs "bounces" (float_of_int scene.bounces));
+      (match kw kwargs "bounces" VNone with
+       | VNum b -> scene.bounces <- int_of_float b;
+           bounces_set := true
+       | _ -> ());
       (match kw kwargs "exposure" VNone with
        | VNum e -> scene.exposure <- e; scene.exposure_set <- true
        | _ -> ());
@@ -8962,7 +9409,29 @@ and apply_pipe op v (args, kwargs) : value =
     | "subtract" | "difference" -> "cut"
     | "material" -> "mat" | "instance" -> "inst"
     | other -> other in
-  if funcs_mem op then call op (v :: args, kwargs)
+  if op = "color" then
+    (* upstream color(r,g,b,a): sets only the colour (and alpha) *)
+    let num_at i name =
+      match List.nth_opt args i with
+      | Some (VNum x) -> Some x
+      | _ -> (match kw kwargs name VNone with
+              | VNum x -> Some x | _ -> None) in
+    let kwargs =
+      match args, kw kwargs "color" VNone with
+      | [VVec _ as c], _ -> ("color", c) :: kwargs
+      | [VStr _ as c], _ -> ("color", c) :: kwargs
+      | _, (VVec _ | VStr _ | VItems _) -> kwargs
+      | _ ->
+          (match num_at 0 "r", num_at 1 "g", num_at 2 "b" with
+           | Some r, Some g, Some b ->
+               ("color", VVec (r, g, b)) :: kwargs
+           | _ -> failwith (Printf.sprintf
+                    "%s: color: bad arguments (see `bob spec`)"
+                    (pos_str !call_at))) in
+    let kwargs = match num_at 3 "a" with
+      | Some a -> ("alpha", VNum a) :: kwargs | None -> kwargs in
+    apply_pipe "mat" v ([], kwargs)
+  else if funcs_mem op then call op (v :: args, kwargs)
   else if op = "join" then
     (* upstream pipe is call with the base first: a | join(b)
        is join(a, b), gather-append of every part/list as it
@@ -9075,11 +9544,42 @@ and apply_pipe op v (args, kwargs) : value =
     let chain = !chain_more in chain_more := false;
     let ats = match kw kwargs "at" VNone with
       | VList l -> l | VVec x -> [x] | _ -> [(0.,0.,0.)] in
+    (* a joined tool's pieces cross: hand the boolean each
+       piece on its own, as with a list of tools *)
+    let split_components (m : Mesh.mesh) =
+      let nf = List.length m.Mesh.faces in
+      if nf = 0 then [m]
+      else begin
+        let parent = Array.init nf (fun i -> i) in
+        let rec find i =
+          if parent.(i) = i then i
+          else (parent.(i) <- find parent.(i); parent.(i)) in
+        let by_vert = Hashtbl.create 1024 in
+        List.iteri (fun fi f ->
+          List.iter (fun vi ->
+            match Hashtbl.find_opt by_vert vi with
+            | Some fj ->
+                let a = find fi and b = find fj in
+                if a <> b then parent.(a) <- b
+            | None -> Hashtbl.replace by_vert vi fi) f)
+          m.Mesh.faces;
+        let groups = Hashtbl.create 16 in
+        List.iteri (fun fi f ->
+          let r = find fi in
+          Hashtbl.replace groups r
+            (f :: (try Hashtbl.find groups r with Not_found -> [])))
+          m.Mesh.faces;
+        if Hashtbl.length groups <= 1 then [m]
+        else
+          Hashtbl.fold (fun _ fs acc ->
+            { m with Mesh.faces = List.rev fs } :: acc) groups []
+      end in
     let tool_meshes =
       if List.for_all (fun q -> q.mesh <> None) tool_parts then
         Some (List.concat_map (fun q ->
           match q.mesh with
-          | Some qm -> List.map (fun (dx,dy,dz) ->
+          | Some qm -> List.concat_map (fun qm ->
+              List.map (fun (dx,dy,dz) ->
               (* a zero offset is upstream take(): the tool mesh
                  and its soup move as they are, no translated
                  copy of every vertex *)
@@ -9089,7 +9589,8 @@ and apply_pipe op v (args, kwargs) : value =
               let tm = Mesh.translate qm (Math.v3 dx dy dz) in
               (tm, (match soup_of_part q with
                     | Some s -> Some (Mesh.uv_soup_xform qm s tm)
-                    | None -> None))) ats
+                    | None -> None))) ats)
+              (split_components qm)
           | None -> []) tool_parts)
       else None in
     match p.mesh, tool_meshes with
@@ -9211,6 +9712,12 @@ and apply_pipe op v (args, kwargs) : value =
         k <> "rx" && k <> "ry" && k <> "rz") kwargs in
       apply_pipe "rot" v ([VNum rx; VNum ry; VNum rz], kwargs)
   | "mat", _ ->
+      (match kw kwargs "color" VNone with
+       | VStr c when hex_color c = None ->
+           failwith (Printf.sprintf
+             "mat: color= takes (r, g, b); for a colour by name use mat(\"%s_paint\")"
+             c)
+       | _ -> ());
       (* upstream apply_material: name sets mat_name and preset,
          look/hue only without color= and not metallic, then
          explicit parameters override *)
@@ -9776,14 +10283,102 @@ and apply_pipe op v (args, kwargs) : value =
              Some (remesh_mesh ?max_genus m voxel) }
        | None -> failwith (pos_str !call_at
                            ^ ": remesh: needs a nonempty part"))
-  | "decimate", _ ->
+  | "decimate", _ | "lod", _ ->
+      let faces = match kw kwargs "faces"
+                          (kw kwargs "target_faces" VNone) with
+        | VNum f -> f | _ -> nan in
       let ratio = match args with
         | [VNum r] -> r
-        | _ -> kwnum kwargs "ratio" 0.5 in
-      let mesh = match p.mesh with
-        | Some m -> let (m',_,_,_) = Decimate.decimate m ratio nan in Some m'
-        | None -> None in
-      VPart { p with lod = clamp ratio 0.02 1.; mesh }
+        | _ -> (match kw kwargs "ratio" VNone with
+                | VNum r -> r | _ -> nan) in
+      if (match args with [VNum r] -> not (Float.is_finite r)
+          | _ -> false)
+         || (match kw kwargs "ratio" VNone with
+             | VNum r -> not (Float.is_finite r) | _ -> false)
+      then failwith (pos_str !call_at
+                     ^ ": decimate: ratio must be a number");
+      if not (Float.is_nan faces) && not (Float.is_finite faces)
+      then failwith (pos_str !call_at
+                     ^ ": decimate: faces must be a number");
+      (match p.mesh with
+       | Some m ->
+           (* A bound part decimates its rest shape, so every
+              frame collapses the same edges and the weights
+              carry the result; the posed mesh follows by the
+              same blend. *)
+           let bound = match p.skin_bind with
+             | Some b when Array.length b.Rig.rest
+                           = Array.length m.Mesh.verts -> Some b
+             | _ -> None in
+           let m_in = match bound with
+             | Some b -> { m with Mesh.verts =
+                             Array.map (fun r -> r.Rig.p) b.Rig.rest }
+             | None -> m in
+           let (m_rest, stuck, lost, from) =
+             Decimate.decimate m_in ratio faces in
+           let m' = match bound with
+             | Some _ ->
+                 { m_rest with Mesh.verts =
+                     Array.map (fun blend ->
+                       List.fold_left (fun acc (i, k) ->
+                         Math.add acc
+                           (Math.mul m.Mesh.verts.(i) k))
+                         Math.zero blend) from }
+             | None -> m_rest in
+           if stuck then
+             note_warn
+               "decimate stopped early: the shape would change";
+           if lost then
+             note_warn "decimate changed the shape";
+           let skin_bind = match p.skin_bind with
+             | Some b when Array.length b.Rig.rest
+                           = Array.length m.Mesh.verts ->
+                 Some { b with Rig.rest =
+                   Array.mapi (fun vi blend ->
+                     let acc = Hashtbl.create 8 in
+                     List.iter (fun (i, k) ->
+                       let sh = b.Rig.rest.(i).Rig.s in
+                       Array.iteri (fun j bone ->
+                         let wgt = sh.Rig.w.(j) *. k in
+                         if wgt > 0. then
+                           Hashtbl.replace acc bone
+                             (wgt +. (match Hashtbl.find_opt acc bone
+                                      with Some x -> x | None -> 0.)))
+                         sh.Rig.b) blend;
+                     let shares = Hashtbl.fold
+                       (fun bone wgt l -> (bone, wgt) :: l) acc [] in
+                     let shares = List.sort
+                       (fun (_, a) (_, c) -> compare c a) shares in
+                     let top = List.filteri (fun i _ -> i < 4) shares in
+                     let tot = List.fold_left
+                       (fun a (_, wgt) -> a +. wgt) 0. top in
+                     let ba = Array.make 4 0 and wa = Array.make 4 0. in
+                     List.iteri (fun j (bone, wgt) ->
+                       ba.(j) <- bone;
+                       wa.(j) <- if tot > 0. then wgt /. tot else 0.)
+                       top;
+                     let (dom, _) = match blend with
+                       | (i, _) :: _ -> (i, 0.) | [] -> (0, 0.) in
+                     { b.Rig.rest.(dom) with
+                       Rig.p = m_rest.Mesh.verts.(vi);
+                       Rig.s = { Rig.b = ba; Rig.w = wa } }) from }
+             | other -> other in
+           let uv = match p.uv with
+             | Some l when List.length l
+                           = Array.length m.Mesh.verts ->
+                 let a = Array.of_list l in
+                 Some (Array.to_list
+                         (Array.map (fun blend ->
+                            List.fold_left (fun (x, y) (i, k) ->
+                              let (u, v) = a.(i) in
+                              (x +. u *. k, y +. v *. k))
+                              (0., 0.) blend) from))
+             | other -> other in
+           VPart { p with
+                   lod = (if Float.is_nan ratio then 0.5
+                          else clamp ratio 0.02 1.);
+                   mesh = Some m'; skin_bind; uv }
+       | None -> v)
   | "subdivide", _ | "subsurf", _ ->
       let levels = match args with
         | [VNum l] -> int_of_float l
@@ -9882,7 +10477,10 @@ and apply_pipe op v (args, kwargs) : value =
       let off = match args with
         | _ :: o :: _ -> o
         | _ -> kw kwargs "step" (kw kwargs "off" (VVec (1.,0.,0.))) in
-      let (dx,dy,dz) = vec_of off in
+      let (dx,dy,dz) = match off with
+        | VVec v -> v
+        | _ -> failwith
+                 "array: offset must be (dx, dy, dz)" in
       let f = p.sdf in
       let p = match p.mesh with
         | Some m ->
@@ -10127,47 +10725,92 @@ and apply_pipe op v (args, kwargs) : value =
        | Some _, _ ->
            failwith
              "deform: mode must be bend, twist, taper, shear, lattice, curve or noise")
+  | ("vcolor" | "tangents" | "decal_anchor") as op, _ ->
+      note_warn (op ^ " is left out of this part");
+      v
+  | "intent", _ -> v
   | "offset", _ ->
       let t = match args with
         | [VNum t] -> t | _ -> kwnum kwargs "t" 0.1 in
       let mesh = match p.mesh with
-        | Some m -> Some (fst (offset_inward m (-.t)))
+        | Some m ->
+            let (m2, ok) = offset_inward m (-.t) in
+            if not ok then
+              note_warn
+                "offset turned the part inside out; use a smaller offset, or remesh() after it";
+            Some m2
         | None -> None in
       VPart { p with mesh; sdf = sd_round t p.sdf }
   | "shell", _ -> shell_op "shell" p args kwargs true
-  | "smooth_add", [other; VNum k] ->
-      (* P0-C: forward caller kwargs (voxel_size etc.) *)
-      apply_pipe "smooth_add" v ([other], ("k", VNum k) :: kwargs)
-  | "smooth_add", [other] when p.mesh <> None && (part_of other).mesh <> None ->
-      let k = kwnum kwargs "k" (kwnum kwargs "r" 0.1) in
-      (match p.mesh, (part_of other).mesh with
-       | Some ma, Some mb ->
-           (match Blend.blend ma mb 0 k (kwnum kwargs "voxel_size" 0.) with
-            | Ok m -> VPart { p with mesh = Some m }
-            | Error e -> failwith e)
-       | _ -> v)
-  | "smooth_cut", [other] when p.mesh <> None && (part_of other).mesh <> None ->
-      let k = kwnum kwargs "k" (kwnum kwargs "r" 0.1) in
-      (match p.mesh, (part_of other).mesh with
-       | Some ma, Some mb ->
-           (match Blend.blend ma mb 1 k (kwnum kwargs "voxel_size" 0.) with
-            | Ok m -> VPart { p with mesh = Some m }
-            | Error e -> failwith e)
-       | _ -> v)
-  | "smooth_add", [other] ->
-      let k = kwnum kwargs "k" 0.1 in
-      let f = p.sdf and g = (part_of other).sdf in
-      VPart { p with sdf = (fun pt ->
-        let a = f pt and b = g pt in
-        let h = clamp (0.5 +. 0.5*.(b-.a)/.k) 0. 1. in
-        b*.h +. a*.(1.-.h) -. k*.h*.(1.-.h)) }
-  | "smooth_cut", [other] ->
-      let k = kwnum kwargs "k" 0.1 in
-      let f = p.sdf and g = (part_of other).sdf in
-      VPart { p with sdf = (fun pt ->
-        let a = f pt and b = -. g pt in
-        let h = clamp (0.5 -. 0.5*.(a-.b)/.k) 0. 1. in
-        a*.h +. b*.(1.-.h) +. k*.h*.(1.-.h)) }
+  | ("smooth_add" | "smooth_cut" | "smooth_intersect") as sop, _ ->
+      (* upstream blend.rt: smooth_add/cut/intersect(b, r,
+         voxel_size=, at=) *)
+      let mode = match sop with
+        | "smooth_add" -> 0 | "smooth_cut" -> 1 | _ -> 2 in
+      let (other, r) = match args with
+        | [other; VNum r] -> (other, r)
+        | [other] -> (other, kwnum kwargs "r" (kwnum kwargs "k" nan))
+        | _ -> failwith (Printf.sprintf
+                 "%s: %s: needs another part and a radius"
+                 (pos_str !call_at) sop) in
+      let voxel = kwnum kwargs "voxel_size" (kwnum kwargs "size" 0.) in
+      if not (Float.is_finite r && r > 0.
+              && Float.is_finite voxel && voxel >= 0.) then
+        failwith (Printf.sprintf
+          "%s: %s: needs a radius above 0 and a voxel_size from 0 on"
+          (pos_str !call_at) sop);
+      let op_part = match other with
+        | VPart q -> q
+        | _ -> failwith (Printf.sprintf
+                 "%s: %s: needs another part"
+                 (pos_str !call_at) sop) in
+      let at = match kw kwargs "at" VNone with
+        | VVec (x, y, z) -> (x, y, z) | _ -> (0., 0., 0.) in
+      (match p.mesh, op_part.mesh with
+       | Some ma, Some mb0 ->
+           let mb = if at = (0., 0., 0.) then mb0
+             else { mb0 with Mesh.verts =
+                      Array.map (fun q ->
+                        Math.add q (let (x,y,z) = at in Math.v3 x y z))
+                        mb0.Mesh.verts } in
+           if ma.Mesh.faces = [] || mb.Mesh.faces = [] then
+             failwith (Printf.sprintf
+               "%s: %s: needs two parts" (pos_str !call_at) sop);
+           if voxel > 0. then begin
+             let (alo, ahi) = Mesh.bbox ma in
+             let (lo, hi) =
+               if mode = 0 then
+                 let (blo, bhi) = Mesh.bbox mb in
+                 (Math.vmin alo blo, Math.vmax ahi bhi)
+               else (alo, ahi) in
+             let long = max (hi.Math.x -. lo.Math.x)
+               (max (hi.Math.y -. lo.Math.y) (hi.Math.z -. lo.Math.z)) in
+             if voxel < long /. 128. then
+               warn_put (Printf.sprintf
+                 "line %d: %s: voxel_size is too fine for this part; using %g"
+                 (fst !call_at) sop (long /. 128.))
+           end;
+           (match Blend.blend ma mb mode r voxel with
+            | Ok m ->
+                if m.Mesh.faces = [] then
+                  failwith (Printf.sprintf
+                    "%s: %s: nothing is left" (pos_str !call_at) sop)
+                else VPart { p with mesh = Some m }
+            | Error e -> failwith (Printf.sprintf "%s: %s: %s"
+                                     (pos_str !call_at) sop e))
+       | _ ->
+           (* SDF-only parts: polynomial smooth min/max *)
+           let f = p.sdf and g0 = op_part.sdf in
+           let g pt = g0 (let (x,y,z) = pt in
+                          let (ax,ay,az) = at in
+                          (x -. ax, y -. ay, z -. az)) in
+           VPart { p with sdf = (fun pt ->
+             let a = f pt and b = g pt in
+             let (a, b) = match mode with
+               | 0 -> (a, b) | 1 -> (-.a, b) | _ -> (-.a, -.b) in
+             let h = clamp (0.5 +. 0.5 *. (b -. a) /. r) 0. 1. in
+             let d = b *. h +. a *. (1. -. h) -. r *. h *. (1. -. h) in
+             if mode = 0 then d else -.d) })
   | "align_z0", _ ->
       let z = match args with
         | [VNum z] -> z | _ -> kwnum kwargs "z" 0. in
@@ -10190,8 +10833,15 @@ and apply_pipe op v (args, kwargs) : value =
       let val_ = match args with
         | _ :: _ :: VNum x :: _ -> x
         | _ -> kwnum kwargs "val" 0. in
-      let ax = match axis with "x" -> 0 | "y" -> 1 | _ -> 2 in
-      let md = match mode with "min" -> 0 | "max" -> 2 | _ -> 1 in
+      let ax = match axis with
+        | "x" -> 0 | "y" -> 1 | "z" -> 2
+        | _ -> failwith (Printf.sprintf
+                 "align: axis must be x, y or z, not '%s'" axis) in
+      let md = match mode with
+        | "min" -> 0 | "center" -> 1 | "max" -> 2
+        | _ -> failwith (Printf.sprintf
+                 "align: mode must be min, center, max, not '%s'"
+                 mode) in
       (match p.mesh with
        | Some m ->
            let (lo, hi) = Mesh.bbox m in
@@ -10254,8 +10904,12 @@ and apply_pipe op v (args, kwargs) : value =
       VPart { p with fur = Some { fur_num = num; fur_lie = lie;
                                   fur_color; fur_tip } }
   | "repair", _ ->
+      let tol = kwnum kwargs "weld_tol" (kwnum kwargs "tol" 0.) in
+      if tol < 0. then
+        failwith (pos_str !call_at
+                  ^ ": repair: weld_tol must not be below 0");
       let mesh = match p.mesh with
-        | Some m -> Some (Mend.repair m (kwnum kwargs "tol" 0.)
+        | Some m -> Some (Mend.repair m tol
                       (kw kwargs "fill" (VNum 1.) <> VNum 0.)
                       (kw kwargs "wind" (VNum 1.) <> VNum 0.))
         | None -> None in
@@ -10326,7 +10980,7 @@ let rec compile_expr ~no_if ~no_pipe : ast =
           let depth = ref 0 and i = ref start and found = ref None in
           while !found = None && !toks.(!i) <> Eof
                 && not (!depth = 0 && (match !toks.(!i) with
-                          | Sym ('\n'|','|')'|']'|'|') -> true
+                          | Sym ('\n'|','|')'|']') -> true
                           | Id "for" -> true | _ -> false)) do
             (match !toks.(!i) with
              | Sym ('('|'[') -> incr depth
@@ -11233,6 +11887,7 @@ and eval_ast_slow (a : ast) : value =
       (match eval_ast a with
        | VNum x -> VNum (-.x)
        | VVec (x,y,z) -> VVec (-.x,-.y,-.z)
+       | VStr ("x" | "y" | "z" as a) -> VStr ("-" ^ a)
        | _ -> failwith "bad unary -")
   | ABin ('#', l, r) ->
       (match eval_ast l, eval_ast r with
@@ -11261,9 +11916,14 @@ and eval_ast_slow (a : ast) : value =
   | ACmp (op, l, r) ->
       (match eval_ast l, eval_ast r with
        | VNum a, VNum b ->
+           let eq =
+             if !assert_approx
+             then abs_float (a -. b)
+                  <= 1e-9 *. max 1. (max (abs_float a) (abs_float b))
+             else a = b in
            VNum (if (match op with
                      | "<" -> a < b | "<=" -> a <= b | ">" -> a > b
-                     | ">=" -> a >= b | "==" -> a = b | _ -> a <> b)
+                     | ">=" -> a >= b | "==" -> eq | _ -> not eq)
                  then 1. else 0.)
        | VStr a, VStr b ->
            VNum (if (match op with
@@ -11289,7 +11949,9 @@ and eval_ast_slow (a : ast) : value =
        | _ -> failwith "if condition not number")
   | AIndex (a, idx) ->
       let v = eval_ast a in
-      let i = int_of_float (num (eval_ast idx)) in
+      let i = match eval_ast idx with
+        | VNum x -> int_of_float x
+        | _ -> failwith "cannot index a list with that" in
       let nth l =
         let len = List.length l in
         let j = if i < 0 then len + i else i in
@@ -11313,7 +11975,7 @@ and eval_ast_slow (a : ast) : value =
              failwith (Printf.sprintf
                          "index %d out of range (length %d)" i len)
            else VStr (String.make 1 str.[j])
-       | _ -> failwith "not indexable")
+       | _ -> failwith "cannot index that value")
   | ASlice (a, lo, hi) ->
       let v = eval_ast a in
       let lo_v = match lo with
@@ -11332,7 +11994,7 @@ and eval_ast_slow (a : ast) : value =
        | VList l -> VList (slice l)
        | VVec (x, y, z) ->
            VItems (slice [VNum x; VNum y; VNum z])
-       | _ -> failwith "cannot index a value")
+       | _ -> failwith "cannot index that value")
   | ATuple [a; b] ->
       (match eval_ast_or_num a, eval_ast_or_num b with
        | VNum x, VNum y -> VVec (x, y, 0.)
@@ -11866,9 +12528,9 @@ let run_script s =
   let trailing () =
     match peek () with
     | Sym '\n' | Eof -> ()
-    | t -> failwith (Printf.sprintf "%s: unexpected %s%s"
+    | t -> failwith (Printf.sprintf "%s: unexpected %s%s%s"
                        (pos_str (here ())) (tok_text t)
-                       (explain_suffix ())) in
+                       (explain_suffix ()) (dot_hint t)) in
   while (while !toks.(!pos) = Sym '\n' do incr pos done; peek ()) <> Eof do
     incr guard;
     if !guard > 100000 then failwith "statement loop";
@@ -11915,7 +12577,10 @@ let run_script s =
              in
              read_params ();
              (match peek () with
-              | Sym ':' -> ignore (next ())
+              | Sym ':' ->
+                  failwith (Printf.sprintf
+                    "line %d: unexpected ':'; there are no blocks or imports: use [f(i) for i in range(n)], a if c else b, def f(x) = expr"
+                    def_line)
               | _ -> expect_sym '=');
              let body_start = !pos in
              let depth = ref 0 in
@@ -11935,7 +12600,10 @@ let run_script s =
         let at = here () in
         ignore (next ());
         let start = !pos in
-        let cond = parse_expr () in
+        assert_approx := true;
+        let cond = (try parse_expr ()
+                    with e -> assert_approx := false; raise e) in
+        assert_approx := false;
         let slice = Array.sub !toks start (!pos - start) in
         let slice =
           if Array.length slice >= 2 && slice.(0) = Sym '('
@@ -11976,6 +12644,52 @@ let run_script s =
           !found in
         let claim = render_toks slice in
         let claim = if has_cmp then claim else claim ^ " != 0" in
+        let claim =
+          (* upstream prints the values that were compared:
+             assert volume(a) > 2 says (1 > 2 is false) *)
+          let n = Array.length slice in
+          let depth = ref 0 and at_cmp = ref (-1) in
+          let op_len = ref 1 in
+          for i = 0 to n - 1 do
+            match slice.(i) with
+            | Sym ('(' | '[') -> incr depth
+            | Sym (')' | ']') -> decr depth
+            | Sym ('<' | '>') when !depth = 0 && !at_cmp < 0 ->
+                at_cmp := i;
+                if i + 1 < n && slice.(i+1) = Sym '=' then
+                  op_len := 2
+            | Sym ('=' | '!') when !depth = 0 && !at_cmp < 0
+                                   && i + 1 < n
+                                   && slice.(i+1) = Sym '=' ->
+                at_cmp := i; op_len := 2
+            | _ -> ()
+          done;
+          if !at_cmp <= 0 then claim
+          else begin
+            let base =
+              if Array.length (Array.sub !toks start
+                                 (!pos - start)) > n
+              then start + 1 else start in
+            let saved = !pos in
+            let eval_range lo hi =
+              pos := lo;
+              let v = parse_pipe_expr () in
+              if !pos <> hi then failwith "assert claim";
+              v in
+            let fmt = function
+              | VNum x -> Num.f64_to_string x
+              | VStr x -> "\"" ^ x ^ "\""
+              | _ -> failwith "assert claim" in
+            (try
+               let lv = eval_range base (base + !at_cmp) in
+               let rv = eval_range (base + !at_cmp + !op_len)
+                          (base + n) in
+               pos := saved;
+               fmt lv ^ " "
+               ^ render_toks (Array.sub slice !at_cmp !op_len)
+               ^ " " ^ fmt rv
+             with _ -> pos := saved; claim)
+          end in
         let msg = match peek () with
           | Sym ',' -> ignore (next ());
               (match parse_expr () with VStr m -> m | _ -> "it does not hold")
@@ -11996,6 +12710,10 @@ let run_script s =
     | Id name ->
         let save = !pos in ignore (next ());
         (match peek () with
+         | Sym ',' ->
+             failwith (Printf.sprintf
+               "%s: unexpected ','; write them as two lines, one name per line"
+               (pos_str (here ())))
          | Sym '=' -> ignore (next ());
              (* lang.rt run(): an assignment is in done for
                 jiggle() to rerun, unless it made a part *)
@@ -14249,7 +14967,8 @@ let render () =
         lights @ [ws]
       else lights in
     let bounces =
-      if List.exists (fun (_, p) -> p.transmission > 0.5) (render_parts ())
+      if not !bounces_set
+         && List.exists (fun (_, p) -> p.transmission > 0.5) (render_parts ())
       then max scene.bounces 12 else scene.bounces in
     prep_stage "camera+ground+world+rig";
     let t_bvh0 = Unix.gettimeofday () in
@@ -14741,6 +15460,7 @@ let reset () =
   scene.sun_color <- (1.,0.95,0.88); scene.sun_size <- 2.;
   scene.ground_on <- true; scene.ground_color <- (0.6,0.6,0.62);
   scene.ground_rough <- 0.6; scene.ground_z <- None; scene.bounces <- 6;
+  bounces_set := false;
   scene.exposure <- 0.; scene.exposure_set <- false; scene.tonemap <- "aces";
   scene.clamp_indirect <- 10.; scene.seed <- 1; scene.render_round <- 0.; scene.studio <- false;
   scene.photo <- false; scene.lens_k <- 0.; scene.bloom_k <- (-1.);
@@ -15551,7 +16271,12 @@ let export_glb_merged path =
    whose shape changes stay stills in shape, moving by centroid. *)
 let part_centroid p =
   if p.tpos <> (0.,0.,0.) || p.skin <> [] then p.tpos
-  else
+  else match p.mesh with
+  | Some m when m.Mesh.faces <> [] ->
+      let (lo, hi) = Mesh.bbox m in
+      let c = Math.lerp lo hi 0.5 in
+      (c.Math.x, c.Math.y, c.Math.z)
+  | _ ->
   let n = 24 and lo = -3. and hi = 3. in
   let step = (hi -. lo) /. float_of_int n in
   let sx = ref 0. and sy = ref 0. and sz = ref 0. and c = ref 0 in
@@ -15811,10 +16536,13 @@ let export_glb_anim path script =
       | Render.Spot -> ("spot", "spot")
       | Render.Point -> ("point", "point") in
     let area = l.Render.kind = Render.Area in
-    let intensity = match l.Render.kind with
+    let metres = Export.unit_mm entry_unit /. 1000. in
+    let intensity = (match l.Render.kind with
       | Render.Sun -> l.Render.power
       | Render.Area -> l.Render.power /. (2. *. Float.pi)
-      | _ -> l.Render.power /. (4. *. Float.pi) in
+      | _ -> l.Render.power /. (4. *. Float.pi))
+      *. (if l.Render.kind = Render.Sun then 1.
+          else metres *. metres) in
     let deg d = d *. Float.pi /. 180. in
     let spot =
       if l.Render.kind = Render.Spot || area then begin
@@ -15890,6 +16618,25 @@ let export_glb_anim path script =
         let faces = List.map (fun (a,b,c) -> [vid a; vid b; vid c]) tris in
         { Mesh.verts = Array.of_list (List.rev !vlist); faces } in
   let total_tris = ref 0 in
+  let glb_images = ref [] in
+  let glb_textures = ref [] in
+  let texture_index path =
+    match List.find_opt (fun (p, _) -> p = path) !glb_images with
+    | Some (_, i) -> i
+    | None ->
+        let i = List.length !glb_images in
+        let data =
+          let ic = open_in_bin path in
+          let len = in_channel_length ic in
+          let b = Bytes.create len in
+          really_input ic b 0 len; close_in ic; b in
+        let view = add_view data in
+        glb_images := !glb_images @ [(path, i)];
+        glb_textures := !glb_textures
+          @ [Printf.sprintf
+               "{\"mimeType\":\"image/png\",\"bufferView\":%d}"
+               view];
+        i in
   let ext_used = ref [] in
   let uses e =
     if not (List.mem e !ext_used) then ext_used := !ext_used @ [e] in
@@ -15966,10 +16713,24 @@ let export_glb_anim path script =
         end;
         ",\"extras\":{" ^ String.concat "," !fields ^ "}"
       end in
+    (* A part with its own UVs carries its picture in the
+       GLB, as base colour and, when it shines, emissive. *)
+    let tex_json =
+      if tp0 <> "" && p.uv_soup <> None then begin
+        let i = texture_index tp0 in
+        (Printf.sprintf
+           ",\"baseColorTexture\":{\"index\":%d,\"texCoord\":0}" i,
+         if max er (max eg eb) > 0.
+         then Printf.sprintf
+           ",\"emissiveTexture\":{\"index\":%d,\"texCoord\":0}" i
+         else "")
+      end else ("", "") in
     Printf.sprintf
-      "{\"name\":\"%s\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[%s,%s,%s,%s],\"metallicFactor\":%s,\"roughnessFactor\":%s},\"emissiveFactor\":[%s,%s,%s]%s%s%s}"
-      p.mat_name (jf (nf r)) (jf (nf g)) (jf (nf b)) (jf (nf p.alpha)) (jf (nf p.metal))
+      "{\"name\":\"%s\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[%s,%s,%s,%s]%s,\"metallicFactor\":%s,\"roughnessFactor\":%s},\"emissiveFactor\":[%s,%s,%s]%s%s%s%s}"
+      p.mat_name (jf (nf r)) (jf (nf g)) (jf (nf b)) (jf (nf p.alpha))
+      (fst tex_json) (jf (nf p.metal))
       (jf (nf p.rough)) (jf (clamp er 0. 1.)) (jf (clamp eg 0. 1.)) (jf (clamp eb 0. 1.))
+      (snd tex_json)
       (if nf p.alpha < 1. then ",\"alphaMode\":\"BLEND\"" else "")
       extensions extras in
   (* upstream export.rt glb() part loop: one mesh per inst()
@@ -16545,6 +17306,25 @@ let export_glb_anim path script =
           | Some (_,p,_) -> p.trot | None -> (0.,0.,0.)) entries in
         let tscales = List.map (function
           | Some (_,p,_) -> p.tscale | None -> (1.,1.,1.)) entries in
+        let vols = List.map (function
+          | Some (_,p,_) -> (match p.mesh with
+              | Some m -> Mesh.volume m | None -> 0.)
+          | None -> 0.) entries in
+        let faces_n = List.map (function
+          | Some (_,p,_) -> (match p.mesh with
+              | Some m -> Mesh.face_count m | None -> 0)
+          | None -> 0) entries in
+        if not (varies tscales)
+           && (List.exists (fun f -> f <> List.hd faces_n) faces_n
+               || (match vols with
+                   | v0 :: _ when v0 <> 0. ->
+                       List.exists (fun v ->
+                         abs_float (v -. v0) > 0.01 *. abs_float v0)
+                         vols
+                   | _ -> false))
+        then warn_put
+          ("part \"" ^ pname
+           ^ "\" changes shape: the GLB has it as one of the stills, moving only");
         let src_pos = if varies tposs then tposs else cents in
         if varies src_pos then begin
           let h = match src_pos with v :: _ -> v | [] -> (0.,0.,0.) in
@@ -16580,32 +17360,10 @@ let export_glb_anim path script =
       let vals = List.concat_map (fun ((x,y,z),_) ->
         let (x,y,z) = yup (x,y,z) in [x;y;z]) cams in
       add_channel cam_node "translation" vals "VEC3";
-      let quat_of ((ax,ay,az),(lx,ly,lz)) =
-        let fx,fy,fz = lx-.ax, ly-.ay, lz-.az in
-        let fl = sqrt (fx*.fx+.fy*.fy+.fz*.fz) in
-        let fl = if fl = 0. then 1. else fl in
-        let zx,zy,zz = -.fx/.fl, -.fy/.fl, -.fz/.fl in
-        let xx,xy,xz = -.zy, zx, 0. in
-        let xl = sqrt (xx*.xx+.xy*.xy+.xz*.xz) in
-        let (xx,xy,xz) = if xl < 1e-6 then (1.,0.,0.)
-          else (xx/.xl, xy/.xl, xz/.xl) in
-        let yx,yy,yz = zy*.xz-.zz*.xy, zz*.xx-.zx*.xz, zx*.xy-.zy*.xx in
-        let m00,m01,m02 = xx,yx,zx in
-        let m10,m11,m12 = xy,yy,zy in
-        let m20,m21,m22 = xz,yz,zz in
-        let tr = m00+.m11+.m22 in
-        if tr > 0. then
-          let s = sqrt (tr+.1.) *. 2. in
-          [ (m21-.m12)/.s; (m02-.m20)/.s; (m10-.m01)/.s; 0.25*.s ]
-        else if m00 > m11 && m00 > m22 then
-          let s = sqrt (1.+.m00-.m11-.m22) *. 2. in
-          [ 0.25*.s; (m01+.m10)/.s; (m02+.m20)/.s; (m21-.m12)/.s ]
-        else if m11 > m22 then
-          let s = sqrt (1.+.m11-.m00-.m22) *. 2. in
-          [ (m01+.m10)/.s; 0.25*.s; (m12+.m21)/.s; (m02-.m20)/.s ]
-        else
-          let s = sqrt (1.+.m22-.m00-.m11) *. 2. in
-          [ (m02+.m20)/.s; (m12+.m21)/.s; 0.25*.s; (m10-.m01)/.s ] in
+      let quat_of (at, look) =
+        let (qx,qy,qz,qw) =
+          quat_look (yup (vnorm (vsub look at))) in
+        [qx; qy; qz; qw] in
       let vals = List.concat_map quat_of cams in
       add_channel cam_node "rotation" vals "VEC4"
     end;
@@ -16716,6 +17474,12 @@ let export_glb_anim path script =
                  | None -> ""))
           views))
        (Bytes.length bin));
+    (if !glb_textures = [] then ""
+     else Printf.sprintf ",\"images\":[%s],\"textures\":[%s]"
+       (String.concat "," !glb_textures)
+       (String.concat ","
+          (List.mapi (fun i _ ->
+             Printf.sprintf "{\"source\":%d}" i) !glb_textures)));
     (if skins_json = "[]" then ""
      else ",\"skins\":" ^ skins_json);
     (if animations = [] then ""
@@ -17375,7 +18139,11 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
          shutter, placements, glb_groups) = snap in
     scene.parts <- parts; scene.placements <- placements;
     scene.glb_groups <- glb_groups;
-    scene.warn <- warn; scene.log <- log;
+    (* warnings the render itself raised (--fast draws no...)
+       belong to the report too *)
+    scene.warn <- warn
+      @ List.filter (fun w -> not (List.mem w warn)) scene.warn;
+    scene.log <- log;
     scene.used <- used; scene.last <- last; sync_name_sets ();
     scene.clips <- clips; scene.frames <- frames;
     scene.fps <- fps0; scene.groups <- groups;
@@ -17446,6 +18214,28 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
             scene.held_bbox <- Some (lo, !hi);
             held_filled := true
           end;
+          scene.held_view <- None; scene.gain <- 0.
+        end;
+        if n = 1 && scene.shutter > 0. then begin
+          (* a part may enter while the shutter is open: look
+             near the end of the exposure before deciding the
+             picture is of nothing *)
+          let lo = ref (Math.v3 1e30 1e30 1e30)
+          and hi = ref (Math.v3 (-1e30) (-1e30) (-1e30)) in
+          (try rerun (min scene.shutter 1. *. 0.999)
+           with _ -> ());
+          List.iter (fun (name, p) ->
+            match p.mesh with
+            | Some mesh when (!render_all || shown name)
+                             && mesh.Mesh.faces <> [] ->
+              let (plo, phi) = Mesh.bbox mesh in
+              lo := Math.vmin !lo plo; hi := Math.vmax !hi phi
+            | _ -> ()) scene.parts;
+          if !lo.Math.x < 1e29 then begin
+            scene.held_bbox <- Some (!lo, !hi);
+            held_filled := true
+          end;
+          (try rerun 0. with _ -> ());
           scene.held_view <- None; scene.gain <- 0.
         end;
         let numbered path k =
@@ -17735,6 +18525,9 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
                let at = ref (open_ *. 0.4) in
                while !at < open_ *. 1.1 do
                  rerun (float_of_int k +. !at);
+                 scene.render_size <- look_size;
+                 scene.transparent <- look_transparent;
+                 scene.spp <- base_spp;
                  far := max !far
                           (travel snap *. open_ /. !at);
                  at := !at +. open_ *. 0.6

@@ -1921,7 +1921,14 @@ let offset_raw (m : Mesh.mesh) t top tol =
         r.(u) <- r.(u) +. reg *. ga.(u)
       done;
       out_verts.(i) <- (match solve3 a r with
-                        | Some q -> q | None -> guess)
+                        | Some q ->
+                            let d = sub q p in
+                            let lim = 4. *. abs_float t in
+                            let l = len d in
+                            if l > lim && l > 0. then
+                              add p (mul d (lim /. l))
+                            else q
+                        | None -> guess)
     end
   done;
   let adj = Array.make n [] in
@@ -2045,7 +2052,7 @@ let shell (m0 : Mesh.mesh) t open_top =
     let tol = 1e-6 *. max diag 1. in
     let inner = offset_raw m t hi.z
         (if open_top then tol else -1.) in
-    if turned m inner tol > 0. then None
+    if turned m inner tol > 0.02 then None
     else begin
       let below = ref 1e300 in
       let verts = Array.copy inner.Mesh.verts in
@@ -2064,7 +2071,13 @@ let shell (m0 : Mesh.mesh) t open_top =
       let inner = Mesh.weld inner
           (1e-6 *. max 1. (len (sub ihi ilo))) in
       let inner = if pierced inner then untangle inner else inner in
-      let out = Csg.boolean m inner Csg.Subtract in
+      let direct () =
+        Mesh.append m
+          { inner with Mesh.faces =
+              List.map List.rev inner.Mesh.faces } in
+      let out =
+        if List.length m.Mesh.faces > 3000 then direct ()
+        else Csg.boolean m inner Csg.Subtract in
       if no_wall m inner out !below (1e-6 *. diag)
       then None
       else begin
@@ -2094,7 +2107,7 @@ let shell (m0 : Mesh.mesh) t open_top =
         else begin
           let cleaned = Mesh.cleanup out in
           Some (if (Mesh.report cleaned).Mesh.watertight
-                then cleaned else out)
+                then cleaned else direct ())
         end
       end
     end
@@ -2271,10 +2284,67 @@ let deform (m : Mesh.mesh) md ax ang k steps c8 =
   let l0 = axis_comp lo ax and alen = axis_comp sz ax in
   let st = if md = 4 then 6
     else if steps > 0 then max steps 2
-    else if md = 2 then 8
-    else int_of_float (clampf (ceil (abs_float ang /. 12.)) 8. 24.) in
-  let n = deform_steps (List.length ts) (longest_edge tv ts) alen st in
-  let o = deform_grid tv ts n (1e-9 *. (len lo +. len hi +. 1.)) in
+    else if md = 2 then 12
+    else int_of_float (clampf (ceil (abs_float ang /. 2.)) 16. 64.) in
+  let o =
+    if md = 4 then begin
+      let n = deform_steps (List.length ts) (longest_edge tv ts)
+                alen st in
+      deform_grid tv ts n (1e-9 *. (len lo +. len hi +. 1.))
+    end else begin
+      (* Faces are cut across the axis only: slice every
+         triangle by the band planes perpendicular to the
+         axis, so a long part twisted about a short axis
+         does not explode into a grid. *)
+      let verts = ref [] and nv = ref 0 and faces = ref [] in
+      let add_vert p = verts := p :: !verts; incr nv; !nv - 1 in
+      let clip poly plane keep_above =
+        let inside p =
+          let d = axis_comp p ax -. plane in
+          if keep_above then d >= -1e-12 else d <= 1e-12 in
+        let cross p q =
+          let dp = axis_comp p ax -. plane in
+          let dq = axis_comp q ax -. plane in
+          let t = if dp = dq then 0. else dp /. (dp -. dq) in
+          lerp p q t in
+        match poly with
+        | [] -> []
+        | first :: _ ->
+            let out = ref [] in
+            let rec go prev = function
+              | [] -> ()
+              | cur :: rest ->
+                  (match inside prev, inside cur with
+                   | true, true -> out := cur :: !out
+                   | true, false -> out := cross prev cur :: !out
+                   | false, true ->
+                       out := cur :: cross prev cur :: !out
+                   | false, false -> ());
+                  go cur rest in
+            go first (List.tl poly @ [first]);
+            List.rev !out in
+      List.iter (fun (ta, tb, tc) ->
+        let tri = [tv.(ta); tv.(tb); tv.(tc)] in
+        for j = 0 to st - 1 do
+          let b0 = l0 +. alen *. float j /. float st in
+          let b1 = l0 +. alen *. float (j + 1) /. float st in
+          let poly = clip (clip tri b0 true) b1 false in
+          match poly with
+          | p0 :: rest when List.length rest >= 2 ->
+              let i0 = add_vert p0 in
+              let rec fan prev = function
+                | [] -> ()
+                | q :: tl ->
+                    let iq = add_vert q in
+                    faces := [i0; prev; iq] :: !faces;
+                    fan iq tl in
+              fan (add_vert (List.hd rest)) (List.tl rest)
+          | _ -> ()
+        done) ts;
+      Mesh.weld { Mesh.verts = Array.of_list (List.rev !verts);
+                  faces = List.rev !faces }
+        (1e-9 *. (len lo +. len hi +. 1.))
+    end in
   let c = lerp lo hi 0.5 in
   let span = max alen 1e-6 in
   let g = ang *. pi /. 180. in

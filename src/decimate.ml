@@ -22,7 +22,7 @@ let qeval q p =
 
 type work = {
   ps : v3 array;
-  from : int array;
+  from : (int * float) list array;
   qs : quadric array;
   mutable fans : int list array;
   ts : (int * int * int) array;
@@ -103,8 +103,15 @@ let collapse w u v c =
        || not (fits w u v p fan) then 0
     else begin
       w.far <- w.far || far;
-      if len2 (sub p w.ps.(v)) < len2 (sub p w.ps.(u))
-      then w.from.(u) <- w.from.(v);
+      (* Where the new point sits between the two ends, so
+         skin weights and UVs blend the same way. *)
+      let d = sub w.ps.(v) w.ps.(u) in
+      let t = if len2 d <= 0. then 0.
+        else max 0. (min 1.
+               (dot (sub p w.ps.(u)) d /. len2 d)) in
+      let blend l k = List.map (fun (i, x) -> (i, x *. k)) l in
+      w.from.(u) <- blend w.from.(u) (1. -. t)
+                    @ blend w.from.(v) t;
       w.ps.(u) <- p;
       qadd w.qs.(u) w.qs.(v);
       w.fans.(u) <- [];
@@ -197,7 +204,7 @@ let decimate (m : Mesh.mesh) ratio faces =
     else int_of_float faces in
   let goal = max goal 4 in
   let w = { ps = Array.copy ps;
-            from = Array.init (Array.length ps) (fun i -> i);
+            from = Array.init (Array.length ps) (fun i -> [(i, 1.)]);
             qs = Array.init (Array.length ps) (fun _ -> Array.make 11 0.);
             fans = [||];
             ts = Array.of_list ts;
@@ -233,7 +240,7 @@ let decimate (m : Mesh.mesh) ratio faces =
             && (Mesh.report m).Mesh.watertight);
       if !lost && keep then begin
         stuck := true; lost := false;
-        from := Array.init (Array.length m.verts) (fun i -> i);
+        from := Array.init (Array.length m.verts) (fun i -> [(i, 1.)]);
         m
       end else m'
     end else m in

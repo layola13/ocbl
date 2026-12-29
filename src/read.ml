@@ -389,8 +389,40 @@ let json_name j o key =
       if c = 'u' && !i + 5 < String.length s then begin
         let hex = String.sub s (!i + 2) 4 in
         (match int_of_string_opt ("0x" ^ hex) with
-         | Some n when n < 128 -> Buffer.add_char buf (Char.chr n)
-         | _ -> Buffer.add_char buf '_');
+         | Some n ->
+             let n =
+               if n >= 0xd800 && n < 0xdc00
+                  && !i + 11 < String.length s
+                  && s.[!i + 6] = '\\' && s.[!i + 7] = 'u'
+               then (match int_of_string_opt
+                       ("0x" ^ String.sub s (!i + 8) 4) with
+                     | Some m when m >= 0xdc00 && m < 0xe000 ->
+                         i := !i + 6;
+                         0x10000 + ((n - 0xd800) lsl 10)
+                         + (m - 0xdc00)
+                     | _ -> n)
+               else n in
+             if n < 128 then Buffer.add_char buf (Char.chr n)
+             else if n < 2048 then begin
+               Buffer.add_char buf (Char.chr (0xc0 lor (n lsr 6)));
+               Buffer.add_char buf
+                 (Char.chr (0x80 lor (n land 63)))
+             end else if n < 65536 then begin
+               Buffer.add_char buf (Char.chr (0xe0 lor (n lsr 12)));
+               Buffer.add_char buf
+                 (Char.chr (0x80 lor ((n lsr 6) land 63)));
+               Buffer.add_char buf
+                 (Char.chr (0x80 lor (n land 63)))
+             end else begin
+               Buffer.add_char buf (Char.chr (0xf0 lor (n lsr 18)));
+               Buffer.add_char buf
+                 (Char.chr (0x80 lor ((n lsr 12) land 63)));
+               Buffer.add_char buf
+                 (Char.chr (0x80 lor ((n lsr 6) land 63)));
+               Buffer.add_char buf
+                 (Char.chr (0x80 lor (n land 63)))
+             end
+         | None -> Buffer.add_char buf '_');
         i := !i + 6
       end else begin
         Buffer.add_char buf

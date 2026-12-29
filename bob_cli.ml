@@ -94,6 +94,20 @@ let apply_sets src sets =
         let name = String.trim (String.sub kv 0 i) in
         let value =
           String.sub kv (i + 1) (String.length kv - i - 1) in
+        let balanced =
+          let depth = ref 0 and quote = ref '\000' in
+          String.iter (fun c ->
+            if !quote <> '\000' then begin
+              if c = !quote then quote := '\000'
+            end else if c = '"' || c = '\'' then quote := c
+            else if c = '(' || c = '[' || c = '{' then incr depth
+            else if c = ')' || c = ']' || c = '}' then decr depth)
+            value;
+          !depth = 0 && !quote = '\000'
+          && String.trim value <> "" in
+        if not balanced then
+          Error ("--set " ^ kv ^ ": bad value")
+        else
         let lines = String.split_on_char '\n' src in
         let done_ = ref false in
         let lines = List.map (fun l ->
@@ -353,6 +367,22 @@ let fix_threads stats =
       ^ Printf.sprintf "threads=%d " n
       ^ String.sub stats (i + ln) (ls - i - ln)
 
+(* Files earlier batch jobs wrote: a later job may not
+   overwrite them, by any name (hard links included). *)
+let batch_written : (string * (int * int) option) list ref = ref []
+let file_id path =
+  try let st = Unix.stat path in
+      Some (st.Unix.st_dev, st.Unix.st_ino)
+  with _ -> None
+let register_written files =
+  List.iter (fun f ->
+    batch_written := (f, file_id f) :: !batch_written) files
+let batch_collision planned =
+  List.find_opt (fun f ->
+    let id = file_id f in
+    List.exists (fun (g, gid) ->
+      g = f || (id <> None && id = gid)) !batch_written) planned
+
 (* One eval job (single or one batch line). *)
 let run_job (o : Cli.opts) (job : Cli.job) =
   let t0 = now_ms () in
@@ -400,6 +430,40 @@ let run_job (o : Cli.opts) (job : Cli.job) =
      n>1, not quiet, not JSON) prints as frames land, and the
      written list grows in upstream order. *)
   let written = ref [] in
+  (* A batch job that would overwrite an earlier job's file
+     fails before writing anything. Frame files need the
+     frame count, learned from a dry eval when a PNG is
+     among the outputs. *)
+  let collision =
+    if job.Cli.tag = "" then None
+    else begin
+      let frames =
+        if List.exists (fun r -> ends_with_ci r ".png")
+             job.Cli.renders then begin
+          let (res, _) = capture_stderr (fun () ->
+            Blender_common.eval_script
+              ~cli_frames:o.Cli.frames ~cli_fps:o.Cli.fps
+              ~scene_all:o.Cli.scene ~strict:o.Cli.strict src) in
+          match res with
+          | Ok _ -> Blender_common.scene.Blender_common.frames
+          | Error _ -> 1
+        end else 1 in
+      let planned = job.Cli.outs @ List.concat_map (fun r ->
+        if ends_with_ci r ".png" && frames > 1 then
+          List.init frames (fun k ->
+            let dot = String.rindex r '.' in
+            Printf.sprintf "%s_%04d%s"
+              (String.sub r 0 dot) k
+              (String.sub r dot (String.length r - dot)))
+        else [r]) job.Cli.renders in
+      batch_collision planned
+    end in
+  match collision with
+  | Some f ->
+      fail_line o tag t0
+        ("batch already wrote " ^ f
+         ^ ": a later script cannot overwrite it")
+  | None ->
   let on_frame k n files =
     written := !written @ files;
     if n > 1 && not o.Cli.quiet && not o.Cli.json then
@@ -417,6 +481,7 @@ let run_job (o : Cli.opts) (job : Cli.job) =
         | Failure m -> m | _ -> Printexc.to_string e in
       if captured <> "" && not o.Cli.json then
         output_string stderr captured;
+      register_written !written;
       fail_line o tag t0 msg
   | Ok (report, _) ->
   (* BOB_TIMING diagnostics from the C kernels land in the
@@ -606,6 +671,7 @@ let run_job (o : Cli.opts) (job : Cli.job) =
           | Failure m -> m | _ -> Printexc.to_string e in
         ok := fail_line o tag t0 msg
   end;
+  register_written !written;
   if not !ok then false
   else begin
     let elapsed = now_ms () -. t0 in
@@ -970,6 +1036,20 @@ let run_convert rest =
                      end else
                        ignore (Blender_common.export_glb_anim
                                  out "")
+                   end else if fmt = "svg" then begin
+                     (* upstream convert to SVG is the drawing,
+                        labelled in the unit the numbers came in *)
+                     let fparts = List.map (fun (name, m, (lp : Read.part)) ->
+                       { Files.pname = name;
+                         mesh = weld_mesh lp.Read.mesh;
+                         mat = { Files.default_material with
+                                 Files.mname = "default";
+                                 color = lp.Read.color } })
+                       named_full in
+                     ignore named;
+                     (match Files.write 14 fparts from_u with
+                      | Ok data -> write_all out data
+                      | Error why -> failwith why)
                    end else
                      write_all out (export_data fmt named)
                  with e ->
