@@ -22,7 +22,8 @@ let qeval q p =
 
 type work = {
   ps : v3 array;
-  from : (int * float) list array;
+  from : int array;
+  blend_from : (int * float) list array;
   qs : quadric array;
   mutable fans : int list array;
   ts : (int * int * int) array;
@@ -103,15 +104,16 @@ let collapse w u v c =
        || not (fits w u v p fan) then 0
     else begin
       w.far <- w.far || far;
-      (* Where the new point sits between the two ends, so
-         skin weights and UVs blend the same way. *)
+      if len2 (sub p w.ps.(v)) < len2 (sub p w.ps.(u)) then
+        w.from.(u) <- w.from.(v);
+      (* Retain interpolation for per-vertex UVs and already transformed parts. *)
       let d = sub w.ps.(v) w.ps.(u) in
       let t = if len2 d <= 0. then 0.
         else max 0. (min 1.
                (dot (sub p w.ps.(u)) d /. len2 d)) in
       let blend l k = List.map (fun (i, x) -> (i, x *. k)) l in
-      w.from.(u) <- blend w.from.(u) (1. -. t)
-                    @ blend w.from.(v) t;
+      w.blend_from.(u) <- blend w.blend_from.(u) (1. -. t)
+                         @ blend w.blend_from.(v) t;
       w.ps.(u) <- p;
       qadd w.qs.(u) w.qs.(v);
       w.fans.(u) <- [];
@@ -186,7 +188,7 @@ let run w goal =
   done;
   !left > goal
 
-(* decimate m ratio faces: (mesh, stuck, lost, from).
+(* decimate m ratio faces: (mesh, stuck, lost, from, blend_from).
    NaN ratio and faces: keep mode, half, shape must stay. *)
 let decimate (m : Mesh.mesh) ratio faces =
   let keep = Float.is_nan ratio && Float.is_nan faces in
@@ -204,7 +206,8 @@ let decimate (m : Mesh.mesh) ratio faces =
     else int_of_float faces in
   let goal = max goal 4 in
   let w = { ps = Array.copy ps;
-            from = Array.init (Array.length ps) (fun i -> [(i, 1.)]);
+            from = Array.init (Array.length ps) Fun.id;
+            blend_from = Array.init (Array.length ps) (fun i -> [(i, 1.)]);
             qs = Array.init (Array.length ps) (fun _ -> Array.make 11 0.);
             fans = [||];
             ts = Array.of_list ts;
@@ -214,7 +217,7 @@ let decimate (m : Mesh.mesh) ratio faces =
   let n = Array.length w.ts in
   let stuck = ref (n > goal && run w goal) in
   let lost = ref false in
-  let from = ref w.from in
+  let from = ref w.from and blend_from = ref w.blend_from in
   let out =
     if alive w < n then begin
       let faces' = ref [] in
@@ -225,13 +228,16 @@ let decimate (m : Mesh.mesh) ratio faces =
       let used = Array.make (Array.length w.ps) false in
       List.iter (List.iter (fun i -> used.(i) <- true)) m'.faces;
       let remap = Array.make (Array.length w.ps) (-1) in
-      let verts = ref [] and fr = ref [] and nv = ref 0 in
+      let verts = ref [] and fr = ref [] and blends = ref [] and nv = ref 0 in
       Array.iteri (fun i p ->
         if used.(i) then begin
           remap.(i) <- !nv; incr nv;
-          verts := p :: !verts; fr := w.from.(i) :: !fr
+          verts := p :: !verts;
+          fr := w.from.(i) :: !fr;
+          blends := w.blend_from.(i) :: !blends
         end) w.ps;
       from := Array.of_list (List.rev !fr);
+      blend_from := Array.of_list (List.rev !blends);
       let m' = { Mesh.verts = Array.of_list (List.rev !verts);
                  faces = List.map (List.map (fun i -> remap.(i))) m'.faces } in
       lost := w.far
@@ -240,8 +246,9 @@ let decimate (m : Mesh.mesh) ratio faces =
             && (Mesh.report m).Mesh.watertight);
       if !lost && keep then begin
         stuck := true; lost := false;
-        from := Array.init (Array.length m.verts) (fun i -> [(i, 1.)]);
+        from := Array.init (Array.length m.verts) Fun.id;
+        blend_from := Array.init (Array.length m.verts) (fun i -> [(i, 1.)]);
         m
       end else m'
     end else m in
-  (out, !stuck, !lost, !from)
+  (out, !stuck, !lost, !from, !blend_from)
