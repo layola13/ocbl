@@ -9111,7 +9111,7 @@ and call name (args, kwargs) : value =
         | _ -> fail_bad_args "revolve" in
       let segs_kw = match revolve_args with
         | _ :: VNum sg :: _ -> sg
-        | _ -> kwnum kwargs "segs" (kwnum kwargs "segments" 64.) in
+        | _ -> kwnum kwargs "segs" (kwnum kwargs "segments" 32.) in
       (* lathe profile smoothed with Catmull-Rom (8 subdivisions
          per span): vase foot/belly/shoulder/neck/lip read as
          continuous curves, not straight facets. smooth=0 keeps
