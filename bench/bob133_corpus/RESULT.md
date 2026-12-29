@@ -85,3 +85,24 @@ tests/run_tests.sh TESTS_OK; bench/bob133_tools probe FAILURES 0.
 Cases full set not re-run this round (dot verified 179 SAME/3 SKIP,
 zero regression). Rate by name-set: 228/236 = 96.6% (batch counted
 DIFF as before).
+
+## Segments F+G integration (2026-12-29)
+
+F 01b11a5 (preview size/aspect, huge-size loud error, single-mesh
+load stem, clearance gap) cherry-picked clean as 47d2ca5; G ca1b4cb
+(examples 42/42, tube segs=12, anim export verified) as 7cd81df,
+one docs/BOB_COMPLETE.md conflict resolved keeping both done-items.
+Rebuilt ./bob (6m15s wall under parallel C/D load). Acceptance:
+examples 42/42 eval rc=0 all watertight incl. sketch_hinge
+clearance 0.1990; bench/bob133_tools probe FAILURES 0;
+bench/bob133_examples probe FAILURES 0; tools/mcp/test_mcp.py
+PASS 0 failed; test_live staged 23 ran, 1 env-network fail +
+1 skip; tests/run_tests.sh TESTS_OK.
+9 DIFF re-run individually: test_convex_bevel OK, test_decimate
+OK (1 skip), test_even_faces OK (dot fixes hold); still DIFF:
+test_batch (167/182 identical, mismatch only 48/52/53, 8m15s),
+test_buildings 1F (0.61477 vs 0.61488), test_fast 1F,
+test_fbx 5F, test_film 1F, test_first_try 1F.
+Name-set: cases 179/0/3, tests 49/6/4, combined SAME 228,
+rate 228/236 = 96.6% (env-SKIP excluded as before; F/G gains
+are outside the corpus denominator: test_mcp/test_live/examples42).
