@@ -9606,6 +9606,10 @@ and apply_pipe op v (args, kwargs) : value =
     | other -> other in
   (match v with
    | VPart p when p.skin_bind <> None
+       && (op <> "decimate"
+           || match p.skin_bind, p.mesh with
+              | Some b, Some m -> b.Rig.mark <> Rig.mark m.Mesh.verts 0L
+              | _ -> true)
        && List.mem op ["move"; "rot"; "scale"; "mirror"; "array";
                        "radial"; "deform"; "sculpt"; "carve"; "clay";
                        "bevel"; "fillet"; "cut"; "add"; "intersect";
@@ -10536,7 +10540,7 @@ and apply_pipe op v (args, kwargs) : value =
              | Some b -> { m with Mesh.verts =
                              Array.map (fun r -> r.Rig.p) b.Rig.rest }
              | None -> m in
-           let (m_rest, stuck, lost, from) =
+           let (m_rest, stuck, lost, from, blend_from) =
              Decimate.decimate m_in ratio faces in
            if stuck then
              note_warn
@@ -10549,11 +10553,7 @@ and apply_pipe op v (args, kwargs) : value =
             | Some b ->
                 let posed = { m_rest with Mesh.verts =
                                 Array.copy m_rest.Mesh.verts } in
-                let dom = Array.map (fun blend ->
-                  fst (List.fold_left (fun (bi, bw) (i, w) ->
-                    if w > bw then (i, w) else (bi, bw))
-                    (0, -1.) blend)) from in
-                let bind = Rig.rebind posed b dom in
+                let bind = Rig.rebind posed b from in
                 let rest_soup = match p.uv with
                   | Some uvs -> Mesh.uv_soup_of_corners m_in
                                   (Array.of_list uvs)
@@ -10578,7 +10578,7 @@ and apply_pipe op v (args, kwargs) : value =
                             List.fold_left (fun acc (i, k) ->
                               Math.add acc
                                 (Math.mul m.Mesh.verts.(i) k))
-                              Math.zero blend) from }
+                              Math.zero blend) blend_from }
                   | None -> m_rest in
                 let skin_bind = match bound with
                   | Some b ->
@@ -10610,7 +10610,7 @@ and apply_pipe op v (args, kwargs) : value =
                             | (i, _) :: _ -> (i, 0.) | [] -> (0, 0.) in
                           { b.Rig.rest.(dom) with
                             Rig.p = m_rest.Mesh.verts.(vi);
-                            Rig.s = { Rig.b = ba; Rig.w = wa } }) from }
+                            Rig.s = { Rig.b = ba; Rig.w = wa } }) blend_from }
                   | None -> p.skin_bind in
                 let uv = match p.uv with
                   | Some l when List.length l
@@ -10621,7 +10621,7 @@ and apply_pipe op v (args, kwargs) : value =
                                  List.fold_left (fun (x, y) (i, k) ->
                                    let (u, v) = a.(i) in
                                    (x +. u *. k, y +. v *. k))
-                                   (0., 0.) blend) from))
+                                   (0., 0.) blend) blend_from))
                   | other -> other in
                 VPart { p with lod; mesh = Some m'; skin_bind; uv })
        | None -> v)
