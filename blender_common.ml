@@ -2009,22 +2009,28 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "cell"]);
     ("mpfb_face", [], ["scale"; "at"; "preset"; "eyes"; "brows";
       "hair"; "teeth"; "tongue"; "cavity"; "mouth_open"; "pose";
-      "jaw_open"; "gaze_yaw"; "gaze_pitch"; "units";
+      "jaw_open"; "gaze_yaw"; "gaze_pitch"; "lid_close";
+      "units";
       "face"; "macro"; "expr"; "intensity"; "diffuse";
-      "roughness"; "center"; "hairline"; "brow_width";
+      "roughness"; "center"; "hairline"; "hair_density";
+      "hair_noise"; "hair_subdiv"; "brow_width";
       "lash_length"]);
     ("mpfb_rig", [], ["path"; "scale"; "at"; "preset"; "eyes";
       "brows"; "hair"; "teeth"; "tongue"; "cavity";
       "mouth_open"; "jaw_open"; "gaze_yaw"; "gaze_pitch";
+      "lid_close"; "hair_density"; "hair_noise";
+      "hair_subdiv";
       "units"; "face"; "macro"; "expr"; "intensity"]);
     ("mpfb_catalog", [], ["path"]);
     ("mpfb_validate", [], []);
     ("save_character", [s "path"], ["path"; "preset"; "eyes";
       "brows"; "hair"; "teeth"; "tongue"; "cavity";
       "mouth_open"; "pose"; "jaw_open"; "gaze_yaw";
-      "gaze_pitch"; "units"; "face"; "macro"; "expr";
+      "gaze_pitch"; "lid_close"; "units"; "face"; "macro";
+      "expr";
       "intensity"; "diffuse"; "roughness"; "scale"; "at";
-      "hairline"; "brow_width"; "lash_length"]);
+      "hairline"; "hair_density"; "hair_noise";
+      "hair_subdiv"; "brow_width"; "lash_length"]);
     ("load_character", [s "path"], ["path"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
@@ -3539,10 +3545,14 @@ and mpfb_character_of_kwargs kwargs =
     jaw_open = kwnum kwargs "jaw_open" 0.;
     gaze_yaw = kwnum kwargs "gaze_yaw" 0.;
     gaze_pitch = kwnum kwargs "gaze_pitch" 0.;
+    lid_close = kwnum kwargs "lid_close" 0.;
     units = (match str "units" with Some s -> s | None -> "");
     pose = (match str "pose" with Some s -> s | None -> "neutral");
     hair = (match str "hair" with Some s -> s | None -> "none");
     hairline = kwnum kwargs "hairline" 0.;
+    hair_density = kwnum kwargs "hair_density" 1.;
+    hair_noise = kwnum kwargs "hair_noise" 0.3;
+    hair_subdiv = int_of_float (kwnum kwargs "hair_subdiv" 2.);
     brow_width = kwnum kwargs "brow_width" 1.;
     lash_length = kwnum kwargs "lash_length" 1.;
     diffuse = str "diffuse";
@@ -3556,15 +3566,10 @@ and mpfb_part p (c : Mpfb_character.character) kwargs =
       failwith (pos_str !call_at ^ ": " ^ e) in
   List.iter (fun w -> Printf.eprintf "warning: %s\n%!" w) warnings;
   let part = { p with mesh = Some mesh } in
-  match c.diffuse with
-  | None -> VPart part
-  | Some path ->
-      (* diffuse slot: TRUE MakeHuman UVs on the skin
-         faces (face-corner vt, seam-resolved) and
-         parametric UV on every assembly face, so an
-         MPFB-layout diffuse aligns on the skin and
-         assemblies carry their own UV.  Skin material
-         settings match texture(). *)
+  (* UV soup always attached (TRUE MakeHuman UVs on
+     skin faces, parametric UV on assemblies) so the
+     generic OBJ/GLB exporters carry vt even without a
+     diffuse; the diffuse slot only adds material. *)
       let face_uv = Array.of_list face_uv_list in
       let soup = ref [] in
       List.iteri (fun fi face ->
@@ -3598,17 +3603,21 @@ and mpfb_part p (c : Mpfb_character.character) kwargs =
         | _ -> ()) mesh.Mesh.faces;
       let soup = Array.of_list (List.rev !soup) in
       let p = part_with_mesh_soup part mesh (Some soup) in
-      VPart { p with
-        mat_name = "skin"; shader = "";
-        color = (1., 1., 1.);
-        tex = Some path;
-        tex_paths = [Some path; None; None; None; None; None];
-        use_uv = true;
-        rough = c.roughness;
-        metal = 0.; clearcoat = 0.35; sss = 0.85;
-        sss_radius = (0.012, 0.006, 0.004);
-        sss_color = (0.85, 0.35, 0.25);
-        bump = 0.6; wear = 0.; dirt = 0. }
+      (match c.diffuse with
+       | None -> VPart p
+       | Some path ->
+           VPart { p with
+             mat_name = "skin"; shader = "";
+             color = (1., 1., 1.);
+             tex = Some path;
+             tex_paths =
+               [Some path; None; None; None; None; None];
+             use_uv = true;
+             rough = c.roughness;
+             metal = 0.; clearcoat = 0.35; sss = 0.85;
+             sss_radius = (0.012, 0.006, 0.004);
+             sss_color = (0.85, 0.35, 0.25);
+             bump = 0.6; wear = 0.; dirt = 0. })
 and morph_apply p kwargs =
   (* MPFB CC0 morph: base mesh from input part (load
      assets/mpfb/base_head.obj), weights="name=w,..."
@@ -15019,7 +15028,19 @@ let export_mesh path fmt =
     | None -> None in
   let data =
     match fmt with
-    | "obj" -> Export.obj (List.map (fun (n, _, m) -> (n, m)) parts)
+    | "obj" ->
+        Export.obj_with_uv (List.map (fun (n, p, m) ->
+          match valid_uv p m with
+          | Some corners ->
+              let (tverts, tris) = Mesh.tri_mesh m in
+              let rec group = function
+                | a :: b :: c :: rest -> [ a; b; c ] :: group rest
+                | _ -> [] in
+              (n, { Mesh.verts = tverts;
+                    faces = List.map (fun (a, b, c) -> [ a; b; c ])
+                              tris },
+               Some (group corners))
+          | None -> (n, m, None)) parts)
     | "glb" ->
         (* Export.glb_with_uv welds per-corner UVs (box: 24 verts,
            u16 indices) and means the pattern colour itself:

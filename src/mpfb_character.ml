@@ -30,8 +30,11 @@ type character = {
   intensity : float;
   eyes : bool;
   brows : bool;
-  hair : string;                (* none | cap | ponytail | long *)
+  hair : string;                (* none|cap|short|ponytail|long *)
   hairline : float;             (* -1..1, front hairline *)
+  hair_density : float;         (* 0.25..3 root density *)
+  hair_noise : float;           (* 0..1 groom perturbation *)
+  hair_subdiv : int;            (* 1..3 ribbon subdivision *)
   brow_width : float;           (* 0.3..2.5 *)
   lash_length : float;          (* 0..2, 0 = no lashes *)
   teeth : bool; tongue : bool; cavity : bool;
@@ -39,6 +42,7 @@ type character = {
   jaw_open : float;             (* 0..1, jaw articulation *)
   gaze_yaw : float;             (* degrees, +-45 *)
   gaze_pitch : float;           (* degrees, +-35 *)
+  lid_close : float;            (* 0..1 blink articulation *)
   units : string;               (* expression units spec *)
   pose : string;                (* Mpfb.pose_names *)
   diffuse : string option;
@@ -50,10 +54,12 @@ type character = {
 let default = {
   preset = None; macro = ""; face = []; expr = "";
   intensity = 1.; eyes = false; brows = false;
-  hair = "none"; hairline = 0.; brow_width = 1.;
+  hair = "none"; hairline = 0.; hair_density = 1.;
+  hair_noise = 0.3; hair_subdiv = 2; brow_width = 1.;
   lash_length = 1.; teeth = false; tongue = false;
   cavity = false; mouth_open = 0.; jaw_open = 0.;
-  gaze_yaw = 0.; gaze_pitch = 0.; units = "";
+  gaze_yaw = 0.; gaze_pitch = 0.; lid_close = 0.;
+  units = "";
   pose = "neutral";
   diffuse = None; roughness = 0.6;
   scale = 0.1; at = zero;
@@ -78,6 +84,16 @@ let check c =
       c.pose (String.concat ", " Mpfb.pose_names);
   if not (c.hairline >= -1. && c.hairline <= 1.) then
     err "mpfb_character: hairline %g outside -1..1" c.hairline;
+  if not (c.hair_density >= 0.25 && c.hair_density <= 3.) then
+    err "mpfb_character: hair_density %g outside 0.25..3"
+      c.hair_density;
+  if not (c.hair_noise >= 0. && c.hair_noise <= 1.) then
+    err "mpfb_character: hair_noise %g outside 0..1" c.hair_noise;
+  if not (c.hair_subdiv >= 1 && c.hair_subdiv <= 3) then
+    err "mpfb_character: hair_subdiv %d outside 1..3"
+      c.hair_subdiv;
+  if not (c.lid_close >= 0. && c.lid_close <= 1.) then
+    err "mpfb_character: lid_close %g outside 0..1" c.lid_close;
   if not (c.brow_width >= 0.3 && c.brow_width <= 2.5) then
     err "mpfb_character: brow_width %g outside 0.3..2.5"
       c.brow_width;
@@ -208,12 +224,16 @@ let build_with_uv c =
     List.fold_left (fun acc f -> add acc (f i)) zero layers in
   let jaw = max c.jaw_open
               (if c.pose = "jaw_open" then 0.8 else 0.) in
+  let lid_close = max c.lid_close
+                    (if c.pose = "blink" then 1. else 0.) in
   let gaze_yaw = c.gaze_yaw +. (match c.pose with
                    | "look_left" -> 30. | "look_right" -> -30.
                    | _ -> 0.) in
   let (mesh, face_uv) =
     Mpfb.face_with_uv ~scale:c.scale ~at:c.at ~eyes:c.eyes
       ~brows:c.brows ~hair:c.hair ~hairline:c.hairline
+      ~hair_density:c.hair_density ~hair_noise:c.hair_noise
+      ~hair_subdiv:c.hair_subdiv ~lid_close
       ~brow_width:c.brow_width ~lash_length:c.lash_length
       ~teeth:c.teeth
       ~tongue:c.tongue ~cavity:c.cavity
@@ -222,6 +242,7 @@ let build_with_uv c =
   let mesh =
     if c.pose = "neutral" || c.pose = "jaw_open"
        || c.pose = "look_left" || c.pose = "look_right"
+       || c.pose = "blink"
     then mesh
     else
       let skin = Array.sub mesh.Mesh.verts 0
@@ -265,8 +286,10 @@ let to_json c =
   Buffer.add_string b
     (Printf.sprintf
        ",\"eyes\":%b,\"brows\":%b,\"hair\":\"%s\",\"hairline\":%g,\
+        \"hair_density\":%g,\"hair_noise\":%g,\"hair_subdiv\":%d,\
         \"brow_width\":%g,\"lash_length\":%g"
        c.eyes c.brows (esc c.hair) c.hairline
+       c.hair_density c.hair_noise c.hair_subdiv
        c.brow_width c.lash_length);
   Buffer.add_string b
     (Printf.sprintf
@@ -274,11 +297,13 @@ let to_json c =
         \"mouth_open\":%g,\"pose\":\"%s\""
        c.teeth c.tongue c.cavity c.mouth_open (esc c.pose));
   if c.jaw_open <> 0. || c.gaze_yaw <> 0. || c.gaze_pitch <> 0.
-     || c.units <> "" then
+     || c.lid_close <> 0. || c.units <> "" then
     Buffer.add_string b
       (Printf.sprintf
-         ",\"jaw_open\":%g,\"gaze_yaw\":%g,\"gaze_pitch\":%g,\"units\":\"%s\""
-         c.jaw_open c.gaze_yaw c.gaze_pitch (esc c.units));
+         ",\"jaw_open\":%g,\"gaze_yaw\":%g,\"gaze_pitch\":%g,\
+          \"lid_close\":%g,\"units\":\"%s\""
+         c.jaw_open c.gaze_yaw c.gaze_pitch c.lid_close
+         (esc c.units));
   (match c.diffuse with
    | Some d ->
        Buffer.add_string b
@@ -426,6 +451,11 @@ let of_json text =
         | "brows", JBool b -> c := { !c with brows = b }
         | "hair", JStr s -> c := { !c with hair = s }
         | "hairline", JNum x -> c := { !c with hairline = x }
+        | "hair_density", JNum x ->
+            c := { !c with hair_density = x }
+        | "hair_noise", JNum x -> c := { !c with hair_noise = x }
+        | "hair_subdiv", JNum x ->
+            c := { !c with hair_subdiv = int_of_float x }
         | "brow_width", JNum x -> c := { !c with brow_width = x }
         | "lash_length", JNum x ->
             c := { !c with lash_length = x }
@@ -436,6 +466,7 @@ let of_json text =
         | "jaw_open", JNum x -> c := { !c with jaw_open = x }
         | "gaze_yaw", JNum x -> c := { !c with gaze_yaw = x }
         | "gaze_pitch", JNum x -> c := { !c with gaze_pitch = x }
+        | "lid_close", JNum x -> c := { !c with lid_close = x }
         | "units", JStr s -> c := { !c with units = s }
         | "pose", JStr s -> c := { !c with pose = s }
         | "diffuse", JStr s -> c := { !c with diffuse = Some s }
@@ -446,9 +477,11 @@ let of_json text =
             c := { !c with at = v3 x y z }
         | ("version" | "preset" | "macro" | "face" | "expr"
           | "intensity" | "eyes" | "brows" | "hair" | "hairline"
+          | "hair_density" | "hair_noise" | "hair_subdiv"
           | "brow_width" | "lash_length" | "teeth"
           | "tongue" | "cavity" | "mouth_open" | "pose"
-          | "jaw_open" | "gaze_yaw" | "gaze_pitch" | "units"
+          | "jaw_open" | "gaze_yaw" | "gaze_pitch" | "lid_close"
+          | "units"
           | "diffuse"
           | "roughness" | "scale" | "at"), _ -> bad ()
         | _ -> err "mpfb_character: unknown field %s" k) fields;
@@ -487,10 +520,12 @@ let catalog_json () =
      \"assembly\":[\"eyes\",\"brows\",\"hair\",\"teeth\",\
      \"tongue\",\"cavity\"],\"poses\":[%s],\
      \"expression_units\":[%s],\
-     \"articulation\":[\"jaw_open\",\"gaze_yaw\",\"gaze_pitch\"],\
-     \"hairline\":\"-1..1\",\"brow_width\":\"0.3..2.5\",\
-     \"lash_length\":\"0..2\",\
-     \"uv\":\"skin makehuman-true-uv seam-resolved; assemblies parametric (strand u-across v-along, eyeball spherical + iris disc, teeth/tongue bbox, cavity ring)\",\
+     \"articulation\":[\"jaw_open\",\"gaze_yaw\",\"gaze_pitch\",\"lid_close\"],\
+     \"hairline\":\"-1..1\",\"hair_density\":\"0.25..3\",\
+     \"hair_noise\":\"0..1\",\"hair_subdiv\":\"1..3\",\
+     \"brow_width\":\"0.3..2.5\",\
+     \"lash_length\":\"0..2\",\"lid_close\":\"0..1\",\
+     \"uv\":\"skin makehuman-true-uv seam-resolved; assemblies parametric (strand u-across v-along, eyeball spherical + iris disc, teeth arch-arc-length, tongue longitudinal/across, cavity ring)\",\
      \"mouth\":\"cc0 helper teeth/tongue + parametric oral cavity (palate/cheek/throat)\",\
      \"rig_weights\":\"cc0 standard-rig skin weights; jaw/gaze linear-blend skinned\",\
      \"face\":%s}"

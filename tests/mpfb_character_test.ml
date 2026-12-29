@@ -3,7 +3,8 @@
    stale): ocamlopt -O3 -ccopt -ffp-contract=off
      -o /tmp/mpfb_character_test unix.cmxa math.ml morph.ml
      mpfb_face.ml mpfb_macro.ml eval_kernel.ml mesh.ml
-     mpfb_data.ml mpfb_aux_data.ml mpfb.ml mpfb_character.ml morph_kernel.c
+     mpfb_data.ml mpfb_aux_data.ml mpfb.ml mpfb_character.ml
+     num.ml rig.ml export.ml morph_kernel.c
      eval_hot_kernel.c mpfb_character_test.ml -cclib -lpthread
    Run from repo root (shipped targets under
    demos/assets/mpfb). *)
@@ -499,6 +500,148 @@ let () =
   let back_b = load path in
   check "roundtrip brow_width/lash_length"
     (back_b.brow_width = 1.7 && back_b.lash_length = 0.5);
+
+  (* blink articulation: margins meet, eyeball still *)
+  let eye_only lid =
+    let (mm, _) = build { default with
+                          preset = Some "young_asian_female";
+                          eyes = true; lid_close = lid } in
+    mm.Mesh.verts in
+  let ev0 = eye_only 0. and evh = eye_only 0.5
+  and ev1 = eye_only 1. in
+  (* layout per eye: ball+iris 763, upper lid 100,
+     lower lid 100, lashes 210; margin centre = row0
+     arc centre (index 12), lower at +100+12 *)
+  let margin_gap vs =
+    let base = 4497 + 763 in
+    Math.len (Math.sub vs.(base + 12) vs.(base + 112)) in
+  check "blink margins meet at lid_close=1"
+    (margin_gap ev1 < 0.001
+     && margin_gap evh < margin_gap ev0
+     && margin_gap ev0 > 0.01);
+  check "blink eyeball+skin bit-identical"
+    (Array.sub ev0 0 (4497 + 763)
+     = Array.sub ev1 0 (4497 + 763));
+  check "blink lashes follow upper lid"
+    (Array.sub ev0 (4497 + 763 + 200) 210
+     <> Array.sub ev1 (4497 + 763 + 200) 210);
+  check "lid_close out of range loud"
+    (raises (fun () -> build { c with lid_close = 1.5 }));
+  let (mblink, _) = build { c with pose = "blink" } in
+  let (mopen, _) = build c in
+  check "pose blink closes lids"
+    (mblink.Mesh.verts <> mopen.Mesh.verts);
+  save path { c with lid_close = 0.7 };
+  check "roundtrip lid_close" ((load path).lid_close = 0.7);
+
+  (* hair groom: density/noise/subdiv, short style *)
+  let hair_only style density noise subdiv =
+    let (mm, _) = build { default with
+                          preset = Some "young_asian_female";
+                          hair = style; hair_density = density;
+                          hair_noise = noise;
+                          hair_subdiv = subdiv } in
+    mm in
+  List.iter (fun style ->
+    let m1 = hair_only style 1. 0.3 2 in
+    let m2 = hair_only style 2. 0.3 2 in
+    let m3 = hair_only style 1. 0. 2 in
+    let m4 = hair_only style 1. 0.3 1 in
+    check ("hair groom params act: " ^ style)
+      (Array.length m2.Mesh.verts > Array.length m1.Mesh.verts
+       && m3.Mesh.verts <> m1.Mesh.verts
+       && Array.length m1.Mesh.verts
+          > Array.length m4.Mesh.verts);
+    let m1b = hair_only style 1. 0.3 2 in
+    check ("hair groom deterministic: " ^ style)
+      (m1.Mesh.verts = m1b.Mesh.verts))
+    [ "short"; "long"; "ponytail" ];
+  check "hair_density out of range loud"
+    (raises (fun () -> build { c with hair_density = 9. }));
+  check "hair_noise out of range loud"
+    (raises (fun () -> build { c with hair_noise = -0.1 }));
+  check "hair_subdiv out of range loud"
+    (raises (fun () -> build { c with hair_subdiv = 0 }));
+  save path { c with hair = "short"; hair_density = 1.6;
+                     hair_noise = 0.8; hair_subdiv = 3 };
+  let back_h = load path in
+  check "roundtrip hair groom"
+    (back_h.hair = "short" && back_h.hair_density = 1.6
+     && back_h.hair_noise = 0.8 && back_h.hair_subdiv = 3);
+
+  (* teeth arch-arc UV / tongue longitudinal UV *)
+  let ((mtu, face_uv_t), _) =
+    build_with_uv { default with
+                    preset = Some "young_asian_female";
+                    teeth = true; tongue = true } in
+  let uv_arr = Array.of_list face_uv_t in
+  (* skin faces 4468, upper 48, lower 48, tongue 224 *)
+  let teeth_uv =
+    Array.sub uv_arr 4468 96 |> Array.to_list
+    |> List.concat in
+  let tongue_uv =
+    Array.sub uv_arr (4468 + 96) 224 |> Array.to_list
+    |> List.concat in
+  let uv_range uvs =
+    List.fold_left (fun (a, b, cc, d) (u, v) ->
+      (min a u, max b u, min cc v, max d v))
+      (infinity, neg_infinity, infinity, neg_infinity) uvs in
+  let (tu0, tu1, tv0, tv1) = uv_range teeth_uv in
+  let (gu0, gu1, gv0, gv1) = uv_range tongue_uv in
+  check "teeth arch UV spans u and v"
+    (tu0 < 0.2 && tu1 > 0.8 && tv1 -. tv0 > 0.5);
+  check "tongue UV spans u and v"
+    (gu1 -. gu0 > 0.5 && gv1 -. gv0 > 0.5);
+  (* arch probe: same-x front vs molar verts differ in u
+     (bbox UV would give them the same u) *)
+  let arch_diff = ref 0. in
+  let teeth_verts =
+    Array.sub mtu.Mesh.verts 4497 136 in
+  let teeth_corner_uv = Array.of_list teeth_uv in
+  (* corner uv order follows helper faces, not verts;
+     use per-face first corner against its first vert *)
+  let teeth_faces =
+    List.filteri (fun i _ -> i >= 4468 && i < 4468 + 96)
+      mtu.Mesh.faces in
+  let samples =
+    List.mapi (fun fi f ->
+      (mtu.Mesh.verts.(List.hd f),
+       fst (List.hd (List.nth face_uv_t (4468 + fi)))))
+      teeth_faces in
+  ignore teeth_verts; ignore teeth_corner_uv;
+  List.iter (fun (a, ua) ->
+    List.iter (fun (b, ub) ->
+      if abs_float (a.Math.x -. b.Math.x) < 0.001
+         && abs_float (a.Math.y -. b.Math.y) > 0.01 then
+        arch_diff := max !arch_diff (abs_float (ua -. ub)))
+      samples) samples;
+  check "teeth u follows arch, not bbox x" (!arch_diff > 0.05);
+
+  (* generic OBJ export carries vt on every face *)
+  let box = Mesh.make_box 0.2 0.1 0.3 in
+  let obj_generic = Export.obj [ ("box", box) ] in
+  let lines = String.split_on_char '\n' obj_generic in
+  let count_p p =
+    List.length (List.filter (fun l ->
+      String.length l >= String.length p
+      && String.sub l 0 (String.length p) = p) lines) in
+  check "generic OBJ planar vt full coverage"
+    (count_p "vt " = Array.length box.Mesh.verts
+     && List.for_all (fun l ->
+          String.length l < 2 || String.sub l 0 2 <> "f "
+          || String.contains l '/') lines);
+  let quad_uv =
+    List.map (fun f -> List.map (fun _ -> (0.25, 0.75)) f)
+      box.Mesh.faces in
+  let obj_uv =
+    Export.obj_with_uv [ ("box", box, Some quad_uv) ] in
+  let lines2 = String.split_on_char '\n' obj_uv in
+  check "obj_with_uv corner vt count = face corners"
+    (List.length (List.filter (fun l ->
+       String.length l >= 3 && String.sub l 0 3 = "vt ")
+       lines2)
+     = List.fold_left (fun a f -> a + List.length f) 0
+         box.Mesh.faces);
 
   if !failures > 0 then begin
     Printf.printf "%d FAILURES\n" !failures; exit 1

@@ -309,21 +309,83 @@ let stl parts =
     push_u16 buf 0) tris;
   Buffer.contents buf
 
-let obj parts =
+(* OBJ with vt on every face, same calibre as
+   Mpfb_character.export_obj: face-corner UVs when the
+   part carries them (parallel to faces), otherwise a
+   planar projection onto the two largest bbox axes so
+   no mesh exports without texture coordinates. *)
+let obj_with_uv parts =
   let buf = Buffer.create 4096 in
   Buffer.add_string buf "# bob\n";
-  let base = ref 1 in
-  List.iter (fun (name, (m : Mesh.mesh)) ->
+  let base = ref 1 and vt_base = ref 1 in
+  List.iter (fun (name, (m : Mesh.mesh), face_uv) ->
     Printf.bprintf buf "o %s\n" name;
     Array.iter (fun p ->
       Printf.bprintf buf "v %s %s %s\n" (fmt p.x) (fmt p.y) (fmt p.z))
       m.verts;
-    List.iter (fun f ->
-      Buffer.add_char buf 'f';
-      List.iter (fun i -> Printf.bprintf buf " %d" (i + !base)) f;
-      Buffer.add_char buf '\n') m.faces;
+    let corner_uv =
+      match face_uv with
+      | Some uvs
+        when List.length uvs = List.length m.faces
+             && List.for_all2
+                  (fun f u -> List.length f = List.length u)
+                  m.faces uvs -> Some uvs
+      | _ -> None in
+    (match corner_uv with
+     | Some uvs ->
+         List.iter (fun uvs ->
+           List.iter (fun (u, v) ->
+             Printf.bprintf buf "vt %s %s\n" (fmt u) (fmt v))
+             uvs) uvs;
+         List.iter2 (fun f uvs ->
+           Buffer.add_char buf 'f';
+           List.iteri (fun ci i ->
+             Printf.bprintf buf " %d/%d" (i + !base)
+               (!vt_base + ci)) f;
+           Buffer.add_char buf '\n';
+           vt_base := !vt_base + List.length uvs)
+           m.faces uvs
+     | None ->
+         (* planar fallback: two largest bbox axes *)
+         let lo = ref (v3 infinity infinity infinity)
+         and hi = ref (v3 neg_infinity neg_infinity
+                          neg_infinity) in
+         Array.iter (fun p ->
+           lo := v3 (min !lo.x p.x) (min !lo.y p.y)
+                    (min !lo.z p.z);
+           hi := v3 (max !hi.x p.x) (max !hi.y p.y)
+                    (max !hi.z p.z)) m.verts;
+         let ext = [| !hi.x -. !lo.x; !hi.y -. !lo.y;
+                      !hi.z -. !lo.z |] in
+         let axes =
+           List.sort (fun a b -> compare ext.(b) ext.(a))
+             [ 0; 1; 2 ] in
+         let (a0, a1) = match axes with
+           | a :: b :: _ -> (a, b) | _ -> (0, 2) in
+         let coord p = function
+           | 0 -> p.x | 1 -> p.y | _ -> p.z in
+         let lo_c = [| !lo.x; !lo.y; !lo.z |] in
+         Array.iter (fun p ->
+           let u = if ext.(a0) > 0.
+                   then (coord p a0 -. lo_c.(a0)) /. ext.(a0)
+                   else 0.5 in
+           let v = if ext.(a1) > 0.
+                   then (coord p a1 -. lo_c.(a1)) /. ext.(a1)
+                   else 0.5 in
+           Printf.bprintf buf "vt %s %s\n" (fmt u) (fmt v))
+           m.verts;
+         List.iter (fun f ->
+           Buffer.add_char buf 'f';
+           List.iter (fun i ->
+             Printf.bprintf buf " %d/%d" (i + !base)
+               (i + !vt_base)) f;
+           Buffer.add_char buf '\n') m.faces;
+         vt_base := !vt_base + Array.length m.verts);
     base := !base + Array.length m.verts) parts;
   Buffer.contents buf
+
+let obj parts =
+  obj_with_uv (List.map (fun (name, m) -> (name, m, None)) parts)
 
 let ply parts =
   let buf = Buffer.create 4096 in

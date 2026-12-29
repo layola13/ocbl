@@ -632,10 +632,14 @@ let eyeball ~scale ~at ~centre_mh ~base_i ?(gaze_yaw = 0.) ?(gaze_pitch = 0.) ()
    on the upper lid margin, curling up/out.  UV: lid
    u along the arc, v across the band; lash u across,
    v along the strand.  [lash_length] 0..2 scales
-   strand length (0 = no lashes). *)
-let eyelids ~scale ~at ~centre_mh ~base_i ~lash_length () : piece =
+   strand length (0 = no lashes).  [lid_close] 0..1
+   is the blink articulation (see lid_travel). *)
+let eyelids ~scale ~at ~centre_mh ~base_i ~lash_length
+    ?(lid_close = 0.) () : piece =
   if not (lash_length >= 0. && lash_length <= 2.) then
     invalid_arg "Mpfb.face: lash_length outside 0..2";
+  if not (lid_close >= 0. && lid_close <= 1.) then
+    invalid_arg "Mpfb.face: lid_close outside 0..1";
   let r = eye_radius_dm in
   let centre = to_out ~scale ~at centre_mh in
   let verts = ref [] and faces = ref [] and uvs = ref []
@@ -644,6 +648,28 @@ let eyelids ~scale ~at ~centre_mh ~base_i ~lash_length () : piece =
      front (-y) axis, polar phi from the front pole *)
   let dir a phi =
     v3 (sin phi *. cos a) (-. cos phi) (sin phi *. sin a) in
+  (* blink articulation: lid margins slide over the
+     eyeball sphere by rotation about the horizontal
+     (x) axis through the eye centre.  Margin centres
+     start at +-1.08 rad from the front axis; at
+     lid_close=1 both reach -0.25 rad (closure line
+     below centre, upper lid travelling 1.33 rad,
+     lower 0.83), so the margins meet.  Travel is
+     profiled by sin(pi*s) along the arc (corners stay
+     anchored) and attenuates across the band (the
+     back of the shell stays seated).  The eyeball is
+     a separate piece and does not move. *)
+  let rot_x ang v =
+    let d = sub v centre in
+    add centre (v3 d.x (d.y *. cos ang -. d.z *. sin ang)
+                       (d.y *. sin ang +. d.z *. cos ang)) in
+  let lid_travel upper s t =
+    if lid_close <= 0. then 0.
+    else
+      let total = if upper then 1.33 else -0.83 in
+      lid_close *. total
+      *. (sin (pi *. s) ** 0.8)
+      *. (1. -. 0.45 *. t) in
   let lid upper =
     let n_arc = 25 and n_band = 4 in
     let start = !next in
@@ -657,7 +683,8 @@ let eyelids ~scale ~at ~centre_mh ~base_i ~lash_length () : piece =
           if upper then pi *. (0.08 +. 0.84 *. s)
           else pi *. (1.08 +. 0.84 *. s) in
         let rr = scale *. r *. (1.03 +. 0.05 *. t) in
-        verts := add centre (mul (dir a phi) rr) :: !verts;
+        verts := rot_x (lid_travel upper s t)
+                   (add centre (mul (dir a phi) rr)) :: !verts;
         incr next
       done
     done;
@@ -685,12 +712,18 @@ let eyelids ~scale ~at ~centre_mh ~base_i ~lash_length () : piece =
       let s = float_of_int i /. float_of_int (n_lash - 1) in
       let a = pi *. (0.14 +. 0.72 *. s) in
       let phi0 = 1.08 in
-      let root = add centre
-          (mul (dir a phi0) (scale *. r *. 1.04)) in
+      let root = rot_x (lid_travel true s 0.)
+          (add centre (mul (dir a phi0) (scale *. r *. 1.04))) in
       (* initial dir: forward + up, fanning with s;
          curl bends it up along the strand *)
       let d0 = norm (v3 (0.55 *. cos a) (-1.)
                         (0.45 +. 0.35 *. sin a)) in
+      (* lash direction rotates with the upper margin *)
+      let d0 =
+        let ang = lid_travel true s 0. in
+        if ang = 0. then d0
+        else norm (v3 d0.x (d0.y *. cos ang -. d0.z *. sin ang)
+                           (d0.y *. sin ang +. d0.z *. cos ang)) in
       let llen = scale *. r *. 0.55 *. lash_length
                  *. (0.65 +. 0.35 *. sin (pi *. s)) in
       let start = !next in
@@ -937,20 +970,41 @@ let brow_strands ~scale ~at ~verts ~faces ~normals ~w ~side
    roots head down) and bends under gravity as it
    lengthens, so long hair hangs instead of sticking
    out as a shell/board.  [hairline] -1..1 raises (+)
-   or lowers (-) the front hairline; styles: "cap"
-   short, "long" shoulder length all round, "ponytail"
-   gathered at the back into segmented bent strands. *)
-let hair_styles = [ "none"; "cap"; "ponytail"; "long" ]
+   or lowers (-) the front hairline; styles: "cap",
+   "short", "long" shoulder length all round,
+   "ponytail" gathered at the back into segmented
+   bent strands.  Groom parameters, uniform across
+   styles: [density] 0.25..3 root density, [noise]
+   0..1 deterministic direction-field perturbation
+   (length/dir/tip wander, hash-seeded, reproducible),
+   [subdiv] 1..3 ribbon segment subdivision. *)
+let hair_styles = [ "none"; "cap"; "short"; "ponytail"; "long" ]
 
-let hair_strands ~at ~w ~style ~hairline ~base_i : piece =
+let hair_strands ~at ~w ~style ~hairline ~base_i
+    ?(density = 1.) ?(noise = 0.3) ?(subdiv = 2) () : piece =
   if not (hairline >= -1. && hairline <= 1.) then
     invalid_arg "Mpfb.face: hairline outside -1..1";
+  if not (density >= 0.25 && density <= 3.) then
+    invalid_arg "Mpfb.face: hair_density outside 0.25..3";
+  if not (noise >= 0. && noise <= 1.) then
+    invalid_arg "Mpfb.face: hair_noise outside 0..1";
+  if not (subdiv >= 1 && subdiv <= 3) then
+    invalid_arg "Mpfb.face: hair_subdiv outside 1..3";
+  (* deterministic groom hash in -1..1 (no RNG state:
+     same character record, same hair, byte for byte) *)
+  let hash i j k =
+    let x = sin (float_of_int (i * 127 + j * 311 + k * 74)
+                 *. 12.9898) *. 43758.5453 in
+    2. *. (x -. floor x) -. 1. in
   let pupil_z = at.z +. 0.0014 in
   let centre = v3 at.x (at.y +. 0.06 *. w) (pupil_z +. 0.30 *. w) in
   let rad = v3 (0.565 *. w) (0.645 *. w) (0.605 *. w) in
   let length_of theta phi =
     match style with
     | "cap" -> 0.34 *. w
+    | "short" ->
+        (0.20 +. 0.08 *. (0.5 -. 0.5 *. cos theta)) *. w
+        *. (0.8 +. 0.2 *. sin phi)
     | "long" ->
         (* longer at back/sides, shorter fringe at front *)
         (0.55 +. 0.75 *. (0.5 -. 0.5 *. cos theta)) *. w
@@ -961,7 +1015,7 @@ let hair_strands ~at ~w ~style ~hairline ~base_i : piece =
   (* one ribbon: [root] on scalp, initial direction [dir0]
      (unit), integrated with gravity bend; [width] root
      half-width, tapering to a point *)
-  let strand root dir0 slen width segs =
+  let strand root dir0 slen width segs seed =
     let pts = ref [ root ] in
     let p = ref root and d = ref dir0 in
     let step = slen /. float_of_int segs in
@@ -970,6 +1024,15 @@ let hair_strands ~at ~w ~style ~hairline ~base_i : piece =
       (* gravity droop grows quadratically along strand *)
       let g = v3 0. 0. (-1.) in
       d := norm (add !d (mul g (2.4 *. t *. step /. (0.30 *. w))));
+      (* groom noise: per-strand direction-field
+         perturbation, growing along the strand so roots
+         stay planted and tips wander (clumping/flyaway) *)
+      if noise > 0. then begin
+        let (h1, h2, h3) = seed in
+        d := norm (add !d (mul (v3 h1 (0.6 *. h2) h3)
+                             (noise *. 0.55 *. t
+                              *. step /. (0.30 *. w))))
+      end;
       (* keep off the scalp: push out along radial dir
          while still near the ellipsoid *)
       let radial = norm (v3 (( !p.x -. centre.x) /. rad.x)
@@ -1008,7 +1071,9 @@ let hair_strands ~at ~w ~style ~hairline ~base_i : piece =
     done in
   (* scalp roots: azimuth x polar grid above hairline.
      theta 0 = front, pi = back; phi 0 = crown. *)
-  let n_theta = 44 and n_phi = 9 in
+  let n_theta = max 8 (int_of_float
+                    (44. *. sqrt density +. 0.5))
+  and n_phi = max 3 (int_of_float (9. *. sqrt density +. 0.5)) in
   for i = 0 to n_theta - 1 do
     let theta = 2. *. pi *. float_of_int i
                 /. float_of_int n_theta in
@@ -1038,8 +1103,16 @@ let hair_strands ~at ~w ~style ~hairline ~base_i : piece =
                            (mul back (0.85 *. front))) in
       (* initial dir: mostly flow, slightly off scalp *)
       let dir0 = norm (add flow (mul normal 0.25)) in
-      let len = length_of theta phi in
-      strand root dir0 len (0.016 *. w) 6
+      let len = length_of theta phi
+                *. (1. +. noise *. 0.30 *. hash i j 1) in
+      let dir0 =
+        if noise <= 0. then dir0
+        else norm (add dir0
+                     (mul (v3 (hash i j 2) (hash i j 3)
+                              (hash i j 4))
+                          (noise *. 0.22))) in
+      strand root dir0 len (0.016 *. w) (6 * subdiv)
+        (hash i j 5, hash i j 6, hash i j 7)
     done
   done;
   if style = "ponytail" then begin
@@ -1047,7 +1120,7 @@ let hair_strands ~at ~w ~style ~hairline ~base_i : piece =
        and bend down the back in segments (gravity field
        in [strand] gives the segmented curve) *)
     let tie = v3 at.x (at.y +. 0.60 *. w) (pupil_z +. 0.38 *. w) in
-    let n = 26 in
+    let n = max 6 (int_of_float (26. *. density +. 0.5)) in
     for i = 0 to n - 1 do
       let a = 2. *. pi *. float_of_int i /. float_of_int n in
       let r0 = 0.055 *. w in
@@ -1056,7 +1129,16 @@ let hair_strands ~at ~w ~style ~hairline ~base_i : piece =
                     (tie.z +. r0 *. sin a) in
       let dir0 = norm (v3 (0.35 *. cos a) 0.85
                           (0.25 +. 0.35 *. sin a)) in
-      strand root dir0 (2.30 *. w) (0.020 *. w) 12
+      let dir0 =
+        if noise <= 0. then dir0
+        else norm (add dir0
+                     (mul (v3 (hash i 0 2) (hash i 0 3)
+                              (hash i 0 4))
+                          (noise *. 0.18))) in
+      strand root dir0
+        (2.30 *. w *. (1. +. noise *. 0.18 *. hash i 0 1))
+        (0.020 *. w) (12 * subdiv)
+        (hash i 0 5, hash i 0 6, hash i 0 7)
     done
   end;
   { pv = Array.of_list (List.rev !verts);
@@ -1154,8 +1236,8 @@ let oral_cavity ~at ~w ~jaw ~base_i : piece =
    teeth + tongue rotate with the jaw about the ear
    axis, so mouth_open separates upper/lower arcs
    rigidly.  The packed helper data carries no UV, so
-   UV is parametric from the piece bbox in MakeHuman
-   axes: u across (x), v up (y), both 0..1. *)
+   UV is anatomical-parametric (arch arc length for
+   teeth, longitudinal/across for tongue; see uv_of). *)
 let helper_piece ~scale ~at ~offsets ~jaw ~w ~which ~base_i
     : piece =
   let (orig, verts_mh, faces) =
@@ -1173,16 +1255,44 @@ let helper_piece ~scale ~at ~offsets ~jaw ~w ~which ~base_i
                     (d.y *. cos ang -. d.z *. sin ang)
                     (d.y *. sin ang +. d.z *. cos ang))
     end) verts_mh in
-  let (xmin, xmax, ymin, ymax) =
-    Array.fold_left (fun (a, b, c, d) v ->
-      (min a v.x, max b v.x, min c v.y, max d v.y))
-      (infinity, neg_infinity, infinity, neg_infinity)
+  let (xmin, xmax, ymin, ymax, zmin, zmax) =
+    Array.fold_left (fun (a, b, c, d, e, f) v ->
+      (min a v.x, max b v.x, min c v.y, max d v.y,
+       min e v.z, max f v.z))
+      (infinity, neg_infinity, infinity, neg_infinity,
+       infinity, neg_infinity)
       verts_mh in
+  (* UV by anatomy, not bbox (packed helper has no
+     upstream vt): teeth u = dental-arch arc length --
+     polar angle about the arch centre (0, zmin) in
+     the x/z plane, so front teeth and molars at the
+     same x land at different u and u runs evenly
+     around the U; v = crown height (y).  Tongue
+     u = across, normalised by the width profile at
+     that depth (narrow tip/root, wide body), v =
+     longitudinal tip->root arc (z with the dorsal
+     rise folded in). *)
   let uv_of i =
     let li = i - base_i in
     let v = verts_mh.(li) in
-    ((v.x -. xmin) /. max 1e-9 (xmax -. xmin),
-     (v.y -. ymin) /. max 1e-9 (ymax -. ymin)) in
+    let clamp01 x = max 0. (min 1. x) in
+    if which = 2 then begin
+      let depth = clamp01 ((v.z -. zmin)
+                           /. max 1e-9 (zmax -. zmin)) in
+      let halfw = max 1e-9 ((xmax -. xmin) /. 2.
+                    *. sqrt (max 0.05
+                               (1. -. 0.55
+                                      *. (2. *. depth -. 1.)
+                                         ** 2.))) in
+      (clamp01 (0.5 +. v.x /. (2. *. halfw)),
+       clamp01 (depth *. 0.85
+                +. 0.15 *. (v.y -. ymin)
+                   /. max 1e-9 (ymax -. ymin)))
+    end else begin
+      let phi = atan2 v.x (v.z -. zmin +. 0.02) in
+      (clamp01 ((phi +. pi /. 2.) /. pi),
+       clamp01 ((v.y -. ymin) /. max 1e-9 (ymax -. ymin)))
+    end in
   piece_of_uv_array verts
     (List.map (List.map (fun i -> base_i + i)) faces) uv_of
 
@@ -1342,7 +1452,7 @@ let jaw_skin_analytic ~at ~w ~jaw skin =
 let pose_names =
   [ "neutral"; "nod"; "look_up"; "look_down";
     "turn_left"; "turn_right"; "tilt_left"; "tilt_right";
-    "jaw_open"; "look_left"; "look_right" ]
+    "jaw_open"; "look_left"; "look_right"; "blink" ]
 
 (* (pitch about x, yaw about z, roll about y) radians *)
 let pose_angles = function
@@ -1353,7 +1463,8 @@ let pose_angles = function
   | "turn_right" -> (0., -0.45, 0.)
   | "tilt_left" -> (0., 0., 0.22)
   | "tilt_right" -> (0., 0., -0.22)
-  | "jaw_open" | "look_left" | "look_right" -> (0., 0., 0.)
+  | "jaw_open" | "look_left" | "look_right" | "blink" ->
+      (0., 0., 0.)
   | other ->
       invalid_arg ("Mpfb.face: unknown pose " ^ other
                    ^ " (want " ^ String.concat ", " pose_names ^ ")")
@@ -1384,6 +1495,9 @@ let face_with_uv ?(scale = 0.1) ?(at = zero) ?(weights = [])
     ?(teeth = false) ?(tongue = false) ?(cavity = false)
     ?(mouth_open = 0.) ?(jaw_open = 0.)
     ?(gaze_yaw = 0.) ?(gaze_pitch = 0.)
+    ?(lid_close = 0.)
+    ?(hair_density = 1.) ?(hair_noise = 0.3)
+    ?(hair_subdiv = 2)
     ?(offsets = fun _ -> zero) ()
     : Mesh.mesh * (float * float) list list =
   if scale <= 0. then
@@ -1407,6 +1521,8 @@ let face_with_uv ?(scale = 0.1) ?(at = zero) ?(weights = [])
     invalid_arg "Mpfb.face: jaw_open outside 0..1";
   if abs_float gaze_yaw > 45. || abs_float gaze_pitch > 35. then
     invalid_arg "Mpfb.face: gaze_yaw/gaze_pitch outside +-45/+-35 deg";
+  if not (lid_close >= 0. && lid_close <= 1.) then
+    invalid_arg "Mpfb.face: lid_close outside 0..1";
   let jaw = max mouth_open jaw_open in
   let b = Lazy.force base in
   let skin0 = Array.mapi (fun i v ->
@@ -1435,7 +1551,7 @@ let face_with_uv ?(scale = 0.1) ?(at = zero) ?(weights = [])
       append (eyeball ~scale ~at ~centre_mh ~base_i:!next
                 ~gaze_yaw ~gaze_pitch ());
       append (eyelids ~scale ~at ~centre_mh ~base_i:!next
-                ~lash_length ()))
+                ~lash_length ~lid_close ()))
       [ 1.; -1. ];
   if brows then begin
     let normals = skin_normals skin b.faces in
@@ -1450,16 +1566,17 @@ let face_with_uv ?(scale = 0.1) ?(at = zero) ?(weights = [])
   end;
   (match hair with
    | "none" | "" -> ()
-   | "cap" | "ponytail" | "long" ->
+   | "cap" | "short" | "ponytail" | "long" ->
        let w = head_width ~scale ~at skin in
        if w <= 0. then
          invalid_arg "Mpfb.face: cannot measure head width";
        append (hair_strands ~at ~w ~style:hair ~hairline
-                 ~base_i:!next)
+                 ~base_i:!next ~density:hair_density
+                 ~noise:hair_noise ~subdiv:hair_subdiv ())
    | other ->
        invalid_arg
          ("Mpfb.face: unknown hair style " ^ other
-          ^ " (want none, cap, ponytail or long)"));
+          ^ " (want none, cap, short, ponytail or long)"));
   if teeth || tongue || cavity then begin
     if not (mouth_open >= 0. && mouth_open <= 1.) then
       invalid_arg "Mpfb.face: mouth_open outside 0..1";
@@ -1476,8 +1593,10 @@ let face_with_uv ?(scale = 0.1) ?(at = zero) ?(weights = [])
 let face ?scale ?at ?weights ?preset ?eyes ?brows ?hair
     ?hairline ?brow_width ?lash_length ?teeth ?tongue
     ?cavity ?mouth_open ?jaw_open ?gaze_yaw ?gaze_pitch
+    ?lid_close ?hair_density ?hair_noise ?hair_subdiv
     ?offsets () : Mesh.mesh =
   fst (face_with_uv ?scale ?at ?weights ?preset ?eyes
          ?brows ?hair ?hairline ?brow_width ?lash_length
          ?teeth ?tongue ?cavity ?mouth_open ?jaw_open
-         ?gaze_yaw ?gaze_pitch ?offsets ())
+         ?gaze_yaw ?gaze_pitch ?lid_close ?hair_density
+         ?hair_noise ?hair_subdiv ?offsets ())
