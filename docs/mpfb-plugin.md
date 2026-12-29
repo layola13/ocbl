@@ -27,11 +27,11 @@ Export OBJ: `bob eval --out hero.obj examples/mpfb_character.pipe`
 | 108 face params | `face="nose.width=0.2,chin.height=0.3"` — names/ranges from the catalog |
 | Expression | `expr="neutral\|smile\|grin\|sad\|angry\|surprised\|frown"`, `intensity=0..2` |
 | Expression units | `units="eye-left-closure=1,mouth-open=0.5"` — 34 MPFB units x 3 races shipped under `targets/expression/`, blended by race weights; unknown unit is a loud error |
-| Jaw / gaze | `jaw_open=0..1` (lower-face skin rotates about the ear axis + lower teeth/tongue drop), `gaze_yaw=+-45`, `gaze_pitch=+-35` degrees (eyeball+iris rotate in socket) |
-| Assembly switches | `eyes=1`, `brows=1`, `hair="none\|cap\|ponytail\|long"`, `hairline=-1..1`, `teeth=1`, `tongue=1`, `cavity=1`, `mouth_open=0..1` (independent pieces, no CSG) |
+| Jaw / gaze | `jaw_open=0..1` (lower-face skin linear-blend skinned by the real CC0 jaw weights about the ear axis + lower teeth/tongue drop), `gaze_yaw=+-45`, `gaze_pitch=+-35` degrees (eyeball+iris eye-bone skinned in socket; lids/lashes head-weighted, do not follow) |
+| Assembly switches | `eyes=1` (eyeball+iris+eyelid shells+lash strands, `lash_length=0..2`), `brows=1` (strand ribbons on the brow direction field, `brow_width=0.3..2.5`), `hair="none\|cap\|ponytail\|long"`, `hairline=-1..1`, `teeth=1`, `tongue=1`, `cavity=1` (parametric oral cavity: palate/cheek/throat rings), `mouth_open=0..1` (independent pieces, no CSG) |
 | Pose library | `pose="neutral\|nod\|look_up\|look_down\|turn_left\|turn_right\|tilt_left\|tilt_right\|jaw_open\|look_left\|look_right"` — whole-head rotation about the neck pivot; jaw_open/look_* drive the jaw/gaze articulation |
 | Rig export | `mpfb_rig(path="rig.json", preset=..., ...)` — bones neck/head/jaw/eye_l/eye_r + normalised per-vertex weights JSON; skin weights are the real CC0 standard-rig weights (head/jaw/eye.L/eye.R/neck01-03+spine01 mapped), assemblies get anatomical zone weights |
-| Diffuse slot | `diffuse="skin.png"`, `roughness=0.6` — TRUE MakeHuman UV layout on skin faces (face-corner vt, 376 seam corners resolved), so an MPFB-layout diffuse aligns; assemblies fall back to the cylindrical head unwrap. OCaml: `Mpfb.skin_face_uv`, `Mpfb.diffuse_sample`, `Mpfb_character.export_obj` (OBJ with vt + .mtl) |
+| Diffuse slot | `diffuse="skin.png"`, `roughness=0.6` — TRUE MakeHuman UV layout on skin faces (face-corner vt, 376 seam corners resolved), so an MPFB-layout diffuse aligns; assemblies carry parametric UV (hair/brow/lash strand u-across v-along, eyeball spherical + iris disc, teeth/tongue bbox, cavity ring u-around v-depth). OCaml: `Mpfb.skin_face_uv`, `Mpfb.face_with_uv`, `Mpfb_character.build_with_uv`, `Mpfb.diffuse_sample`, `Mpfb_character.export_obj` (OBJ vt on every face + .mtl) |
 | Catalog (AI discovery) | `mpfb_catalog()` prints JSON; `mpfb_catalog(path="catalog.json")` writes it |
 | Constraint validation | `part \| mpfb_validate()` prints JSON: head width, symmetry RMS, chin/neck fusion ratio, boundary edges, each measured + target + warn |
 | Save character | `save_character("hero.json", preset=..., face=..., ...)` |
@@ -64,19 +64,26 @@ are loud errors. See `examples/mpfb_character.json`.
   ponytail with segmented bend), not groomed strands;
   use `fur()` for finer strand detail.
 - Diffuse on the skin uses the true MakeHuman UV layout
-  (CC0 base mesh vt); only assembly pieces (eyes/brows/
-  hair/mouth) fall back to the cylindrical head unwrap,
-  so a diffuse painted for the skin will not align on
-  those pieces.
+  (CC0 base mesh vt); assembly pieces carry their own
+  parametric UV (strand/spherical/disc/bbox/ring), so a
+  diffuse painted for the skin layout will not align on
+  those pieces -- they need their own texture space.
 - In-plugin validation is a named subset; the full
   76-item referee remains `bench/head2/validate_morph.py`.
 - Teeth (upper/lower, 68 verts each) and tongue (226)
   are the real CC0 helper meshes from the base mesh,
-  morph-carried and jaw-rotated; the cavity shell is
-  still a parametric dark ellipsoid (no CC0 cavity
-  asset).  Skin rig weights are the real CC0
-  standard-rig weights; jaw/gaze articulation is still
-  analytic rotation, not MPFB rig skinning.
+  morph-carried and jaw-rotated; the cavity is a
+  parametric oral-cavity surface (palate vault, cheek
+  walls, throat rings, floor jaw-following; no CC0
+  cavity asset).  Skin rig weights are the real CC0
+  standard-rig weights and jaw/gaze articulation is
+  linear-blend skinning by those weights (weight-0
+  skin bit-identical; analytic falloff kept only as a
+  differential reference, RMS < 1 cm at jaw=1).
+- Brows are strand ribbons on a direction field and
+  eyes carry eyelid shells + lash strands, all
+  parametric (no groomed-strand data); lids do not
+  blink (no lid-close articulation yet).
 
 ## Tests
 

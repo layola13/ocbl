@@ -32,6 +32,8 @@ type character = {
   brows : bool;
   hair : string;                (* none | cap | ponytail | long *)
   hairline : float;             (* -1..1, front hairline *)
+  brow_width : float;           (* 0.3..2.5 *)
+  lash_length : float;          (* 0..2, 0 = no lashes *)
   teeth : bool; tongue : bool; cavity : bool;
   mouth_open : float;           (* 0..1 *)
   jaw_open : float;             (* 0..1, jaw articulation *)
@@ -48,7 +50,8 @@ type character = {
 let default = {
   preset = None; macro = ""; face = []; expr = "";
   intensity = 1.; eyes = false; brows = false;
-  hair = "none"; hairline = 0.; teeth = false; tongue = false;
+  hair = "none"; hairline = 0.; brow_width = 1.;
+  lash_length = 1.; teeth = false; tongue = false;
   cavity = false; mouth_open = 0.; jaw_open = 0.;
   gaze_yaw = 0.; gaze_pitch = 0.; units = "";
   pose = "neutral";
@@ -75,6 +78,12 @@ let check c =
       c.pose (String.concat ", " Mpfb.pose_names);
   if not (c.hairline >= -1. && c.hairline <= 1.) then
     err "mpfb_character: hairline %g outside -1..1" c.hairline;
+  if not (c.brow_width >= 0.3 && c.brow_width <= 2.5) then
+    err "mpfb_character: brow_width %g outside 0.3..2.5"
+      c.brow_width;
+  if not (c.lash_length >= 0. && c.lash_length <= 2.) then
+    err "mpfb_character: lash_length %g outside 0..2"
+      c.lash_length;
   if not (c.mouth_open >= 0. && c.mouth_open <= 1.) then
     err "mpfb_character: mouth_open %g outside 0..1" c.mouth_open;
   if not (c.jaw_open >= 0. && c.jaw_open <= 1.) then
@@ -158,7 +167,7 @@ let macro_params c =
 (* Build the mesh; returns (mesh, warnings).  Warnings
    cover clamped face values and missing expression
    detail targets -- surfaced, never hidden. *)
-let build c =
+let build_with_uv c =
   let c = check c in
   let warnings = ref [] in
   let layers = ref [] in
@@ -202,9 +211,10 @@ let build c =
   let gaze_yaw = c.gaze_yaw +. (match c.pose with
                    | "look_left" -> 30. | "look_right" -> -30.
                    | _ -> 0.) in
-  let mesh =
-    Mpfb.face ~scale:c.scale ~at:c.at ~eyes:c.eyes
+  let (mesh, face_uv) =
+    Mpfb.face_with_uv ~scale:c.scale ~at:c.at ~eyes:c.eyes
       ~brows:c.brows ~hair:c.hair ~hairline:c.hairline
+      ~brow_width:c.brow_width ~lash_length:c.lash_length
       ~teeth:c.teeth
       ~tongue:c.tongue ~cavity:c.cavity
       ~mouth_open:c.mouth_open ~jaw_open:jaw
@@ -218,7 +228,11 @@ let build c =
                    (min 4497 (Array.length mesh.Mesh.verts)) in
       let w = Mpfb.head_width ~scale:c.scale ~at:c.at skin in
       Mpfb.apply_pose ~at:c.at ~w ~pose:c.pose mesh in
-  (mesh, List.rev !warnings)
+  ((mesh, face_uv), List.rev !warnings)
+
+let build c =
+  let ((mesh, _), warnings) = build_with_uv c in
+  (mesh, warnings)
 
 (* ---------- JSON save / load ---------- *)
 
@@ -250,8 +264,10 @@ let to_json c =
          (esc c.expr) c.intensity);
   Buffer.add_string b
     (Printf.sprintf
-       ",\"eyes\":%b,\"brows\":%b,\"hair\":\"%s\",\"hairline\":%g"
-       c.eyes c.brows (esc c.hair) c.hairline);
+       ",\"eyes\":%b,\"brows\":%b,\"hair\":\"%s\",\"hairline\":%g,\
+        \"brow_width\":%g,\"lash_length\":%g"
+       c.eyes c.brows (esc c.hair) c.hairline
+       c.brow_width c.lash_length);
   Buffer.add_string b
     (Printf.sprintf
        ",\"teeth\":%b,\"tongue\":%b,\"cavity\":%b,\
@@ -410,6 +426,9 @@ let of_json text =
         | "brows", JBool b -> c := { !c with brows = b }
         | "hair", JStr s -> c := { !c with hair = s }
         | "hairline", JNum x -> c := { !c with hairline = x }
+        | "brow_width", JNum x -> c := { !c with brow_width = x }
+        | "lash_length", JNum x ->
+            c := { !c with lash_length = x }
         | "teeth", JBool b -> c := { !c with teeth = b }
         | "tongue", JBool b -> c := { !c with tongue = b }
         | "cavity", JBool b -> c := { !c with cavity = b }
@@ -426,7 +445,8 @@ let of_json text =
         | "at", JArr [JNum x; JNum y; JNum z] ->
             c := { !c with at = v3 x y z }
         | ("version" | "preset" | "macro" | "face" | "expr"
-          | "intensity" | "eyes" | "brows" | "hair" | "hairline" | "teeth"
+          | "intensity" | "eyes" | "brows" | "hair" | "hairline"
+          | "brow_width" | "lash_length" | "teeth"
           | "tongue" | "cavity" | "mouth_open" | "pose"
           | "jaw_open" | "gaze_yaw" | "gaze_pitch" | "units"
           | "diffuse"
@@ -468,10 +488,11 @@ let catalog_json () =
      \"tongue\",\"cavity\"],\"poses\":[%s],\
      \"expression_units\":[%s],\
      \"articulation\":[\"jaw_open\",\"gaze_yaw\",\"gaze_pitch\"],\
-     \"hairline\":\"-1..1\",\
-     \"uv\":\"makehuman-true-uv (skin face-corner vt, seam-resolved)\",\
-     \"mouth\":\"cc0 helper teeth/tongue + parametric cavity\",\
-     \"rig_weights\":\"cc0 standard-rig skin weights\",\
+     \"hairline\":\"-1..1\",\"brow_width\":\"0.3..2.5\",\
+     \"lash_length\":\"0..2\",\
+     \"uv\":\"skin makehuman-true-uv seam-resolved; assemblies parametric (strand u-across v-along, eyeball spherical + iris disc, teeth/tongue bbox, cavity ring)\",\
+     \"mouth\":\"cc0 helper teeth/tongue + parametric oral cavity (palate/cheek/throat)\",\
+     \"rig_weights\":\"cc0 standard-rig skin weights; jaw/gaze linear-blend skinned\",\
      \"face\":%s}"
     (String.concat ","
        (List.map (fun p ->
@@ -671,14 +692,14 @@ let rig_json c =
     (String.concat "," (List.map bone_json bones))
     (String.concat "," (Array.to_list weights))
 
-(* ---------- OBJ export with true UV ----------
-   Skin faces carry the real MakeHuman face-corner UVs
-   (vt + f v/vt), so a diffuse texture in MPFB layout
-   aligns; assembly faces are plain.  When the
-   character names a diffuse, an mtllib/usemtl pair is
-   emitted and the .mtl written beside the .obj. *)
+(* ---------- OBJ export with UV ----------
+   Every face carries face-corner UVs (vt + f v/vt):
+   skin = real MakeHuman layout, assemblies = their
+   parametric UV.  When the character names a diffuse,
+   an mtllib/usemtl pair is emitted and the .mtl
+   written beside the .obj. *)
 let export_obj path c =
-  let (mesh, warnings) = build c in
+  let ((mesh, face_uv), warnings) = build_with_uv c in
   let oc = open_out path in
   Printf.fprintf oc "# ocbl MPFB character\n";
   (match c.diffuse with
@@ -696,22 +717,15 @@ let export_obj path c =
   Array.iter (fun v ->
     Printf.fprintf oc "v %.6f %.6f %.6f\n" v.x v.y v.z)
     mesh.Mesh.verts;
-  let face_uv = Mpfb.skin_face_uv () in
   List.iter (fun uvs ->
     List.iter (fun (u, v) ->
       Printf.fprintf oc "vt %.6f %.6f\n" u v) uvs) face_uv;
   let vt_base = ref 1 in
-  List.iteri (fun fi f ->
-    if fi < List.length face_uv then begin
-      Printf.fprintf oc "f";
-      List.iteri (fun ci vi ->
-        Printf.fprintf oc " %d/%d" (vi + 1) (!vt_base + ci)) f;
-      Printf.fprintf oc "\n";
-      vt_base := !vt_base + List.length f
-    end else begin
-      Printf.fprintf oc "f";
-      List.iter (fun vi -> Printf.fprintf oc " %d" (vi + 1)) f;
-      Printf.fprintf oc "\n"
-    end) mesh.Mesh.faces;
+  List.iter (fun f ->
+    Printf.fprintf oc "f";
+    List.iteri (fun ci vi ->
+      Printf.fprintf oc " %d/%d" (vi + 1) (!vt_base + ci)) f;
+    Printf.fprintf oc "\n";
+    vt_base := !vt_base + List.length f) mesh.Mesh.faces;
   close_out oc;
   warnings

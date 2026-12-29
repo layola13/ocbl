@@ -4,7 +4,7 @@
 # Save/load: save_character("hero.json", preset=..., ...)
 #            hero = load_character("hero.json")
 # Export:    bob eval --out hero.obj examples/mpfb_character.pipe
-head = mpfb_face(preset="young_asian_female", eyes=1, brows=1, hair="long", hairline=0.3, face="nose.width=0.2,chin.height=0.3", macro="weight=0.4", expr="smile", intensity=0.8, teeth=1, tongue=1, cavity=1, mouth_open=0.4, jaw_open=0.5, gaze_yaw=15, gaze_pitch=5, units="mouth-open=0.3", pose="nod") | mpfb_validate()
+head = mpfb_face(preset="young_asian_female", eyes=1, brows=1, hair="long", hairline=0.3, brow_width=1.2, lash_length=1.2, face="nose.width=0.2,chin.height=0.3", macro="weight=0.4", expr="smile", intensity=0.8, teeth=1, tongue=1, cavity=1, mouth_open=0.4, jaw_open=0.5, gaze_yaw=15, gaze_pitch=5, units="mouth-open=0.3", pose="nod") | mpfb_validate()
 camera((0,-0.55,0.05),(0,0,-0.02),fov=35)
 # Rig: mpfb_rig(path="rig.json", preset="young_asian_female", teeth=1)
-# Diffuse (true MakeHuman UV on skin): add diffuse="skin.png"
+# Diffuse (true MakeHuman UV on skin, parametric UV on assemblies): add diffuse="skin.png"

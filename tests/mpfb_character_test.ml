@@ -184,10 +184,17 @@ let () =
   let (mj, _) = build { cm with jaw_open = 1. } in
   (* chin vertex = lowest front-face vertex when closed;
      track the same vertex (it also swings back) *)
+  (* chin = lowest front vertex carrying jaw weight
+     (rig skinning: weight-0 neck skin must not move) *)
   let chin_i =
     let best = ref 0 and bz = ref infinity in
     Array.iteri (fun i v ->
-      if i < 4497 && v.Math.y < -0.08 && v.Math.z < !bz
+      let wj = if i >= 4497 then 0.
+               else match List.assoc_opt "jaw"
+                            (Mpfb.rig_weights_index i) with
+                    | Some x -> x | None -> 0. in
+      if i < 4497 && wj > 0.3 && v.Math.y < -0.05
+         && v.Math.z < !bz
       then begin bz := v.Math.z; best := i end) mesh_m.Mesh.verts;
     !best in
   let (mclosed, _) = build { cm with mouth_open = 0. } in
@@ -273,8 +280,10 @@ let () =
          String.length l >= String.length p
          && String.sub l 0 (String.length p) = p)
     |> List.length in
-  check "OBJ export vt + f v/vt"
-    (count_prefix "vt " = 4468 * 4
+  check "OBJ export vt + f v/vt (all faces)"
+    (count_prefix "vt "
+     = List.fold_left (fun a f -> a + List.length f) 0
+         mesh_m.Mesh.faces
      && count_prefix "usemtl" = 1);
 
   (* real helper teeth/tongue: jaw separation *)
@@ -378,6 +387,118 @@ let () =
   check "roundtrip hair/hairline"
     (back_h.hair = "long" && back_h.hairline = 0.5);
 
+
+  (* assembly UV: every face carries UV, in 0..1 *)
+  let full = { c with teeth = true; tongue = true;
+               cavity = true; mouth_open = 0.5 } in
+  let ((mf, fuv), _) = build_with_uv full in
+  check "face UV covers every face"
+    (List.length fuv = List.length mf.Mesh.faces
+     && List.for_all2 (fun f uvs ->
+          List.length f = List.length uvs) mf.Mesh.faces fuv);
+  check "assembly UVs inside 0..1"
+    (List.for_all (List.for_all (fun (u, v) ->
+       u >= -1e-9 && u <= 1.000001
+       && v >= -1e-9 && v <= 1.000001)) fuv);
+  (* strand UV convention: some assembly face has
+     u in {0,1} and v spanning a strand segment *)
+  check "strand UV u-across v-along present"
+    (List.exists (fun uvs ->
+       List.exists (fun (u, _) -> u = 0.) uvs
+       && List.exists (fun (u, _) -> u = 1.) uvs
+       && List.exists (fun (_, v) -> v > 0. && v < 1.) uvs)
+       (List.filteri (fun i _ -> i >= 4468) fuv));
+  (* eyeball spherical UV: front pole v=1 exists in
+     assembly UVs, iris centre (0.5,0.5) present *)
+  check "eyeball spherical + iris disc UV"
+    (let asm = List.filteri (fun i _ -> i >= 4468) fuv in
+     List.exists (List.exists (fun (_, v) -> v = 1.)) asm
+     && List.exists (List.exists
+          (fun (u, v) -> u = 0.5 && v = 0.5)) asm);
+
+  (* oral cavity surface: palate above floor, throat
+     behind teeth, floor follows jaw, palate stays *)
+  let cav_only open_ =
+    let (mm, _) = build { default with
+                          preset = Some "young_asian_female";
+                          cavity = true; mouth_open = open_ } in
+    Array.sub mm.Mesh.verts 4497
+      (Array.length mm.Mesh.verts - 4497) in
+  let cav0 = cav_only 0. and cav1 = cav_only 1. in
+  check "cavity ring geometry (8 rings x 28)"
+    (Array.length cav0 = 224);
+  let czmax vs = Array.fold_left (fun a v -> max a v.Math.z)
+                   neg_infinity vs in
+  let czmin vs = Array.fold_left (fun a v -> min a v.Math.z)
+                   infinity vs in
+  let cymax vs = Array.fold_left (fun a v -> max a v.Math.y)
+                   neg_infinity vs in
+  let cymin vs = Array.fold_left (fun a v -> min a v.Math.y)
+                   infinity vs in
+  check "cavity palate above floor, throat behind lips"
+    (czmax cav0 > czmin cav0 +. 0.02
+     && cymax cav0 > cymin cav0 +. 0.05
+     && cymin cav0 > -0.16);
+  check "cavity floor follows jaw, palate stays"
+    (czmin cav1 < czmin cav0 -. 0.005
+     && abs_float (czmax cav1 -. czmax cav0) < 0.002);
+
+  (* rig skinning: weight-0 bit-identical, differential
+     vs analytic falloff bounded, chin drops *)
+  let (mskin0, _) = build { default with
+                            preset = Some "young_asian_female" } in
+  let skin0 = mskin0.Mesh.verts in
+  let w_head = Mpfb.head_width ~scale:0.1 ~at:Math.zero skin0 in
+  let rigged = Mpfb.jaw_skin_rig ~at:Math.zero ~w:w_head
+                 ~jaw:1. skin0 in
+  let analytic = Mpfb.jaw_skin_analytic ~at:Math.zero
+                   ~w:w_head ~jaw:1. skin0 in
+  let w0_identical = ref true and moved = ref 0 in
+  let diff2 = ref 0. in
+  for i = 0 to 4496 do
+    let wj = match List.assoc_opt "jaw"
+                     (Mpfb.rig_weights_index i) with
+             | Some x -> x | None -> 0. in
+    if wj = 0. && rigged.(i) <> skin0.(i) then
+      w0_identical := false;
+    if rigged.(i) <> skin0.(i) then incr moved;
+    let d = Math.len (Math.sub rigged.(i) analytic.(i)) in
+    diff2 := !diff2 +. d *. d
+  done;
+  check "jaw skinning weight-0 bit-identical" !w0_identical;
+  check "jaw skinning moves lower face" (!moved > 100);
+  check "rig vs analytic jaw RMS bounded"
+    (sqrt (!diff2 /. 4497.) < 0.01);
+  (* gaze: lids/lashes (head-weighted) do not follow;
+     eyeball verts move, skin untouched (checked above) *)
+  let (mg0, _) = build { default with
+                         preset = Some "young_asian_female";
+                         eyes = true } in
+  let (mg1, _) = build { default with
+                         preset = Some "young_asian_female";
+                         eyes = true; gaze_yaw = 40. } in
+  check "gaze moves eyeball assembly"
+    (mg0.Mesh.verts <> mg1.Mesh.verts
+     && Array.sub mg0.Mesh.verts 0 4497
+        = Array.sub mg1.Mesh.verts 0 4497);
+
+  (* brow strands + lashes params *)
+  let (mb1, _) = build { c with brow_width = 0.5 } in
+  let (mb2, _) = build { c with brow_width = 2. } in
+  check "brow_width changes brow geometry"
+    (mb1.Mesh.verts <> mb2.Mesh.verts);
+  check "brow_width out of range loud"
+    (raises (fun () -> build { c with brow_width = 5. }));
+  let (ml0, _) = build { c with lash_length = 0. } in
+  let (ml2, _) = build { c with lash_length = 2. } in
+  check "lash_length adds/changes lash geometry"
+    (Array.length ml2.Mesh.verts > Array.length ml0.Mesh.verts);
+  check "lash_length out of range loud"
+    (raises (fun () -> build { c with lash_length = 3. }));
+  save path { c with brow_width = 1.7; lash_length = 0.5 };
+  let back_b = load path in
+  check "roundtrip brow_width/lash_length"
+    (back_b.brow_width = 1.7 && back_b.lash_length = 0.5);
 
   if !failures > 0 then begin
     Printf.printf "%d FAILURES\n" !failures; exit 1

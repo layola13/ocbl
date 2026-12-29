@@ -2011,7 +2011,8 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "hair"; "teeth"; "tongue"; "cavity"; "mouth_open"; "pose";
       "jaw_open"; "gaze_yaw"; "gaze_pitch"; "units";
       "face"; "macro"; "expr"; "intensity"; "diffuse";
-      "roughness"; "center"; "hairline"]);
+      "roughness"; "center"; "hairline"; "brow_width";
+      "lash_length"]);
     ("mpfb_rig", [], ["path"; "scale"; "at"; "preset"; "eyes";
       "brows"; "hair"; "teeth"; "tongue"; "cavity";
       "mouth_open"; "jaw_open"; "gaze_yaw"; "gaze_pitch";
@@ -2023,7 +2024,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "mouth_open"; "pose"; "jaw_open"; "gaze_yaw";
       "gaze_pitch"; "units"; "face"; "macro"; "expr";
       "intensity"; "diffuse"; "roughness"; "scale"; "at";
-      "hairline"]);
+      "hairline"; "brow_width"; "lash_length"]);
     ("load_character", [s "path"], ["path"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
@@ -3542,13 +3543,15 @@ and mpfb_character_of_kwargs kwargs =
     pose = (match str "pose" with Some s -> s | None -> "neutral");
     hair = (match str "hair" with Some s -> s | None -> "none");
     hairline = kwnum kwargs "hairline" 0.;
+    brow_width = kwnum kwargs "brow_width" 1.;
+    lash_length = kwnum kwargs "lash_length" 1.;
     diffuse = str "diffuse";
     roughness = kwnum kwargs "roughness" 0.6;
     scale = kwnum kwargs "scale" 0.1;
     at = Math.v3 ax ay az }
 and mpfb_part p (c : Mpfb_character.character) kwargs =
-  let (mesh, warnings) =
-    try Mpfb_character.build c
+  let ((mesh, face_uv_list), warnings) =
+    try Mpfb_character.build_with_uv c
     with Invalid_argument e ->
       failwith (pos_str !call_at ^ ": " ^ e) in
   List.iter (fun w -> Printf.eprintf "warning: %s\n%!" w) warnings;
@@ -3557,11 +3560,12 @@ and mpfb_part p (c : Mpfb_character.character) kwargs =
   | None -> VPart part
   | Some path ->
       (* diffuse slot: TRUE MakeHuman UVs on the skin
-         faces (face-corner vt, seam-resolved), so an
-         MPFB-layout diffuse aligns; assembly faces fall
-         back to the cylindrical head unwrap.  Skin
-         material settings match texture(). *)
-      let face_uv = Array.of_list (Mpfb.skin_face_uv ()) in
+         faces (face-corner vt, seam-resolved) and
+         parametric UV on every assembly face, so an
+         MPFB-layout diffuse aligns on the skin and
+         assemblies carry their own UV.  Skin material
+         settings match texture(). *)
+      let face_uv = Array.of_list face_uv_list in
       let soup = ref [] in
       List.iteri (fun fi face ->
         match face with
@@ -3584,7 +3588,7 @@ and mpfb_part p (c : Mpfb_character.character) kwargs =
                         go 0 face in
                       List.map (fun i ->
                         List.nth face_uv.(fi) (pos_of i)) idx
-                    else List.map (head_uv kwargs) pts in
+                    else List.map (fun _ -> (0.5, 0.5)) pts in
                   List.iter (fun (x, y, z) ->
                     soup := Math.v3 x y z :: !soup) pts;
                   List.iter (fun (u, v) ->
