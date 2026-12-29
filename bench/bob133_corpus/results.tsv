@@ -181,62 +181,62 @@ case	99_bevel_rim_wide.pipe	SAME
 case	edge_cells.pipe	SAME	
 case	grid_order.pipe	SAME	
 case	spaced_tools.pipe	SAME	
-test	test_3mf.py	SAME	2.1s
-test	test_anim.py	SAME	17.5s
-test	test_assert.py	SAME	5.5s
-test	test_batch.py	DIFF	exit 1: 167/182 identical, mismatch 48/52/53 only (8m15s under parallel load)
-test	test_blend.py	SAME	31.8s
-test	test_buildings.py	DIFF	exit 1 8.6s: Ran 9 tests in 8.481s |  | FAILED (failures=1)
+test	test_3mf.py	SAME	2.3s
+test	test_anim.py	SAME	19.6s
+test	test_assert.py	SAME	6.0s
+test	test_batch.py	DIFF	timeout 240s
+test	test_blend.py	SAME	34.1s
+test	test_buildings.py	DIFF	exit 1 8.5s: Ran 9 tests in 8.362s |  | FAILED (failures=1)
 test	test_cad_inspect.py	SKIP	env: needs OCP (OpenCascade) + tools/bob_cad.py, neither present
-test	test_chains.py	SAME	14.0s
+test	test_chains.py	SAME	14.2s
 test	test_check_glb.py	SAME	0.1s
-test	test_closed_sweep.py	SAME	2.2s
-test	test_contact.py	SAME	1.1s
-test	test_convex_bevel.py	SAME	re-verified OK 2026-12-29 F+G integration (dot fixes)
-test	test_decimate.py	SAME	re-verified OK 2026-12-29 F+G integration (dot fixes)
-test	test_default_look.py	SAME	3.0s
+test	test_closed_sweep.py	SAME	2.1s
+test	test_contact.py	SAME	1.3s
+test	test_convex_bevel.py	SAME	1.8s
+test	test_decimate.py	SAME	20.5s
+test	test_default_look.py	SAME	3.6s
 test	test_deform_more.py	SAME	12.5s
-test	test_dense_cuts.py	SAME	37.7s
+test	test_dense_cuts.py	SAME	39.4s
 test	test_draw.py	SAME	0.4s
 test	test_empty_glb.py	SAME	0.3s
-test	test_empty_render.py	SAME	6.7s
-test	test_even_faces.py	SAME	re-verified OK 2026-12-29 F+G integration (dot fixes)
-test	test_fast.py	DIFF	exit 1 3.1s: Ran 5 tests in 2.931s |  | FAILED (failures=1)
-test	test_fbx.py	DIFF	exit 1 2.4s: Ran 24 tests in 2.337s |  | FAILED (failures=5)
-test	test_film.py	DIFF	exit 1 4.8s: Ran 2 tests in 4.744s |  | FAILED (failures=1)
-test	test_first_guesses.py	SAME	2.3s
-test	test_first_try.py	SAME	re-verified OK 2026-12-29 segment C integration (thread/untangle/drop_dust)
-test	test_flush_cut.py	SAME	20.9s
-test	test_formats.py	SAME	1.2s
-test	test_fur.py	SAME	19.4s
+test	test_empty_render.py	SAME	6.8s
+test	test_even_faces.py	SAME	1.8s
+test	test_fast.py	DIFF	exit 1 2.3s: Ran 5 tests in 2.212s |  | FAILED (failures=1)
+test	test_fbx.py	SAME	2.5s
+test	test_film.py	SAME	7.4s
+test	test_first_guesses.py	SAME	2.6s
+test	test_first_try.py	SAME	11.8s
+test	test_flush_cut.py	SAME	21.9s
+test	test_formats.py	SAME	1.5s
+test	test_fur.py	SAME	20.4s
 test	test_fuzz_retry.py	SKIP	env: imports upstream bench/fuzz.py harness, not imported
 test	test_gear_bore.py	SAME	1.0s
 test	test_glb_instances.py	SAME	0.4s
 test	test_glb_material_dedupe.py	SAME	0.3s
-test	test_inset.py	SAME	2.5s
+test	test_inset.py	SAME	2.6s
 test	test_inspect_json.py	SAME	1.1s
 test	test_live.py	SKIP	feature: tools/live live-preview not copied yet
 test	test_material_colors.py	SAME	0.9s
-test	test_merge.py	SAME	1.6s
-test	test_non_ascii.py	SAME	2.2s
-test	test_obj_uv.py	SAME	23.9s
-test	test_output_format.py	SAME	1.1s
-test	test_photo.py	SAME	11.3s
-test	test_photo_maps.py	SAME	4.2s
-test	test_pivot.py	SAME	0.8s
-test	test_read.py	SAME	20.5s
+test	test_merge.py	SAME	2.1s
+test	test_non_ascii.py	SAME	2.3s
+test	test_obj_uv.py	SAME	24.6s
+test	test_output_format.py	SAME	1.2s
+test	test_photo.py	SAME	13.0s
+test	test_photo_maps.py	SAME	4.6s
+test	test_pivot.py	SAME	1.6s
+test	test_read.py	SAME	21.7s
 test	test_remesh.py	SAME	2.3s
-test	test_rig.py	SAME	14.4s
+test	test_rig.py	SAME	14.6s
 test	test_section.py	SAME	1.1s
-test	test_shaders.py	SAME	1.1s
-test	test_sharp_rims.py	SAME	0.4s
-test	test_shell_points.py	SAME	1.5s
-test	test_sketch.py	SAME	18.1s
-test	test_step.py	SAME	0.6s
-test	test_stick.py	SAME	2.7s
-test	test_unwrap.py	SAME	3.5s
-test	test_version_help.py	SAME	0.4s
-test	test_vertex_colors.py	SAME	2.1s
-test	test_visibility.py	SAME	0.8s
+test	test_shaders.py	SAME	1.3s
+test	test_sharp_rims.py	SAME	0.6s
+test	test_shell_points.py	DIFF	exit 1 1.5s: Ran 10 tests in 1.422s |  | FAILED (failures=2)
+test	test_sketch.py	SAME	18.6s
+test	test_step.py	SAME	0.7s
+test	test_stick.py	SAME	2.8s
+test	test_unwrap.py	SAME	3.4s
+test	test_version_help.py	SAME	0.3s
+test	test_vertex_colors.py	SAME	2.2s
+test	test_visibility.py	SAME	1.0s
 test	test_walk.py	SKIP	feature: tools/metal not copied yet
-test	test_weather.py	SAME	9.7s
+test	test_weather.py	SAME	10.7s

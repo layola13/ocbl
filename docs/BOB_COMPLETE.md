@@ -84,7 +84,7 @@ Bob is MIT; copied Python/text files are verbatim upstream.
    matches upstream export.rt.
 4. Parallel texture/model load + texture cache; motion-blur
    keep-across-moments (perf, semantics same).
-5. FBX fur shape-follow (also bench test_fbx, segment D).
+5. ~~FBX fur shape-follow~~ done segment D (test_fbx OK).
 6. GPU/Metal/OptiX/native/strip: upstream build.py files
    compile upstream .rt/Rust sources we do not have; copying
    build scripts alone would be a placeholder, so not copied.
@@ -107,3 +107,12 @@ Segment C be4a054 integrated onto 9a60498 (conflicts resolved by
 upstream semantics, see bench RESULT). Bench name-set now
 229/236 = 97.0%; remaining DIFF 5: test_batch, test_buildings,
 test_fast, test_fbx, test_film (segment D).
+
+## Segment D integration (2026-12-29)
+
+Segment D f8120d9 integrated onto 5a30240. test_fbx and
+test_film green; item 5 (FBX fur shape-follow) done.
+Bench name-set now 230/236 = 97.5%; remaining DIFF 4:
+test_batch (300s internal timeout under load, D's 200/200
+not reproduced here), test_buildings 1F, test_fast 1F,
+test_shell_points 2F (pre-D red, verified on 5a30240).

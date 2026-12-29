@@ -122,3 +122,22 @@ test_fast 1F, test_fbx 5F, test_film 1F;
 tests/run_tests.sh TESTS_OK.
 Name-set: cases 179/0/3, tests 50/5/4, combined SAME 229,
 rate 229/236 = 97.0%.
+
+## Segment D integration (2026-12-29)
+
+D f8120d9 (3 commits: render trio fast/film/grime, fbx fur
+follow, batch flag reset) cherry-picked onto 5a30240; one
+comment-only conflict in src/render.ml (grime order note) taken
+from D. Rebuilt ./bob (1m44s). Full corpus re-run: cases
+179 SAME/0 DIFF/3 SKIP, tests 51 SAME/4 DIFF/4 SKIP.
+test_fbx OK (24 tests), test_film OK (2 tests) — both new
+green. Remaining DIFF: test_batch (runner 240s timeout;
+standalone original re-run twice hit its internal 300s
+subprocess timeout under load ~3-4, segment D's 200/200 not
+reproduced on this machine/load — counted DIFF),
+test_buildings 1F (grime dark share 0.61477 vs 0.61488),
+test_fast 1F (close_to_traced_picture), test_shell_points 2F
+(verified also red on pre-D 5a30240 binary: not a D
+regression, earlier SAME not reproduced).
+tests/run_tests.sh TESTS_OK.
+Name-set: combined SAME 230, rate 230/236 = 97.5%.
