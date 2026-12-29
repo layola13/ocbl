@@ -5860,6 +5860,7 @@ and bone_spec_of_value v =
       let tail = match rest with _ :: t :: _ -> pt t | _ -> None in
       let parent = match rest with
         | _ :: _ :: VStr u :: _ -> if u = "" then None else Some u
+        | _ :: _ :: VNum 0. :: _ -> None
         | _ :: _ :: _ :: _ -> Some "not a parent"
         | _ -> None in
       let socket = match rest with
@@ -17717,10 +17718,14 @@ let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
             let parent_head =
               if bone.Rig.up < n then (Rig.get rig bone.Rig.up).Rig.head
               else Math.zero in
+            (* named clips rest at identity, as the channel
+               home below; unnamed rest is the first pose *)
             let (x,y,z) = yupv (Math.sub
-              (Math.add bone.Rig.head bone.Rig.mv) parent_head) in
-            let q = if half then Rig.Quat.half bone.Rig.q
-                    else bone.Rig.q in
+              (if named then bone.Rig.head
+               else Math.add bone.Rig.head bone.Rig.mv)
+              parent_head) in
+            let q0 = if named then Rig.Quat.one else bone.Rig.q in
+            let q = if half then Rig.Quat.half q0 else q0 in
             let cs = if half then [] else children_of i in
             Printf.sprintf
               "{\"name\":%s,\"translation\":[%s,%s,%s],\"rotation\":[%s,%s,%s,%s]%s}"

@@ -210,7 +210,7 @@ heap/kernel formal proofs (.antt), skills/bob.
 | tools/blender/bob_import.py | — | missing: Blender importer addon |
 | tools/fbx/* (bob-fbx) | src/fbx.ml (own) | partial: fur blend-shape follow missing |
 | tools/gpu, metal, optix, native, strip, reel, text, bob_cad.py, install.sh/ps1 | — | missing: GPU/Metal/OptiX renderers, native host, binary stripper, reel, installers |
-| bench/cases (182) + test_*.py (59) + fuzz.py/tokens.py | bench/bob133_corpus (imported 2026-12-29, sha-verified) + own probes | differential set live: cases 179 SAME/0 DIFF/3 SKIP, tests 13/42/4, combined 192/236 = 81.4% excl env-SKIP; fuzz.py/tokens.py harness not imported |
+| bench/cases (182) + test_*.py (59) + fuzz.py/tokens.py | bench/bob133_corpus (imported 2026-12-29, sha-verified) + own probes | differential set live: cases 179 SAME/0 DIFF/3 SKIP, tests 46/9/4, combined 225/236 = 95.3% excl env-SKIP; fuzz.py/tokens.py harness not imported |
 | examples 42 .pipe | examples 21 + bench pipes | partial: 23 SAME / 19 DIFF at 1.3.2 oracle |
 | docs (FAQ/FBX/3d-printing/STEP) + README | README + docs/ own | partial |
 | heap/ + kernel/ .antt proofs | — | missing: formal heap/kernel proofs (structure only; no runtime semantics) |
@@ -234,7 +234,8 @@ heap/kernel formal proofs (.antt), skills/bob.
    done 2026-12-29 (verbatim MIT copy, probe 22/22).
 2. ~~bench corpus import~~ done 2026-12-29: bench/bob133_corpus,
    182 cases + 59 tests, name-set accounting in RESULT.md there;
-   honest bench-surface rate 192/236 = 81.4% (see below).
+   honest bench-surface rate 225/236 = 95.3% after test-fix
+   segments A+B (see below).
 3. Density residuals: 19 DIFF examples by family
    (remesh/smooth, bevel_fill_short, plate thread_edges).
 4. Anim/rig export completion: channels, skin/bind, thinning,
@@ -261,16 +262,19 @@ bench/bob133_corpus/RESULT.md + results.tsv.
 - cases: 179 SAME / 0 DIFF / 3 SKIP (sculta-kind, no Sculta;
   full re-run 2026-12-29 after merging alias/positional +
   silent-accept and group/watertight/alpha/crash fix segments).
-- tests: 13 SAME / 42 DIFF / 4 SKIP (2 env: OCP, fuzz harness;
+- tests: 46 SAME / 9 DIFF / 4 SKIP (2 env: OCP, fuzz harness;
   2 feature: tools/live, tools/metal not copied).
-- Combined honest rate 192/236 = 81.4% excluding env-SKIP
-  (feature-SKIP in denominator); cases 100% of runnable, tests 22.8%
-  file-level.  This is the measured bench-surface rate, replacing
-  the ~70% estimate for that surface; whole-tree copy is lower
-  (tools/docs/proofs gaps above).
+- Combined honest rate 225/236 = 95.3% excluding env-SKIP
+  (feature-SKIP in denominator); cases 100% of runnable, tests 80.7%
+  file-level.  This is the measured bench-surface rate; whole-tree
+  copy is lower (tools/docs/proofs gaps above).
 - Case DIFF families all fixed 2026-12-29 (alias/positional +
   silent-accept segment, 25 cases; group/watertight/alpha/crash
-  segment, 13 cases; merged and full cases re-run 179/0/3).
-  Remaining DIFF is the 42 test files (file-level; see RESULT.md
-  for the full name set), incl. test_batch timeout 240s.  These
-  feed follow-up 3 onward (density/anim/FBX/MCP families).
+  segment, 13 cases).  Test DIFF 42 -> 9 by parallel test-fix
+  segments A (12/21) + B (21/21) integrated 2026-12-29, full
+  name-set re-run, no SAME regression.  Remaining 9 DIFF tests:
+  batch (15/182 batch-vs-single, state cross-talk), buildings
+  (grime strength), convex_bevel (deep revolve bevel), decimate
+  (bound skinning gap), even_faces (planar re-triangulation),
+  fast + film (render quality), fbx (fur follow), first_try
+  (thread+cyl boolean watertight).  These feed follow-up 3 onward.

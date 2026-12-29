@@ -12,94 +12,49 @@ test verdict is file-level (one sub-failure = DIFF).
 
 ## Counts (name-set)
 
-Update 2026-12-29 (integration segment): the alias/positional +
-silent-accept fixes (25 cases) and the parallel group/watertight/
-alpha/crash fixes (13 cases: 130-133, 179/180/181, 23, 47/48/49,
-21, 31) are merged; all 182 cases re-run in full against the
-merged binary: 179 SAME / 0 DIFF / 3 SKIP, no SAME regression.
-Test rows below are from the previous full tests run (not re-run
-this segment).
+Update 2026-12-29 (test-fix segments A+B integrated): segment A
+fixed 12 of its 21 test files, segment B all 21 (inset already
+green at segment base); integration conflicts in blender_common.ml
+(apply_pipe color vs pose/bind-warn, decimate bound path, material
+extras/textures) and src/read.ml (unicode name decode) resolved
+keeping both sides; two integration regressions found by the full
+name-set re-run and fixed (skeleton parent=0 is root; named-clip
+joint nodes rest at identity).  Full re-run, all 182 cases + 59
+tests against the merged binary; no SAME name regressed vs the
+previous full run (31 test names DIFF->SAME, 0 SAME->DIFF).
+tests/run_tests.sh: TESTS_OK.
 
 | set | SAME | DIFF | SKIP | total |
 |---|---|---|---|---|
 | cases | 179 | 0 | 3 | 182 |
-| tests | 13 | 42 | 4 | 59 |
-| combined | 192 | 42 | 7 | 241 |
+| tests | 46 | 9 | 4 | 59 |
+| combined | 225 | 9 | 7 | 241 |
 
-Honest rate: SAME / (total - env-SKIP) = 192/236 = **81.4%**
+Honest rate: SAME / (total - env-SKIP) = 225/236 = **95.3%**
 (env-SKIP = 3 sculta-kind cases + test_cad_inspect + test_fuzz_retry;
 feature-SKIP test_live/test_walk stay in the denominator).
-Cases alone 179/179 = 100% (excl. 3 sculta SKIP); tests alone 13/57 = 22.8% (file-level).
-This replaces the earlier ~70% whole-copy estimate for the bench
-surface; it is not a whole-tree percentage (tools/docs/proofs still
-missing per docs/BOB_UPSTREAM.md).
+Cases alone 179/179 = 100% (excl. 3 sculta SKIP); tests alone
+46/57 = 80.7% (file-level).
+This is the bench-surface rate; it is not a whole-tree percentage
+(tools/docs/proofs still missing per docs/BOB_UPSTREAM.md).
 
-## DIFF cases (13)
+## DIFF tests (9)
 
-- `130_group_nested.pipe` — centre at 6,-0,1 (Z up)
-- `131_group_inst.pipe` — crate_1 is under the scene
-- `132_group_prefix.pipe` — leaf2_0 is under the scene
-- `133_group_pivot_inherit.pipe` — centre at 3,1,0.5 (Z up)
-- `179_cuts_corner_of_two_faces.pipe` — wt b: watertight=False nm=1 b=0
-- `180_cuts_leave_tiny_triangle.pipe` — wt p: watertight=False nm=0 b=14
-- `181_cuts_short_edge_of_four_faces.pipe` — wt p: watertight=False nm=0 b=4; wt q: watertight=False nm=0 b=8
-- `21_segs_out_of_range.pipe` — crash: exit -6: 
-- `23_sphere_torus_rings.pipe` — wt d: watertight=False nm=8 b=0
-- `31_inspect_bad_obj.pipe` — exit 2: Fatal error: exception Invalid_argument("index out of bounds")
-- `47_render_alpha_passthrough.pipe` — luma 0..180 want 240..255
-- `48_render_alpha_zero_emit.pipe` — luma 255..255 want 0..0
-- `49_render_alpha_light_mis.pipe` — luma 249..255 want 150..180
+- `test_batch.py` — timeout 240s in harness; segment A full run 3m22s: 167/182 batch-vs-single agree, 15 disagree (bevel-intersect family, batch state/cache cross-talk suspected); not env-SKIP
+- `test_buildings.py` — 1 sub-assertion: windows wall grime=1 vs 0 dark-pixel share ~unchanged (0.61477 vs 0.61488); grime active but strength/distribution differs
+- `test_convex_bevel.py` — 1F: revolve bevel(all,0.3) volume 5.444 vs want 5.1684; deep bevel on revolve fan caps
+- `test_decimate.py` — 1F: bound skinning gap 0.050 vs <2e-6 after decimate (weight top4 truncation/blend differs)
+- `test_even_faces.py` — 5F+2E: GLB planar face re-triangulation / coplanar merge / collinear-point removal not done
+- `test_fast.py` — 1F: --fast vs traced RMS 40.7 vs <16; render quality
+- `test_fbx.py` — 5F: fur shape follow (known residual)
+- `test_film.py` — 1F: film 8 samples quality 1.751 vs <1.65; render quality
+- `test_first_try.py` — 1F: nut thread+cyl union boolean not watertight (genus); deep boolean
 
 ## SKIP cases (3)
 
 - `37_bevel_concave_fill.pipe` — expectation is agreement with Sculta engine; no Sculta here
 - `47_bevel_short_neighbour.pipe` — expectation is agreement with Sculta engine; no Sculta here
 - `48_bevel_no_loose_sliver.pipe` — expectation is agreement with Sculta engine; no Sculta here
-
-## DIFF tests (42)
-
-- `test_3mf.py` — exit 1 1.9s: Ran 17 tests in 1.804s |  | FAILED (failures=4)
-- `test_anim.py` — exit 1 38.8s: Ran 39 tests in 38.626s |  | FAILED (failures=5, errors=1)
-- `test_assert.py` — exit 1 5.1s: FAIL seed 38: 0.00909533796900262, not 0.000000 | FAIL seed 39: 0.013179591400664731, not 0.000000 | 56 failed
-- `test_batch.py` — timeout 240s
-- `test_blend.py` — exit 1 4.6s:     p, w = j["parts"]["a"], want(*signs, r) |            ~^^^^^^^^^ | KeyError: 'parts'
-- `test_buildings.py` — exit 1 5.2s (rerun with examples/buildings.pipe imported): Ran 9 tests, FAILED (failures=1, errors=1)
-- `test_chains.py` — exit 1 22.0s: Ran 8 tests in 21.913s |  | FAILED (failures=1)
-- `test_closed_sweep.py` — exit 1 1.8s: Ran 5 tests in 1.632s |  | FAILED (failures=23)
-- `test_convex_bevel.py` — exit 1 2.1s: Ran 7 tests in 1.999s |  | FAILED (failures=4)
-- `test_decimate.py` — exit 1 20.7s: Ran 12 tests in 20.549s |  | FAILED (failures=11, errors=1, skipped=1)
-- `test_default_look.py` — exit 1 3.5s: Ran 7 tests in 3.344s |  | FAILED (failures=3)
-- `test_deform_more.py` — exit 1 11.7s: FAIL decal_anchor("label", size=(1,1)): {'ok': False, 'error': "line 1 col 18: unknown function 'decal_anchor' (see `bob spec`)"} | FAIL intent("open"): {'ok': False, 'error': "line 1 col 18: unknown function 'intent'; did you mean 'inset'?"} | 64 failed
-- `test_draw.py` — exit 1 0.5s: Ran 4 tests in 0.328s |  | FAILED (failures=1)
-- `test_empty_render.py` — exit 1 6.6s: Ran 6 tests in 6.491s |  | FAILED (failures=1)
-- `test_even_faces.py` — exit 1 2.1s: Ran 7 tests in 1.987s |  | FAILED (failures=5, errors=2)
-- `test_fast.py` — exit 1 2.8s: Ran 5 tests in 2.648s |  | FAILED (failures=2)
-- `test_fbx.py` — exit 1 2.5s: Ran 24 tests in 2.407s |  | FAILED (failures=5)
-- `test_film.py` — exit 1 5.3s: Ran 2 tests in 5.187s |  | FAILED (failures=1)
-- `test_first_guesses.py` — exit 1 1.9s: Ran 5 tests in 1.787s |  | FAILED (failures=2)
-- `test_first_try.py` — exit 1 3.7s: Ran 21 tests in 3.580s |  | FAILED (failures=12)
-- `test_formats.py` — exit 1 0.6s: Ran 11 tests in 0.483s |  | FAILED (failures=11)
-- `test_fur.py` — exit 1 19.9s: Ran 12 tests in 19.849s |  | FAILED (failures=1)
-- `test_inset.py` — exit 1 2.7s: Ran 7 tests in 2.610s |  | FAILED (failures=2, errors=1)
-- `test_inspect_json.py` — exit 1 0.8s: Ran 5 tests in 0.735s |  | FAILED (failures=5)
-- `test_material_colors.py` — exit 1 0.7s: Ran 4 tests in 0.642s |  | FAILED (failures=3)
-- `test_merge.py` — exit 1 1.2s: FAILED (failures=6) | /tmp/tmp06efj5fk/b.glb: 6 parts in one mesh, atlas 64x64 | left on their own: p (boxed picture, unwrap() it), q (boxed picture, unwrap() it), r (boxed picture, unwrap() it), s (boxed picture, unwrap() it)
-- `test_non_ascii.py` — exit 1 2.1s: Ran 9 tests in 2.017s |  | FAILED (failures=1)
-- `test_obj_uv.py` — exit 1 22.6s: Ran 24 tests in 22.509s |  | FAILED (failures=7, errors=1)
-- `test_output_format.py` — exit 1 1.1s: Ran 8 tests in 0.996s |  | FAILED (failures=8)
-- `test_photo.py` — exit 1 12.6s: Ran 7 tests in 12.511s |  | FAILED (failures=1)
-- `test_photo_maps.py` — exit 1 3.8s: Ran 14 tests in 3.701s |  | FAILED (failures=2)
-- `test_pivot.py` — exit 1 0.7s: Ran 10 tests in 0.654s |  | FAILED (failures=10)
-- `test_read.py` — exit 1 2.3s: Ran 15 tests in 2.211s |  | FAILED (failures=7, errors=1)
-- `test_remesh.py` — exit 1 2.0s: Ran 8 tests in 1.936s |  | FAILED (failures=2, skipped=1)
-- `test_rig.py` — exit 1 10.3s: Ran 21 tests in 10.217s |  | FAILED (failures=17, errors=4)
-- `test_section.py` — exit 1 1.0s: Ran 9 tests in 0.886s |  | FAILED (failures=3)
-- `test_sharp_rims.py` — exit 1 0.4s: Ran 5 tests in 0.297s |  | FAILED (failures=2, skipped=1)
-- `test_sketch.py` — exit 1 18.0s: FAIL (([(4, 0), (1.8704694055762008, 2.3454944474040893), (-0.89008373582525735, 3.8997116487272945), (-0.90096886790241903, 0.43388373911755823), (-1.8019377358048383, -0.86776747823511602), (-0.44504186791262917, -1.9498558243636472), (2.4939592074349335, -3.1273259298721197)]) | cut2d([(4, 0), (1
-- `test_step.py` — exit 1 1.5s: Ran 6 tests in 1.406s |  | FAILED (failures=1)
-- `test_unwrap.py` — exit 1 8.5s: Ran 28 tests in 8.440s |  | FAILED (failures=1)
-- `test_version_help.py` — exit 1 0.6s: Ran 7 tests in 0.526s |  | FAILED (failures=7, errors=1)
-- `test_weather.py` — exit 1 10.3s: Ran 11 tests in 10.154s |  | FAILED (failures=3)
 
 ## SKIP tests (4)
 
@@ -108,11 +63,9 @@ missing per docs/BOB_UPSTREAM.md).
 - `test_live.py` — feature: tools/live live-preview not copied yet
 - `test_walk.py` — feature: tools/metal not copied yet
 
-102_gear.pipe, 107_thread.pipe, 111_warped_quad_split.pipe, 113_sculta_keyword_aliases.pipe, 114_lone_part_is_result.pipe, 134_group_no_part.pipe, 162_nurbs.pipe, 164_inset_faces.pipe, 24_tube_mitre.pipe, 44_render_unknown_view.pipe, 45_render_unknown_tonemap.pipe, 46_render_huge_spp.pipe, 54_expr_deep_parens.pipe, 55_expr_deep_chain.pipe, 70_sculta_sweep.pipe, 71_sculta_loft.pipe, 72_sculta_sheet.pipe, 76_positional_segs.pipe, 78_extrude_crossing.pipe, 79_revolve_closed_ring.pipe, 81_unknown_name.pipe, 89_inst_bad_scale.pipe, 90_deform.pipe, 95_revolve_closed.pipe, 97_sheet_closed.pipe
+## SAME tests (46)
 
-## SAME tests (13)
-
-test_check_glb.py, test_contact.py, test_dense_cuts.py, test_empty_glb.py, test_flush_cut.py, test_gear_bore.py, test_glb_instances.py, test_glb_material_dedupe.py, test_shaders.py, test_shell_points.py, test_stick.py, test_vertex_colors.py, test_visibility.py
+test_3mf.py, test_anim.py, test_assert.py, test_blend.py, test_chains.py, test_check_glb.py, test_closed_sweep.py, test_contact.py, test_default_look.py, test_deform_more.py, test_dense_cuts.py, test_draw.py, test_empty_glb.py, test_empty_render.py, test_first_guesses.py, test_flush_cut.py, test_formats.py, test_fur.py, test_gear_bore.py, test_glb_instances.py, test_glb_material_dedupe.py, test_inset.py, test_inspect_json.py, test_material_colors.py, test_merge.py, test_non_ascii.py, test_obj_uv.py, test_output_format.py, test_photo.py, test_photo_maps.py, test_pivot.py, test_read.py, test_remesh.py, test_rig.py, test_section.py, test_shaders.py, test_sharp_rims.py, test_shell_points.py, test_sketch.py, test_step.py, test_stick.py, test_unwrap.py, test_version_help.py, test_vertex_colors.py, test_visibility.py, test_weather.py
 
 ## SAME cases (179)
 
