@@ -49,6 +49,12 @@ type part = { sdf : sdf; color : vec (* linear, as upstream Material.color *);
                  snow/lit, fx=(round_fx,wear,dirt), fin 0 unsaid
                  1 none 2 solid 3 cloth, rough_var/aniso/brush/vary/edge *)
               coat : bool;
+              (* strand roots of a coat part, for FBX shape
+                 following (upstream fbx_shape Root): each run
+                 of tube vertices from [first] on grows on
+                 shaded triangle [triangle] at barycentric
+                 (u, v); empty on ordinary parts *)
+              coat_roots : (int * int * float * float) list;
               snow : float; lit : float; fin : int; fin_k : float;
               wear : float; dirt : float; round_fx : float;
               rough_var : float; aniso : float; brush : int;
@@ -105,7 +111,8 @@ let default_ground_part : part =
     shader_scale = (-4.); bump = 0.; ior = 1.45; depth = 0.;
     clearcoat = 0.; sheen = 0.; sss = 0.;
     sss_radius = (0.003,0.0015,0.001); sss_color = (0.,0.,0.);
-    fur = None; coat = false; snow = 0.; lit = 0.; fin = 0; fin_k = 0.;
+    fur = None; coat = false; coat_roots = [];
+    snow = 0.; lit = 0.; fin = 0; fin_k = 0.;
     wear = 0.; dirt = 0.; round_fx = 0.; rough_var = 0.;
     aniso = 0.; brush = 0; vary = (-1.); edge = (0.,0.,0.);
     tpos = (0.,0.,0.); trot = (0.,0.,0.); tscale = (1.,1.,1.);
@@ -3293,7 +3300,7 @@ and mk_part sdf = VPart { sdf; color=(0.8,0.8,0.8); mat_name="default";
                           color2=(0.1,0.1,0.1); shader=""; shader_scale=(-4.); bump=0.;
                           ior=1.45; depth=0.; clearcoat=0.; sheen=0.; sss=0.;
                           sss_radius=(0.003,0.0015,0.001); sss_color=(0.,0.,0.);
-                          fur=None; coat=false;
+                          fur=None; coat=false; coat_roots=[];
                           snow=0.; lit=0.; fin=0; fin_k=0.; wear=0.; dirt=0.;
                           round_fx=0.; rough_var=0.; aniso=0.; brush=0;
                           vary=(-1.); edge=(0.,0.,0.);
@@ -9548,7 +9555,8 @@ and apply_pipe op v (args, kwargs) : value =
                  alpha=1.; color2=(0.1,0.1,0.1); shader=""; shader_scale=(-4.); bump=0.;
                           ior=1.45; depth=0.; clearcoat=0.; sheen=0.; sss=0.;
                           sss_radius=(0.003,0.0015,0.001); sss_color=(0.,0.,0.);
-                          fur=None; coat=false; snow=0.; lit=0.; fin=0; fin_k=0.; wear=0.;
+                          fur=None; coat=false; coat_roots=[];
+                          snow=0.; lit=0.; fin=0; fin_k=0.; wear=0.;
                           dirt=0.; round_fx=0.; rough_var=0.; aniso=0.; brush=0;
                           vary=(-1.); edge=(0.,0.,0.);
                  tpos=(0.,0.,0.); trot=(0.,0.,0.); tscale=(1.,1.,1.);
@@ -16032,6 +16040,7 @@ let coat_tubes name p rest_mesh hair looks bind =
   let total = ref 0 in
   let parts = Array.to_list (Array.mapi (fun k look ->
     let verts = ref [] and from = ref [] and faces = ref [] in
+    let roots = ref [] in
     let nverts = ref 0 and nfrom = ref 0 in
     let ring (s : Render.section) n =
       let at = !nverts in
@@ -16057,6 +16066,11 @@ let coat_tubes name p rest_mesh hair looks bind =
       let on = not s.Render.sroot
                && fst (Render.coat_nearest looks s.Render.sdark) = k in
       if on && !a < 0 then begin
+        (* upstream tools/fbx build.py coat::tubes patch: a
+           run of tube vertices starts here, on this section's
+           triangle at its barycentric place *)
+        roots := (!nverts, s.Render.snear / 3,
+                  fst s.Render.suv, snd s.Render.suv) :: !roots;
         a := ring hair.(i - 1) 3;
         weave !a !a 0o231
       end;
@@ -16090,6 +16104,7 @@ let coat_tubes name p rest_mesh hair looks bind =
     let fur_name = Printf.sprintf "%s.fur%d" name (k + 1) in
     (fur_name,
      { p with mesh = Some mesh; fur = None; coat = true;
+              coat_roots = List.rev !roots;
               mat_name = fur_name;
               color = (tone.Math.x, tone.Math.y, tone.Math.z);
               metal = 0.; alpha = 1.; emissive = (0., 0., 0.);
@@ -18197,6 +18212,15 @@ let export_fbx_anim path script shapes apply_shape glb_also =
     if scene.rworld.Render.sun_strength > 0.
     then Some (sun_of ()) else None in
   let entry_render_size = scene.render_size in
+  (* fur tube parts follow the chosen part before them: their
+     owner index (upstream fbx_file owner / fbx.rt whose) *)
+  let owner_of =
+    let owner = ref 0 in
+    Array.of_list (List.mapi (fun i (_, p) ->
+      if not p.coat then owner := i;
+      !owner) chosen) in
+  let is_coat i =
+    i < List.length chosen && (snd (List.nth chosen i)).coat in
   (* takes: bound parts keep rest mesh + bind; the camera take
      rides after the parts, as upstream *)
   let takes = Array.of_list
@@ -18270,12 +18294,20 @@ let export_fbx_anim path script shapes apply_shape glb_also =
          let end_ = fr = last && fr > 0 in
          Fbx.rec_sample rec_ entry_snap frame_snap !k;
          Array.iteri (fun i take ->
+           (* fur inherits the finished path and track of its
+              owner, including any switch to shapes (upstream
+              fbx_film): only bound strands take poses here,
+              by their owner's name (cli.rt film) *)
+           let lookup =
+             if is_coat i then fst (List.nth chosen owner_of.(i))
+             else take.Fbx.tname in
            let part =
              if i < List.length chosen then
                List.find_opt
-                 (fun (n, _) -> n = take.Fbx.tname) frame_parts
+                 (fun (n, _) -> n = lookup) frame_parts
              else None in
-           if take.Fbx.rest <> None then begin
+           if is_coat i && take.Fbx.rest = None then ()
+           else if take.Fbx.rest <> None then begin
              let rig =
                match part with
                | Some (_, p) ->
@@ -18299,14 +18331,16 @@ let export_fbx_anim path script shapes apply_shape glb_also =
                              | Some b -> b.Rig.rig
                              | None -> Rig.make "" 0)) in
              take.Fbx.poses <- Rig.clone rig :: take.Fbx.poses;
-             let now =
-               match part with
-               | Some (_, p) ->
-                   Some (mesh_of_part p, bind_of p)
-               | None -> None in
-             Fbx.track_skin_sample rec_.Fbx.shapes.(i)
-               base_meshes.(i) take.Fbx.bind now end_
-               rec_.Fbx.limit
+             if not (is_coat i) then begin
+               let now =
+                 match part with
+                 | Some (_, p) ->
+                     Some (mesh_of_part p, bind_of p)
+                 | None -> None in
+               Fbx.track_skin_sample rec_.Fbx.shapes.(i)
+                 base_meshes.(i) take.Fbx.bind now end_
+                 rec_.Fbx.limit
+             end
            end else if List.length take.Fbx.path = !k
                        && (named || span.Fbx.cn > 1) then begin
              let m =
@@ -18323,11 +18357,13 @@ let export_fbx_anim path script shapes apply_shape glb_also =
                  | None -> None in
              match m with
              | Some m ->
+                 (* upstream film key: whether it moves at all,
+                    against its first sample *)
                  (match take.Fbx.path with
                   | first :: _ ->
                       if not (Anim.moved_same first m)
                       then keys.(i) <- 1
-                  | [] -> keys.(i) <- 1);
+                  | [] -> ());
                  take.Fbx.path <- take.Fbx.path @ [m]
              | None when end_ ->
                  (match List.rev take.Fbx.path with
@@ -18335,7 +18371,10 @@ let export_fbx_anim path script shapes apply_shape glb_also =
                   | [] -> ())
              | None ->
                  if i < List.length chosen
-                 then still := take.Fbx.tname :: !still
+                 then still := (take.Fbx.tname
+                   ^ (if is_coat (i + 1)
+                      then " (including its fur)" else ""))
+                   :: !still
            end) takes;
          incr k
        done) spans
@@ -18410,7 +18449,11 @@ let export_fbx_anim path script shapes apply_shape glb_also =
     if Export.unit_mm scene.unit <> Export.unit_mm entry_unit then
       failwith ("--shape " ^ name ^ ": different units");
     let before = !(rec_.Fbx.limit) in
-    List.iteri (fun i (pname, _) ->
+    List.iteri (fun i (pname, cp) ->
+      (* transfer the completed track to the strands once,
+         below (upstream fbx_variants) *)
+      if cp.coat then ()
+      else begin
       let take = takes.(i) in
       let base = base_meshes.(i) in
       match List.find_opt (fun (n, _) -> n = pname) scene.parts with
@@ -18436,10 +18479,40 @@ let export_fbx_anim path script shapes apply_shape glb_also =
                       ^ pname);
           Fbx.track_capture rec_.Fbx.shapes.(i) base
             (take.Fbx.bind <> None) now now_bind name false
-            rec_.Fbx.limit) chosen;
+            rec_.Fbx.limit
+      end) chosen;
     if !(rec_.Fbx.limit) = before then
       failwith ("--shape " ^ name ^ ": no selected vertex moved"))
     shapes;
+  (* fur follows its owner (upstream fbx_file): the finished
+     path, and a coat track derived from the owner's shapes on
+     the shaded surface the strands grew on (coats shade).
+     Before any picture or file work, so a collapsed shape
+     leaves an existing file intact. *)
+  let surface = ref None in
+  List.iteri (fun i (_, p) ->
+    if not p.coat then surface := None
+    else begin
+      let o = owner_of.(i) in
+      takes.(i).Fbx.path <- takes.(o).Fbx.path;
+      let track = rec_.Fbx.shapes.(o) in
+      if Fbx.track_has_shapes track then begin
+        let op = snd (List.nth chosen o) in
+        let base = base_meshes.(o) in
+        let sh = match !surface with
+          | Some sh -> sh
+          | None ->
+              let sh = Export.shade
+                ~crease:(if op.smooth_angle = 0. then 35.
+                         else max op.smooth_angle 0.)
+                ~smooth:op.smooth_angle base in
+              surface := Some sh; sh in
+        rec_.Fbx.shapes.(i) <-
+          Fbx.track_coat track sh
+            (Array.length base.Mesh.verts) p.coat_roots
+            base_meshes.(i) rec_.Fbx.limit
+      end
+    end) chosen;
   (* pictures: only the selected parts' maps, colour and data
      uses of one file decoded apart *)
   let ti_ids = ref [] in
@@ -18519,7 +18592,7 @@ let export_fbx_anim path script shapes apply_shape glb_also =
     List.fold_left (fun acc (path, ns, _) ->
       if List.exists (fun w -> group_named w name) ns
       then path else acc) "" entry_groups in
-  let rec part_in_of name p ti placement =
+  let rec part_in_of name owner_name p ti placement =
     let (r, g, b) = p.color in
     let (r2, g2, b2) = p.color2 in
     let (er, eg, eb) = p.emissive in
@@ -18529,7 +18602,8 @@ let export_fbx_anim path script shapes apply_shape glb_also =
       smooth = p.smooth_angle;
       pivot = v3_of_vec p.pivot;
       has_pivot = p.pivot <> (0., 0., 0.);
-      group = group_of name;
+      (* strands sit in their owner's group (fbx.rt whose) *)
+      group = group_of owner_name;
       mat = { Fbx.mname = p.mat_name;
               color = Math.v3 r g b;
               color2 = Math.v3 r2 g2 b2;
@@ -18541,17 +18615,20 @@ let export_fbx_anim path script shapes apply_shape glb_also =
               transmission = p.transmission; ior = p.ior; ti };
       tscale = p.tex_scale;
       bound = bind_of p <> None;
+      coat = p.coat;
       copy = (match placement with
               | Some pl ->
                   Some (pl.g_group,
-                        part_in_of name pl.g_source
+                        part_in_of name name pl.g_source
                           (ti_array pl.g_source) None,
                         pl.g_mat)
               | None -> None) } in
   let parts =
-    List.map2 (fun ((name, p), ti) placement ->
-      part_in_of name p ti placement)
-      (List.combine chosen part_tis) entry_placements in
+    List.mapi (fun i ((name, p), ti) ->
+      let placement = List.nth entry_placements i in
+      part_in_of name (fst (List.nth chosen owner_of.(i)))
+        p ti placement)
+      (List.combine chosen part_tis) in
   let sc_in : Fbx.scene_in =
     { Fbx.unit = entry_unit;
       groups = List.map (fun (path, ns, pv) ->

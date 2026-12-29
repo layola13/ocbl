@@ -3596,6 +3596,9 @@ let bvh_order tris =
 type section = {
   sp : v3; slow : v3; sside : v3; sdark : v3;
   snear : int; sstrand : int; sroot : bool;
+  (* barycentric place of the root on its triangle
+     (upstream tools/fbx build.py adds Section.uv) *)
+  suv : float * float;
 }
 (* The colour of a coat of the strands of a file that are as
    [dark] as grow says: brighter, as less light goes tube to
@@ -3770,7 +3773,7 @@ let grow_sections much tris rest_tris order mats =
                      sside = mul (cross end_ !up) rr;
                      sdark = mad3 base tipd ((!x +. y) *. 0.5);
                      snear = near; sstrand = !count;
-                     sroot = j = 0 } :: !out;
+                     sroot = j = 0; suv = (u, v) } :: !out;
             p0 := add !p0 e; way := end_; x := y
           done
         end

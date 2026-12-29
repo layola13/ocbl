@@ -45,6 +45,9 @@ type part_in = {
   mat : material;
   tscale : float;
   bound : bool;
+  (* strands of the part before it (upstream mat.rest > 0):
+     never shared inst geometry, group of its owner *)
+  coat : bool;
   copy : (int * part_in * float array) option;
 }
 
@@ -316,6 +319,118 @@ let track_skin_sample t (base : Mesh.mesh) base_bind part end_ limit =
     if end_ && part <> None then t.held <- true;
     track_repeat t
   end
+
+(* Triangulation centroids of a shaded mesh (fbx.rt centres):
+   each extra vertex from [n] on, with its original ring. *)
+let centres_of (sh : Export.shaded) n =
+  let fans = ref [] in
+  Array.iteri (fun i idx ->
+    if idx >= n then begin
+      if idx = n + List.length !fans then
+        fans := !fans @ [(idx, ref [])];
+      if idx - n < List.length !fans then begin
+        let (_, ring) = List.nth !fans (idx - n) in
+        if i + 1 < Array.length sh.Export.idx then
+          ring := sh.Export.idx.(i + 1) :: !ring
+      end
+    end) sh.Export.idx;
+  List.map (fun (idx, ring) -> (idx, List.rev !ring)) !fans
+
+(* A shape's centroid offsets: the mean over the original ring
+   (fbx_shape.rt Shape::centres). *)
+let shape_centres shape fans =
+  let extra = ref [] in
+  List.iter (fun (k, ring) ->
+    let sum = ref zero in
+    List.iter (fun j ->
+      match List.assoc_opt j shape.offsets with
+      | Some d -> sum := add !sum d
+      | None -> ()) ring;
+    if len2 !sum > 0. then
+      extra := (k, mul !sum
+                  (1. /. float_of_int (List.length ring)))
+               :: !extra) fans;
+  List.rev !extra
+
+(* The fur track of a finished owner track (fbx_shape.rt
+   Track::coat): move each root on its original triangle and
+   turn the whole strand with that triangle. Never resample
+   density, colours or topology on a target. [sh] shades the
+   owner's base mesh of [n] verts, as coats grew the strands;
+   [roots] are (first tube vertex, shaded triangle, u, v)
+   runs, [mesh] the tube part at rest. A colour may have no
+   strands on the affected triangles: its shape is then
+   absent and its frames neutral. *)
+let track_coat t (sh : Export.shaded) n roots
+    (mesh : Mesh.mesh) limit =
+  if roots = [] && Array.length mesh.Mesh.verts > 0 then
+    failwith "FBX: missing strand roots";
+  let fans = centres_of sh n in
+  let track = track_new () in
+  let mapping = ref [0] in
+  let roots = Array.of_list roots in
+  let frame e1 e2 =
+    let x = norm e1 and z = norm (cross e1 e2) in
+    (x, cross z x, z) in
+  let turned r (fx, fy, fz) (tx, ty, tz) =
+    add (add (mul tx (dot r fx)) (mul ty (dot r fy)))
+      (mul tz (dot r fz)) in
+  let on p u v =
+    add (add (mul p.(0) (1. -. u -. v)) (mul p.(1) u))
+      (mul p.(2) v) in
+  List.iter (fun shape ->
+    let offsets = Array.make (Array.length sh.Export.pos) zero in
+    List.iter (fun (i, d) ->
+      if i >= 0 && i < Array.length offsets then
+        offsets.(i) <- d)
+      (shape.offsets @ shape_centres shape fans);
+    let delta = ref [] in
+    Array.iteri (fun ri (first, tri, u, v) ->
+      let at = tri * 3 in
+      if at >= 0 && at + 2 < Array.length sh.Export.idx then begin
+        let d = Array.init 3 (fun j ->
+          offsets.(sh.Export.idx.(at + j))) in
+        if not (d.(0) = zero && d.(1) = zero && d.(2) = zero)
+        then begin
+          let p = Array.init 3 (fun j -> sh.Export.pos.(at + j)) in
+          let a = sub p.(1) p.(0) and b = sub p.(2) p.(0) in
+          let du = sub d.(1) d.(0) and dv = sub d.(2) d.(0) in
+          let x = add a du and y = add b dv in
+          if len2 (cross x y) = 0. then
+            failwith ("FBX: a triangle with fur collapses in "
+                      ^ shape.sname
+                      ^ ". Keep the surface non-degenerate");
+          let from = frame a b and to_ = frame x y in
+          let origin = on p u v in
+          let shift = on d u v in
+          let end_ =
+            if ri + 1 < Array.length roots then
+              let (f, _, _, _) = roots.(ri + 1) in f
+            else Array.length mesh.Mesh.verts in
+          for j = first to end_ - 1 do
+            if j >= 0 && j < Array.length mesh.Mesh.verts then begin
+              let r = sub mesh.Mesh.verts.(j) origin in
+              let change =
+                add shift (sub (turned r from to_) r) in
+              if len2 change > 1e-24 then
+                delta := (j, change) :: !delta
+            end
+          done
+        end
+      end) roots;
+    let delta = List.rev !delta in
+    let moved = delta <> [] in
+    track_add track shape.sname delta false limit;
+    mapping := !mapping
+      @ [if moved then List.length track.shapes else 0])
+    t.shapes;
+  let mapping = Array.of_list !mapping in
+  let frames = List.map (fun key ->
+    if key >= 0 && key < Array.length mapping
+    then mapping.(key) else 0) (List.rev t.frames_rev) in
+  track.frames_rev <- List.rev frames;
+  track.frames_len <- List.length frames;
+  track
 
 (* ---- recording (fbx.rt Recording) ---- *)
 
@@ -1094,18 +1209,7 @@ let track_write (t : track) f geo cm spans layer_ids fps fans =
       let a = object_ f "Geometry" id shape.sname "Shape" in
       integer f "Version" 100;
       (* triangulation centroids follow their original polygon *)
-      let extra = ref [] in
-      List.iter (fun (k, ring) ->
-        let sum = ref zero in
-        List.iter (fun j ->
-          match List.assoc_opt j shape.offsets with
-          | Some d -> sum := add !sum d
-          | None -> ()) ring;
-        if len2 !sum > 0. then
-          extra := (k, mul !sum
-                      (1. /. float_of_int (List.length ring)))
-                   :: !extra) fans;
-      let extra = List.rev !extra in
+      let extra = shape_centres shape fans in
       let all = shape.offsets @ extra in
       let indices = array_node f "Indexes" 'i' (List.length all) in
       List.iter (fun (k, _) -> raw32 f (Int32.of_int k)) all;
@@ -1561,7 +1665,7 @@ let write parts sc takes spans rec_ fps images ngroups =
     (* same safe-to-share placements as GLB; world-space geometry
        for animated parts, shape targets, box-projected maps *)
     let copy =
-      if bound || take.path <> []
+      if bound || part.coat || take.path <> []
          || track_has_shapes rec_.shapes.(i)
          || (Array.exists (fun t -> t <> 0) part.mat.ti
              && part.uv = [])
