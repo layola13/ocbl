@@ -11,20 +11,20 @@ case	08_sliver_1e-6.pipe	SAME
 case	09_cone_apex_on_face.pipe	SAME	
 case	100_deform_curve.pipe	SAME	
 case	101_load_missing.pipe	SAME	
-case	102_gear.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	102_gear.pipe	SAME	
 case	103_gear_three_teeth.pipe	SAME	
 case	104_gear_fraction_teeth.pipe	SAME	
 case	105_gear_bore_too_big.pipe	SAME	
 case	106_gear_pressure_angle.pipe	SAME	
-case	107_thread.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	107_thread.pipe	SAME	
 case	108_thread_bad_radii.pipe	SAME	
 case	109_thread_short.pipe	SAME	
 case	10_coaxial_cyl_segs.pipe	SAME	
 case	110_thread_fraction_segs.pipe	SAME	
-case	111_warped_quad_split.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	111_warped_quad_split.pipe	SAME	
 case	112_shell_slanted_open.pipe	SAME	
-case	113_sculta_keyword_aliases.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
-case	114_lone_part_is_result.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	113_sculta_keyword_aliases.pipe	SAME	
+case	114_lone_part_is_result.pipe	SAME	
 case	115_mat_faces_warns.pipe	SAME	
 case	116_bevel_batch_turned.pipe	SAME	
 case	117_inst_then_mat.pipe	SAME	
@@ -40,11 +40,11 @@ case	124_bevel_plate_holes.pipe	SAME
 case	125_bevel_sharp_cylinder.pipe	SAME	
 case	129_bevel_revolve.pipe	SAME	
 case	12_tiny_scale.pipe	SAME	
-case	130_group_nested.pipe	DIFF	centre at 6,-0,1 (Z up)
-case	131_group_inst.pipe	DIFF	crate_1 is under the scene
-case	132_group_prefix.pipe	DIFF	leaf2_0 is under the scene
-case	133_group_pivot_inherit.pipe	DIFF	centre at 3,1,0.5 (Z up)
-case	134_group_no_part.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	130_group_nested.pipe	SAME	
+case	131_group_inst.pipe	SAME	
+case	132_group_prefix.pipe	SAME	
+case	133_group_pivot_inherit.pipe	SAME	
+case	134_group_no_part.pipe	SAME	
 case	135_join.pipe	SAME	
 case	136_join_bad.pipe	SAME	
 case	13_large_scale.pipe	SAME	
@@ -71,10 +71,10 @@ case	159_bevel_scale.pipe	SAME
 case	15_bevel_array_rim.pipe	SAME	
 case	160_sharp_prism_rims.pipe	SAME	
 case	161_bevel_tilted_scale.pipe	SAME	
-case	162_nurbs.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	162_nurbs.pipe	SAME	
 case	162_text3d_turkish.pipe	SAME	
 case	163_nurbs_weight_count.pipe	SAME	
-case	164_inset_faces.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	164_inset_faces.pipe	SAME	
 case	164_nurbs_zero_weight.pipe	SAME	
 case	165_inset_collapse.pipe	SAME	
 case	165_nurbs_one_point.pipe	SAME	
@@ -90,25 +90,25 @@ case	175_holes_in_line.pipe	SAME
 case	176_shell_radial_closed.pipe	SAME	
 case	177_shell_self_crossing.pipe	SAME	
 case	178_cut_flush_ring.pipe	SAME	
-case	179_cuts_corner_of_two_faces.pipe	DIFF	wt b: watertight=False nm=1 b=0
+case	179_cuts_corner_of_two_faces.pipe	SAME	
 case	179_loft_overlap.pipe	SAME	
 case	17_mirror_diamond_edge.pipe	SAME	
-case	180_cuts_leave_tiny_triangle.pipe	DIFF	wt p: watertight=False nm=0 b=14
-case	181_cuts_short_edge_of_four_faces.pipe	DIFF	wt p: watertight=False nm=0 b=4; wt q: watertight=False nm=0 b=8
+case	180_cuts_leave_tiny_triangle.pipe	SAME	
+case	181_cuts_short_edge_of_four_faces.pipe	SAME	
 case	18_cone_array_vertex.pipe	SAME	
 case	19_shell_then_cut.pipe	SAME	
 case	20_nested_comprehension.pipe	SAME	
-case	21_segs_out_of_range.pipe	DIFF	crash: exit -6: 
+case	21_segs_out_of_range.pipe	SAME	
 case	22_counts_out_of_range.pipe	SAME	
-case	23_sphere_torus_rings.pipe	DIFF	wt d: watertight=False nm=8 b=0
-case	24_tube_mitre.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	23_sphere_torus_rings.pipe	SAME	
+case	24_tube_mitre.pipe	SAME	
 case	25_mm_scale_weld.pipe	SAME	
 case	26_bevel_slanted_vertical.pipe	SAME	
 case	27_bevel_concave_untouched.pipe	SAME	
 case	28_radial_axis_x.pipe	SAME	
 case	29_extrude2d_reversed_z.pipe	SAME	
 case	30_bevel_width_clamp.pipe	SAME	
-case	31_inspect_bad_obj.pipe	DIFF	exit 2: Fatal error: exception Invalid_argument("index out of bounds")
+case	31_inspect_bad_obj.pipe	SAME	
 case	32_hdri_huge_header.pipe	SAME	
 case	33_far_from_origin.pipe	SAME	
 case	34_render_huge_size.pipe	SAME	
@@ -121,21 +121,21 @@ case	40_anim_negative_frames.pipe	SAME
 case	41_anim_huge_frames.pipe	SAME	
 case	42_anim_y4m_length.pipe	SAME	
 case	43_revolve_smooth_normals.pipe	SAME	
-case	44_render_unknown_view.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
-case	45_render_unknown_tonemap.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
-case	46_render_huge_spp.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	44_render_unknown_view.pipe	SAME	
+case	45_render_unknown_tonemap.pipe	SAME	
+case	46_render_huge_spp.pipe	SAME	
 case	47_bevel_short_neighbour.pipe	SKIP	expectation is agreement with Sculta engine; no Sculta here
-case	47_render_alpha_passthrough.pipe	DIFF	luma 0..180 want 240..255
+case	47_render_alpha_passthrough.pipe	SAME	
 case	48_bevel_no_loose_sliver.pipe	SKIP	expectation is agreement with Sculta engine; no Sculta here
-case	48_render_alpha_zero_emit.pipe	DIFF	luma 255..255 want 0..0
+case	48_render_alpha_zero_emit.pipe	SAME	
 case	49_quarter_turn_exact.pipe	SAME	
-case	49_render_alpha_light_mis.pipe	DIFF	luma 249..255 want 150..180
+case	49_render_alpha_light_mis.pipe	SAME	
 case	50_near_miss_warns.pipe	SAME	
 case	51_near_miss_quiet.pipe	SAME	
 case	52_bevel_intersect_rot.pipe	SAME	
 case	53_intersect_bevel_sphere.pipe	SAME	
-case	54_expr_deep_parens.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
-case	55_expr_deep_chain.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	54_expr_deep_parens.pipe	SAME	
+case	55_expr_deep_chain.pipe	SAME	
 case	56_shell_thin_face_union.pipe	SAME	
 case	57_bevel_fill_slit_translate.pipe	SAME	
 case	60_sweep_loft_booleans.pipe	SAME	
@@ -148,18 +148,18 @@ case	66_complex_bicycle.pipe	SAME
 case	67_complex_table_lamp.pipe	SAME	
 case	68_complex_sneaker.pipe	SAME	
 case	69_complex_v8_engine.pipe	SAME	
-case	70_sculta_sweep.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
-case	71_sculta_loft.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
-case	72_sculta_sheet.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	70_sculta_sweep.pipe	SAME	
+case	71_sculta_loft.pipe	SAME	
+case	72_sculta_sheet.pipe	SAME	
 case	73_bevel_star_prism.pipe	SAME	
 case	74_bevel_star_all.pipe	SAME	
 case	75_unknown_kwarg.pipe	SAME	
-case	76_positional_segs.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	76_positional_segs.pipe	SAME	
 case	77_revolve_bowtie.pipe	SAME	
-case	78_extrude_crossing.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
-case	79_revolve_closed_ring.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	78_extrude_crossing.pipe	SAME	
+case	79_revolve_closed_ring.pipe	SAME	
 case	80_bad_axis.pipe	SAME	
-case	81_unknown_name.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	81_unknown_name.pipe	SAME	
 case	82_discarded_part.pipe	SAME	
 case	83_default_uses_param.pipe	SAME	
 case	84_json_control_chars.pipe	SAME	
@@ -167,15 +167,15 @@ case	85_bare_words_loft_segs.pipe	SAME
 case	86_issue34_bevel_vertical_box.pipe	SAME	
 case	87_issue34_cut_cyl.pipe	SAME	
 case	88_inst.pipe	SAME	
-case	89_inst_bad_scale.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
-case	90_deform.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	89_inst_bad_scale.pipe	SAME	
+case	90_deform.pipe	SAME	
 case	91_deform_bad_mode.pipe	SAME	
 case	92_text3d.pipe	SAME	
 case	93_text3d_bad_char.pipe	SAME	
 case	94_bevel_all_prism.pipe	SAME	
-case	95_revolve_closed.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	95_revolve_closed.pipe	SAME	
 case	96_revolve_crossing.pipe	SAME	
-case	97_sheet_closed.pipe	SAME	subset rerun 2026-12-29 (alias/positional + silent-accept segment)
+case	97_sheet_closed.pipe	SAME	
 case	98_bevel_holes.pipe	SAME	
 case	99_bevel_rim_wide.pipe	SAME	
 case	edge_cells.pipe	SAME	
