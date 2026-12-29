@@ -14003,6 +14003,7 @@ let render_fast () =
     | None ->
         let st0 = Unix.gettimeofday () in
         let sh = Export.shade
+          ~even:(p.skin_bind = None && p.uv = None)
           ~crease:(if p.smooth_angle = 0. then 35.
                    else max p.smooth_angle 0.)
           ~smooth:p.smooth_angle m in
@@ -14595,6 +14596,7 @@ let render () =
            | Some (_, _, sh) -> Some sh
            | None ->
              let sh = Export.shade
+               ~even:(p.skin_bind = None && p.uv = None)
                ~crease:(if p.smooth_angle = 0. then 35.
                         else max p.smooth_angle 0.)
                ~smooth:p.smooth_angle m in
@@ -16233,6 +16235,7 @@ let coats chosen =
             ({ Mesh.verts = Array.of_list (List.rev !vlist);
                faces }, None) in
         let sh = Export.shade
+          ~even:(p.skin_bind = None && p.uv = None)
           ~crease:(if p.smooth_angle = 0. then 35.
                    else max p.smooth_angle 0.)
           ~smooth:p.smooth_angle rest_mesh in
@@ -16774,6 +16777,7 @@ let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
               | Some c -> c.g_source | None -> p in
             let m = mesh_of_part_early sp in
             let sh = Export.shade
+              ~even:(sp.skin_bind = None && sp.uv = None)
               ~crease:(if sp.smooth_angle = 0. then 35.
                        else max sp.smooth_angle 0.)
               ~smooth:sp.smooth_angle m in
@@ -17362,6 +17366,7 @@ let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
     total_tris := !total_tris
       + Array.length (snd (Mesh.tri_idx m)) / 3;
     let sh0 = Export.shade
+      ~even:(cp.skin_bind = None && cp.uv = None)
       ~crease:(if cp.smooth_angle = 0. then 35.
                else max cp.smooth_angle 0.)
       ~smooth:cp.smooth_angle m in
@@ -17549,6 +17554,7 @@ let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
                     uv = [||]; fan = [||] }
       | None, Some ms when name = "merged" -> ms
       | None, _ -> Export.shade ~uv
+          ~even:(sp.skin_bind = None && sp.uv = None)
           ~crease:(if sp.smooth_angle = 0. then 35.
                    else max sp.smooth_angle 0.)
           ~smooth:sp.smooth_angle m in

@@ -535,6 +535,17 @@ let point_in_loop (px, py) (l : p list) =
     edge !prev (fx, fy);
     !inside
 
+(* Discard zero-length sides, including a repeated closing point. *)
+let dedup_outline = function
+  | [] -> []
+  | first :: _ as pts ->
+    let rec drop = function
+      | a :: (b :: _ as rest) when a = b -> drop rest
+      | [a] when a = first -> []
+      | a :: rest -> a :: drop rest
+      | [] -> [] in
+    drop pts
+
 (* upstream lang.rt extruded + mesh.rt extrude2d + flat.rt extrude:
    one loop goes through mesh extrude2d (reversed when clockwise,
    caps are single n-gon faces); several loops first go through
@@ -550,6 +561,7 @@ let extrude (ls : loops) z0 z1 : Mesh.mesh =
   | [] -> Mesh.empty
   | [l] ->
     (* mesh.rt extrude2d *)
+    let l = dedup_outline l in
     let n = List.length l in
     if n < 3 then Mesh.empty
     else begin

@@ -536,7 +536,7 @@ let ear_clip m f out = ear_clip_gen false m f out
    vertices fan from an added centroid so no triangle is
    degenerate; warped/flat quads take their split diagonal;
    concave faces ear-clip. *)
-let tri_mesh m =
+let triangulate ?(lean = false) m =
   let ws = splits m in
   let extra = ref [] in
   let nv = ref (Array.length m.verts) in
@@ -554,7 +554,17 @@ let tri_mesh m =
     end else begin
       let n = face_normal m f in
       let (convex, collinear) = convexity_in m f n in
-      if convex && not collinear then begin
+      if convex && lean then begin
+        let a = Array.of_list f in
+        let rec halve i j =
+          let k = (i + j) / 2 in
+          if k > i then begin
+            out := (a.(i), a.(k), a.(j)) :: !out;
+            halve k j;
+            halve i k
+          end in
+        halve 0 (k - 1)
+      end else if convex && not collinear then begin
         let a = Array.of_list f in
         for i = 1 to k - 2 do
           out := (a.(0), a.(i), a.(i + 1)) :: !out
@@ -579,6 +589,8 @@ let tri_mesh m =
   let at = ref (Array.length m.verts) in
   List.iter (fun c -> verts.(!at) <- c; incr at) (List.rev !extra);
   (verts, List.rev !out)
+
+let tri_mesh m = triangulate m
 
 (* upstream triangulate(stl=true): ears judged at float32
    precision, so a cap triangle never winds the wrong way
@@ -2556,3 +2568,20 @@ let uv_soup_drape m held =
 let uv_soup_xform old_m s new_m =
   if Array.length s = 0 then s
   else uv_soup_drape new_m (uv_soup_hold old_m s)
+
+external even_triangles : v3 array -> int array -> int array -> int array -> int
+  = "caml_eval_even_triangles"
+
+(* The lean triangulation splits convex outlines in halves. The kernel then
+   removes redundant vertices and improves diagonals in the affected fans. *)
+let even_idx m =
+  let verts, triangles = triangulate ~lean:true m in
+  let corners = Array.make (3 * List.length triangles) 0 in
+  List.iteri (fun i (a, b, c) ->
+    let j = 3 * i in
+    corners.(j) <- a;
+    corners.(j + 1) <- b;
+    corners.(j + 2) <- c) triangles;
+  let face_idx, face_offsets = flat_faces m in
+  let used = even_triangles verts corners face_idx face_offsets in
+  verts, (if used = Array.length corners then corners else Array.sub corners 0 used)
