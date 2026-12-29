@@ -205,16 +205,16 @@ heap/kernel formal proofs (.antt), skills/bob.
 | tools/totex.py, srgb_convert.py | tools/ (copied this chase, MIT) | have |
 | tools/glb_atlas.py (1.3.3) | tools/glb_atlas.py (copied, MIT) | **have** (2026-12-29 segment; bench/bob133_glbtools probe) |
 | tools/glb_merge.py / glb_shapes.py / glb_uv.py | tools/ (copied, MIT) | **have** (2026-12-29 segment; non-finite float32 rejection probed) |
-| tools/mcp/bob-mcp.py | — | missing: MCP server (reports-as-lines, live_preview key) |
-| tools/live/bob-live.py+html | — | missing: live preview watcher |
-| tools/blender/bob_import.py | — | missing: Blender importer addon |
+| tools/mcp/bob-mcp.py | tools/mcp/ (verbatim MIT, segment E) | **have**: probe + test_mcp 3 fails root in our bob (preview size, huge-size error, live faces); docs/BOB_COMPLETE.md |
+| tools/live/bob-live.py+html | tools/live/ (verbatim MIT, segment E) | **have**: test_live staged 21/23, 1 skip, 2 fails (env network, preview size) |
+| tools/blender/bob_import.py | tools/blender/ (verbatim MIT, segment E) | **have**, bpy verification owed (no Blender in VM) |
 | tools/fbx/* (bob-fbx) | src/fbx.ml (own) | partial: fur blend-shape follow missing |
-| tools/gpu, metal, optix, native, strip, reel, text, bob_cad.py, install.sh/ps1 | — | missing: GPU/Metal/OptiX renderers, native host, binary stripper, reel, installers |
+| tools/gpu, metal, optix, native, strip, reel, text, bob_cad.py, install.sh/ps1 | reel+bob_cad+installers verbatim (segment E); gpu/metal/native/optix/macos README only | partial: GPU/Metal/OptiX/native/strip renderers missing (build scripts alone would be placeholder; CPU-only calibre call owed) |
 | bench/cases (182) + test_*.py (59) + fuzz.py/tokens.py | bench/bob133_corpus (imported 2026-12-29, sha-verified) + own probes | differential set live: cases 179 SAME/0 DIFF/3 SKIP, tests 46/9/4, combined 225/236 = 95.3% excl env-SKIP; fuzz.py/tokens.py harness not imported |
-| examples 42 .pipe | examples 21 + bench pipes | partial: 23 SAME / 19 DIFF at 1.3.2 oracle |
-| docs (FAQ/FBX/3d-printing/STEP) + README | README + docs/ own | partial |
+| examples 42 .pipe | examples 21 + 11 upstream fetched segment E (10/11 eval rc=0, sketch_hinge assert gap) | partial: 23 SAME / 19 DIFF at 1.3.2 oracle; full name list needs tree API |
+| docs (FAQ/FBX/3d-printing/STEP) + README | FAQ/FBX/3d-printing + logos verbatim (segment E) + own docs | have-most; STEP doc not found upstream at pinned SHA |
 | heap/ + kernel/ .antt proofs | — | missing: formal heap/kernel proofs (structure only; no runtime semantics) |
-| skills/bob | — | missing |
+| skills/bob | skills/bob/SKILL.md+scenes.md (verbatim, segment E) | **have** |
 | dist/ release binary + workflows | build.sh | partial: no release packaging/SHA256SUMS, binary size not 1.25MB class |
 
 ### Algorithm/perf residuals (labelled, not hidden)
@@ -241,8 +241,8 @@ heap/kernel formal proofs (.antt), skills/bob.
 4. Anim/rig export completion: channels, skin/bind, thinning,
    merged lights/camera/group.
 5. FBX fur shape-follow; coat parity probes.
-6. MCP server + live preview (reports-as-lines, watch formats).
-7. Blender importer addon; bob_cad.py.
+6. ~~MCP server + live preview~~ done segment E (verbatim; our-bob preview-size gap remains).
+7. ~~Blender importer addon; bob_cad.py~~ copied segment E; bpy/OCP verification owed.
 8. Parallel load + texture cache; motion-blur moments (perf).
 9. --fast parity; SSS/hair spatial; buildings shader speed.
 10. GPU/Metal/OptiX/native/strip/reel/installers; release
