@@ -66,6 +66,7 @@ type part = { sdf : sdf; color : vec (* linear, as upstream Material.color *);
                  so a bad .ppm errors on render, not on eval. *)
               tex : string option; tex_paths : string option list;
               tex_scale : float; use_uv : bool; pivot : vec;
+              pivot_mode : string;
               uv : (float * float) list option;
               (* upstream More::uv soup (Mesh.uv_soup) with the
                  mesh it was taken on; uv list is its per-corner
@@ -111,7 +112,7 @@ let default_ground_part : part =
     axes = ((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)); skin = [];
     skin_bind = None; tex = None;
     tex_paths = [None;None;None;None;None]; tex_scale = 1.;
-    use_uv = true; pivot = (0.,0.,0.); uv = None; uv_soup = None;
+    use_uv = true; pivot = (0.,0.,0.); pivot_mode = ""; uv = None; uv_soup = None;
     lod = 1.; smooth_angle = 0.; inst_src = None; mesh = Some Mesh.empty;
     gauss = None }
 
@@ -298,6 +299,40 @@ let tok_text = function
   | Eof -> "end of script"
 let lex s =
   let n = String.length s in
+  (* upstream: a cut/invalid UTF-8 character is an error
+     naming valid UTF-8, wherever it sits *)
+  begin
+    let i = ref 0 and line = ref 1 and ls = ref 0 in
+    while !i < n do
+      let c = Char.code s.[!i] in
+      if c = 10 then begin incr line; incr i; ls := !i end
+      else if c < 128 then incr i
+      else begin
+        let len = if c >= 0xf0 then 4 else if c >= 0xe0 then 3
+                  else if c >= 0xc2 then 2 else 0 in
+        let ok = len > 0 && !i + len <= n
+          && (let rec cont k =
+                k >= len
+                || (Char.code s.[!i + k] land 0xc0 = 0x80
+                    && cont (k + 1)) in
+              cont 1)
+          && (len <> 3 || not (c = 0xe0
+                && Char.code s.[!i+1] < 0xa0))
+          && (len <> 3 || not (c = 0xed
+                && Char.code s.[!i+1] >= 0xa0))
+          && (len <> 4 || not (c = 0xf0
+                && Char.code s.[!i+1] < 0x90))
+          && (len <> 4 || not (c = 0xf4
+                && Char.code s.[!i+1] >= 0x90))
+          && c <= 0xf4 in
+        if not ok then
+          failwith (Printf.sprintf
+            "line %d col %d: the script is not valid UTF-8"
+            !line (!i - !ls + 1));
+        i := !i + len
+      end
+    done
+  end;
   let i = ref (if n >= 3 && s.[0] = '\xef' && s.[1] = '\xbb'
                 && s.[2] = '\xbf' then 3 else 0) in
   let line = ref 1 and ls = ref !i and depth = ref 0 in
@@ -680,74 +715,142 @@ let load_png ?(height16=false) data =
     if len < 8 || Bytes.sub_string data 0 8 <> "\x89PNG\r\n\x1a\n"
     then None
     else begin
+      (* upstream: a whole PNG of 8 or 16 bits -- chunks in
+         bounds with good CRCs, IHDR first, IEND last, no
+         interlace, inflate to exactly the scanlines *)
+      let crc32_of off n =
+        let table = Array.init 256 (fun i ->
+          let c = ref i in
+          for _ = 1 to 8 do
+            c := if !c land 1 <> 0
+                 then 0xEDB88320 lxor (!c lsr 1) else !c lsr 1
+          done; !c) in
+        let c = ref 0xFFFFFFFF in
+        for i = off to off + n - 1 do
+          c := table.((!c lxor Bytes.get_uint8 data i) land 255)
+               lxor (!c lsr 8)
+        done;
+        !c lxor 0xFFFFFFFF in
       let pos = ref 8 in
       let w = ref 0 and h = ref 0 and depth = ref 8 and ctype = ref 2 in
+      let pal = ref [||] in
       let idat = Buffer.create 65536 in
-      while !pos + 8 <= len do
+      let seen_ihdr = ref false and seen_iend = ref false in
+      let bad = ref false in
+      while not !bad && not !seen_iend && !pos + 8 <= len do
         let clen = Int32.to_int (Bytes.get_int32_be data !pos) in
         let typ = Bytes.sub_string data (!pos+4) 4 in
-        if typ = "IHDR" then begin
-          w := Int32.to_int (Bytes.get_int32_be data (!pos+8));
-          h := Int32.to_int (Bytes.get_int32_be data (!pos+12));
-          depth := Bytes.get_uint8 data (!pos+16);
-          ctype := Bytes.get_uint8 data (!pos+17)
-        end else if typ = "IDAT" then
-          Buffer.add_subbytes idat data (!pos+8) clen;
-        pos := !pos + 12 + clen
+        if clen < 0 || !pos + 12 + clen > len then bad := true
+        else begin
+          let crc = Bytes.get_int32_be data (!pos + 8 + clen) in
+          if Int32.of_int (crc32_of (!pos + 4) (4 + clen)) <> crc
+          then bad := true
+          else if not !seen_ihdr && typ <> "IHDR" then bad := true
+          else if typ = "IHDR" then begin
+            if !seen_ihdr || clen <> 13 then bad := true
+            else begin
+              seen_ihdr := true;
+              w := Int32.to_int (Bytes.get_int32_be data (!pos+8));
+              h := Int32.to_int (Bytes.get_int32_be data (!pos+12));
+              depth := Bytes.get_uint8 data (!pos+16);
+              ctype := Bytes.get_uint8 data (!pos+17);
+              if Bytes.get_uint8 data (!pos+18) <> 0
+                 || Bytes.get_uint8 data (!pos+19) <> 0
+                 || Bytes.get_uint8 data (!pos+20) <> 0
+              then bad := true
+            end
+          end else if typ = "PLTE" then begin
+            if clen mod 3 <> 0 then bad := true
+            else pal := Array.init (clen / 3) (fun i ->
+              (Bytes.get_uint8 data (!pos + 8 + 3*i),
+               Bytes.get_uint8 data (!pos + 9 + 3*i),
+               Bytes.get_uint8 data (!pos + 10 + 3*i)))
+          end else if typ = "IDAT" then
+            Buffer.add_subbytes idat data (!pos+8) clen
+          else if typ = "IEND" then begin
+            if clen <> 0 then bad := true else seen_iend := true
+          end;
+          pos := !pos + 12 + clen
+        end
       done;
-      let raw = inflate (Buffer.to_bytes idat) 2 in
       let channels = match !ctype with 0 -> 1 | 2 -> 3 | 3 -> 1
-        | 4 -> 2 | 6 -> 4 | _ -> 3 in
-      let bpp = channels * (!depth / 8) in
-      let stride = !w * bpp in
-      let img = Bytes.create (!w * !h * (if height16 then 2 else 3)) in
-      let prev = Bytes.make stride '\000' in
-      for y = 0 to !h - 1 do
-        let row_off = y * (stride + 1) in
-        let filter = Bytes.get_uint8 raw row_off in
-        let row = Bytes.sub raw (row_off+1) stride in
-        for x = 0 to stride - 1 do
-          let a = if x >= bpp then Bytes.get_uint8 row (x-bpp) else 0 in
-          let b = Bytes.get_uint8 prev x in
-          let c = if x >= bpp then Bytes.get_uint8 prev (x-bpp) else 0 in
-          let v = Bytes.get_uint8 row x in
-          let recon = match filter with
-            | 0 -> v
-            | 1 -> (v + a) land 0xFF
-            | 2 -> (v + b) land 0xFF
-            | 3 -> (v + (a+b)/2) land 0xFF
-            | _ ->
-                let p = a + b - c in
-                let pa = abs (p-a) and pb = abs (p-b) and pc = abs (p-c) in
-                let pr = if pa <= pb && pa <= pc then a
-                  else if pb <= pc then b else c in
-                (v + pr) land 0xFF in
-          Bytes.set_uint8 row x recon
-        done;
-        Bytes.blit row 0 prev 0 stride;
-        for x = 0 to !w - 1 do
-          let si = x * bpp and di = (y * !w + x) * 3 in
-          if height16 then begin
-            let sample = if !depth = 16
-              then Bytes.get_uint16_be row si
-              else Bytes.get_uint8 row si * 257 in
-            Bytes.set_uint16_be img ((y * !w + x) * 2) sample
-          end else if channels >= 3 then begin
-            let step = max 1 (!depth / 8) in
-            Bytes.set img di (Bytes.get row si);
-            Bytes.set img (di+1) (Bytes.get row (si+step));
-            Bytes.set img (di+2) (Bytes.get row (si+2*step))
-          end else begin
-            let g = Bytes.get row si in
-            Bytes.set img di g; Bytes.set img (di+1) g;
-            Bytes.set img (di+2) g
+        | 4 -> 2 | 6 -> 4 | _ -> 0 in
+      if !bad || not !seen_ihdr || not !seen_iend
+         || !w <= 0 || !h <= 0 || channels = 0
+         || (!depth <> 8 && !depth <> 16)
+         || (!ctype = 3 && (!depth <> 8 || Array.length !pal = 0))
+         || Buffer.length idat < 2
+      then None
+      else begin
+        let bpp = channels * (!depth / 8) in
+        let stride = !w * bpp in
+        if stride / bpp <> !w || !h > (1 lsl 28) / max 1 stride
+        then None
+        else begin
+          let raw = inflate (Buffer.to_bytes idat) 2 in
+          if Bytes.length raw <> !h * (stride + 1) then None
+          else begin
+            let img = Bytes.create (!w * !h * (if height16 then 2 else 3)) in
+            let prev = Bytes.make stride '\000' in
+            let ok = ref true in
+            for y = 0 to !h - 1 do
+              let row_off = y * (stride + 1) in
+              let filter = Bytes.get_uint8 raw row_off in
+              if filter > 4 then ok := false;
+              let row = Bytes.sub raw (row_off+1) stride in
+              for x = 0 to stride - 1 do
+                let a = if x >= bpp then Bytes.get_uint8 row (x-bpp) else 0 in
+                let b = Bytes.get_uint8 prev x in
+                let c = if x >= bpp then Bytes.get_uint8 prev (x-bpp) else 0 in
+                let v = Bytes.get_uint8 row x in
+                let recon = match filter with
+                  | 0 -> v
+                  | 1 -> (v + a) land 0xFF
+                  | 2 -> (v + b) land 0xFF
+                  | 3 -> (v + (a+b)/2) land 0xFF
+                  | _ ->
+                      let p = a + b - c in
+                      let pa = abs (p-a) and pb = abs (p-b) and pc = abs (p-c) in
+                      let pr = if pa <= pb && pa <= pc then a
+                        else if pb <= pc then b else c in
+                      (v + pr) land 0xFF in
+                Bytes.set_uint8 row x recon
+              done;
+              Bytes.blit row 0 prev 0 stride;
+              for x = 0 to !w - 1 do
+                let si = x * bpp and di = (y * !w + x) * 3 in
+                if height16 then begin
+                  let sample = if !depth = 16
+                    then Bytes.get_uint16_be row si
+                    else Bytes.get_uint8 row si * 257 in
+                  Bytes.set_uint16_be img ((y * !w + x) * 2) sample
+                end else if !ctype = 3 then begin
+                  let idx = Bytes.get_uint8 row si in
+                  if idx >= Array.length !pal then ok := false
+                  else begin
+                    let (r, g, b) = !pal.(idx) in
+                    Bytes.set_uint8 img di r;
+                    Bytes.set_uint8 img (di+1) g;
+                    Bytes.set_uint8 img (di+2) b
+                  end
+                end else if channels >= 3 then begin
+                  let step = max 1 (!depth / 8) in
+                  Bytes.set img di (Bytes.get row si);
+                  Bytes.set img (di+1) (Bytes.get row (si+step));
+                  Bytes.set img (di+2) (Bytes.get row (si+2*step))
+                end else begin
+                  let g = Bytes.get row si in
+                  Bytes.set img di g; Bytes.set img (di+1) g;
+                  Bytes.set img (di+2) g
+                end
+              done
+            done;
+            if !ok then Some (!w, !h, img) else None
           end
-        done
-      done;
-      Some (!w, !h, img)
+        end
+      end
     end
   with _ -> None
-
 
 
 (* Radiance .hdr in linear light, full dynamic range (upstream
@@ -957,7 +1060,7 @@ type scene = { mutable parts : (string * part) list;
                mutable placements : glb_placement option list;
                mutable glb_groups : int;
                mutable collect_inst : bool;
-               mutable strict : bool;
+               mutable strict : bool; mutable scene_pivot : string;
                mutable ground_part : part }
 let default_rworld : Render.world =
   { Render.top = Math.v3 0.35 0.5 0.85;
@@ -990,7 +1093,7 @@ let scene = { parts=[]; light_at=(-3.,-4.,5.); light_power=900.;
               tonemap="aces"; clamp_indirect=10.; seed=1; render_round=0.; fast=false; wire=""; wire_hidden=true; wire_step=1; gate_spec=""; gate_ref=""; gate_stage="all"; res_tier=0; size_set=false; studio=false;
               photo=false; lens_k=0.; bloom_k=(-1.); groups=[]; unit="m"; log=[]; used=[]; last=None;
               default_smooth=0.; placements=[]; glb_groups=0;
-              collect_inst=false; strict=true; ground_part=default_ground_part }
+              collect_inst=false; strict=true; scene_pivot=""; ground_part=default_ground_part }
 
 let toks = ref [||] and pos = ref 0
 let here () =
@@ -1676,8 +1779,9 @@ let mat_preset name color color2 shader metal rough emissive emit_str transmissi
    shader="alpine"/"windows" preset overwrites it. *)
 let finish_kind_of shader transmission emissive alpha sheen =
   let (er,eg,eb) = emissive in
+  ignore shader;
   if transmission > 0. || max er (max eg eb) > 0. || alpha < 1.
-     || not (shader = "" || shader = "marble") then 0
+  then 0
   else if sheen >= 1. then 3 else 2
 
 (* upstream look(): names that used to say nothing *)
@@ -1963,18 +2067,18 @@ let signatures : (string * (string * arg_kind) list * string list) list =
      shape_kw @ ["r_major"; "r_minor"; "pitch"; "turns";
       "r_maj"; "r_out"; "r1"; "r_min"; "r_in"; "r0"; "r"; "p"; "n"; "segs";
       "segments"; "wire"]);
-    ("rect2d", [n "width"; n "h"; a "at"; n "r"; n "segs"], ["at"; "r"; "segs"; "rot"]);
+    ("rect2d", [n "w"; n "h"], ["w"; "h"; "width"; "at"; "r"; "segs"; "rot"]);
     ("circle2d", [n "r"], ["at"; "segs"; "d"; "diameter"]);
     ("arch2d", [n "half_w"; n "spring"; n "top"],
      ["half_w"; "spring"; "top"; "segs"; "at"]);
     ("ellipse2d", [n "rx"; n "ry"], ["at"; "segs"]);
     ("slot2d", [n "length"; n "width"], ["at"; "segs"]);
-    ("regpoly2d", [n "n"; n "r"], ["at"; "segs"; "d"; "diameter"]);
-    ("fillet2d", [n "r"], ["segs"]);
-    ("chamfer2d", [n "d"], ["segs"]);
-    ("offset2d", [n "d"], ["join"; "segs"]);
-    ("union2d", [a "b"], []); ("cut2d", [a "b"], []);
-    ("intersect2d", [a "b"], []);
+    ("regpoly2d", [n "n"; n "r"], ["at"; "segs"; "d"; "diameter"; "rot"]);
+    ("fillet2d", [a "points"; n "r"], ["segs"]);
+    ("chamfer2d", [a "points"; n "d"], ["segs"]);
+    ("offset2d", [a "points"; n "d"], ["join"; "segs"]);
+    ("union2d", [a "a"; a "b"], []); ("cut2d", [a "a"; a "b"], []);
+    ("intersect2d", [a "a"; a "b"], []);
     (* pipe ops: positional excludes the part before | *)
     ("add", [p "b"], ["at"]); ("cut", [p "b"], ["at"]);
     ("intersect", [p "b"], ["at"]); ("inter", [p "b"], ["at"]);
@@ -2133,7 +2237,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "lens"; "transparent"; "seed"; "threads"; "frames"; "fps"; "shutter"]);
     ("ground", [a "name"], mat_kw);
     ("snow", [n "amount"; n "size"], ["amount"; "size"; "wind"; "gust"; "fog"; "drift"]);
-    ("rain", [n "amount"; n "size"], ["amount"; "size"; "wind"; "gust"; "fog"; "wet"]);
+    ("rain", [n "amount"; n "size"], ["amount"; "size"; "wind"; "gust"; "fog"; "wet"; "drift"]);
     ("fog", [n "amount"; n "height"], ["amount"; "density"; "height"; "color"; "wind"; "gust"]);
     ("wind", [a "speed"], ["speed"; "dir"; "gust"]);
     ("sqrt", [n "x"], []); ("sin", [n "x"], []); ("cos", [n "x"], []);
@@ -2345,9 +2449,11 @@ let validate_args ~pipe name (args, kwargs) =
                              "gaussian"; "gaussian_save";
                              "gaussian_preview"; "gaussian_lowpoly";
                              "gaussian_follow";
-                             "gaussian_optimize"]
+                             "gaussian_optimize";
+                             "fillet2d"; "chamfer2d"; "offset2d";
+                             "union2d"; "cut2d"; "intersect2d"]
         then match args with
-          | (VPart _ | VItems _ | VList []) :: rest -> (rest, true)
+          | (VPart _ | VItems _ | VList _) :: rest -> (rest, true)
           | _ -> (args, false)
         else (args, false) in
       let npos = Array.length pos_specs in
@@ -2371,9 +2477,18 @@ let validate_args ~pipe name (args, kwargs) =
         if not (List.mem k valid)
            && not (List.mem (alias_of k) valid)
            && not (List.mem name ["bevel"; "fillet"]
-                   && (k = "r" || k = "radius")) then
-          fail "%s: unknown keyword '%s' (valid: %s)"
-            name k (String.concat " " valid);
+                   && (k = "r" || k = "radius")) then begin
+          let best = List.fold_left (fun (bd, bw) w ->
+            let d = edits k w in
+            if d < bd then (d, w) else (bd, bw))
+            (max_int, "") valid in
+          let hint = if fst best <= max (String.length k / 3) 1
+                     then Printf.sprintf "; did you mean '%s'?"
+                            (snd best)
+                     else "" in
+          fail "%s: unknown keyword '%s'%s (valid: %s)"
+            name k hint (String.concat " " valid)
+        end;
         let kk = kw_kind k in
         if kk <> AAny && not (kind_ok kk v) then
           if k = "axis" then
@@ -2386,6 +2501,10 @@ let validate_args ~pipe name (args, kwargs) =
           | VStr ("x" | "y" | "z" | "X" | "Y" | "Z" | "-x" | "-y" | "-z") -> ()
           | VStr _ ->
               fail "%s: axis must be x, y or z, not a string (quote it if a variable has that name)" name
+          | _ -> ());
+        if k = "segs" then (match v with
+          | VNum x when not (Float.is_finite x) ->
+              fail "%s: segs must be a finite number" name
           | _ -> ());
         if k = "at" then (match v with
           | VVec _ | VList _ | VItems _ -> ()
@@ -3174,7 +3293,7 @@ and mk_part sdf = VPart { sdf; color=(0.8,0.8,0.8); mat_name="default";
                           tpos=(0.,0.,0.); trot=(0.,0.,0.); tscale=(1.,1.,1.);
                           axes=((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)); skin=[]; skin_bind=None;
                           tex=None; tex_paths=[None;None;None;None;None];
-                          tex_scale=1.; use_uv=true; pivot=(0.,0.,0.); uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None }
+                          tex_scale=1.; use_uv=true; pivot=(0.,0.,0.); pivot_mode=""; uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None }
 
 and mk_mesh_part sdf mesh =
   match mk_part sdf with
@@ -5279,8 +5398,9 @@ and remesh_mesh ?max_genus (m : Mesh.mesh) size =
     warn_put "remesh: what is thinner than a voxel is lost or swollen";
   let out = mesh_xform out (fun p -> Math.add (Math.mul p h) center) in
   (* P1-4: fragment + internal cavity shell removal *)
-  let (out, cleanup_report) = Implicit.cleanup ?max_genus out in
-  scene.log <- scene.log @ [cleanup_report];
+  let (out, cleanup_report) =
+    Implicit.cleanup ?max_genus ~drop_cavity:false out in
+  ignore cleanup_report;
   out
 (* mend.rt scatter + inset.rt picked + lang.rt rand *)
 and rand01 i seed = Eval_kernel.rand01 i seed
@@ -5449,6 +5569,14 @@ and section_of_part (p : part) z =
   | None -> (0., 0)
   | Some m ->
     let (vs, ts) = Mesh.tri_mesh m in
+    (* corners left on the plane but for rounding count as
+       on it (upstream section tolerance) *)
+    let zlo = ref 1e300 and zhi = ref (-1e300) in
+    Array.iter (fun v ->
+      zlo := min !zlo v.Math.z; zhi := max !zhi v.Math.z) vs;
+    let eps = 1e-9 *. (1. +. abs_float z +. (!zhi -. !zlo)) in
+    let below vz = vz < z -. eps in
+    let on_plane vz = abs_float (vz -. z) <= eps in
     let pts = ref [] and keys = ref [] in
     let flat = ref [] in (* (edge key, segment index) *)
     let pkey u v =
@@ -5460,12 +5588,12 @@ and section_of_part (p : part) z =
         let ends = Array.make 2 ((0.,0.,0.), 0, 0) in
         for i = 0 to 2 do
           let a = t.(i) and b = t.((i + 1) mod 3) in
-          let up = vs.(a).Math.z < z in
-          if up <> (vs.(b).Math.z < z) then begin
+          let up = below vs.(a).Math.z in
+          if up <> below vs.(b).Math.z then begin
             let (low, high) = if up then (a, b) else (b, a) in
             let lo = vs.(low) and hi = vs.(high) in
             ends.(if up then 1 else 0) <-
-              if hi.Math.z = z then
+              if on_plane hi.Math.z then
                 ((hi.Math.x, hi.Math.y, hi.Math.z), high, high)
               else
                 let f = (z -. lo.Math.z) /. (hi.Math.z -. lo.Math.z) in
@@ -5732,18 +5860,23 @@ and bone_spec_of_value v =
       let tail = match rest with _ :: t :: _ -> pt t | _ -> None in
       let parent = match rest with
         | _ :: _ :: VStr u :: _ -> if u = "" then None else Some u
+        | _ :: _ :: _ :: _ -> Some "not a parent"
         | _ -> None in
       let socket = match rest with
         | _ :: _ :: _ :: VStr "socket" :: _ -> true | _ -> false in
       Some (n, head, tail, parent, socket)
   | _ -> None
 and bone_specs_of_value = function
-  | VItems items -> List.filter_map bone_spec_of_value items
+  | VItems items ->
+      List.map (fun v ->
+        match bone_spec_of_value v with
+        | Some spec -> spec
+        | None -> ("", None, None, None, false)) items
   | _ -> []
 and turn_of_value = function
   | VNum d -> Rig.Deg d
   | VVec (x,y,z) -> Rig.Euler (Math.v3 x y z)
-  | _ -> Rig.Deg 0.
+  | _ -> failwith (Printf.sprintf "%s: pose: a turn is degrees or (rx, ry, rz)" (pos_str !call_at))
 
 (* anim.rt Spring::swing: exact for a spring whose rest moves
    evenly. [sag] is where the bone ends come to rest, bones to
@@ -6475,6 +6608,15 @@ and call name (args, kwargs) : value =
         (pos_str !call_at) op)
   | "bind", (VPart _ as part :: rest) ->
       apply_pipe "bind" part (rest, kwargs)
+  | "pivot", [VStr ("base" | "center" | "origin" as mode)] ->
+      scene.scene_pivot <- mode; VNone
+  | "pivot", [VStr other] ->
+      failwith (Printf.sprintf "%s: pivot: unknown pivot '%s'"
+                  (pos_str !call_at) other)
+  | "pivot", [VVec _] ->
+      failwith (Printf.sprintf
+        "%s: pivot: a point pivot applies to one part: part | pivot((x,y,z))"
+        (pos_str !call_at))
   | "group", [VStr path; VItems items] ->
       let names = List.filter_map
         (function VStr s -> Some s | _ -> None) items in
@@ -6936,7 +7078,10 @@ and call name (args, kwargs) : value =
       let size = match args with
         | _ :: VNum n :: _ -> n
         | _ -> kwnum kwargs "size" 1. in
-      let add = bone_specs_of_value (kw kwargs "add" VNone) in
+      let add = match kw kwargs "add" VNone with
+        | VNone -> []
+        | VItems _ as v -> bone_specs_of_value v
+        | _ -> failwith (Printf.sprintf "%s: skeleton: takes biped, bird, quadruped or a list of bones, and add= a list of bones" (pos_str !call_at)) in
       let root_bone = match kw kwargs "root" VNone with
         | VNum x -> x <> 0. | VStr "true" -> true | _ -> false in
       let like = match kw kwargs "names" VNone with
@@ -7051,7 +7196,8 @@ and call name (args, kwargs) : value =
       (match Rig.pose_turns ~move r (List.rev !turns) with
        | Ok r -> VRig r
        | Error msg -> rig_fail msg)
-  | "pose", (rig :: _) -> rig
+  | "pose", _ ->
+      rig_fail "pose: takes a skeleton (or pose) first"
   | "cycle", (VRig r :: rest) ->
       (* exact Anim.cycle: ready-made motions from anim.txt;
          time is (frame, frames, fps) from the script env, as
@@ -7093,7 +7239,8 @@ and call name (args, kwargs) : value =
                "reach: %s is %.3f short of its target" bone short);
            VRig r
        | Error msg -> rig_fail msg)
-  | "reach", (rig :: _) -> rig
+  | "reach", _ ->
+      rig_fail "reach: takes a pose, a bone and a point"
   | "jiggle", (VRig r :: rest) ->
       if !jiggle_again = 1 then VRig r
       else jiggle_op r rest kwargs
@@ -7415,7 +7562,18 @@ and call name (args, kwargs) : value =
         | VItems l ->
             "[" ^ String.concat ", " (List.map show l) ^ "]"
         | VPart _ -> "<mesh>"
-        | VRig _ -> "<skeleton>"
+        | VRig r ->
+            String.concat "; " (List.init (Rig.bone_count r)
+              (fun i ->
+                let b = Rig.get r i in
+                Printf.sprintf "%s (%s, %s, %s)%s"
+                  (Rig.name r i)
+                  (Num.f64_to_string b.Rig.head.Math.x)
+                  (Num.f64_to_string b.Rig.head.Math.y)
+                  (Num.f64_to_string b.Rig.head.Math.z)
+                  (if b.Rig.up >= 0 && b.Rig.up < Rig.bone_count r
+                      && b.Rig.up <> i
+                   then " <- " ^ Rig.name r b.Rig.up else "")))
         | VNone -> "none" in
       scene.log <- scene.log @
         [String.concat "" (List.map (fun v -> show v ^ " ") args)];
@@ -7550,6 +7708,14 @@ and call name (args, kwargs) : value =
       let unit = Export.unit_mm scene.unit /. 1000. in
       scene.air_t <- env_num "frame" 0. /. env_num "fps" 30.;
       scene.air_fps <- env_num "fps" 30.;
+      List.iter (fun k ->
+        match kw kwargs k VNone with
+        | VNum _ | VNone -> ()
+        | _ -> failwith (Printf.sprintf
+                 "%s: %s: argument '%s' must be a number"
+                 (pos_str !call_at) name k))
+        ["amount"; "size"; "gust"; "fog"; "wet"; "drift";
+         "height"; "density"];
       let wind_of at_name =
         (* upstream: only wind() takes speed by position *)
         match (if name = "wind" then List.nth_opt args 0 else None) with
@@ -7559,8 +7725,14 @@ and call name (args, kwargs) : value =
                 | VNum x -> (x, 0., 0.)
                 | VVec v -> v
                 | _ -> scene.air_wind) in
-      if name = "wind" then
+      if name = "wind" then begin
+        (match List.nth_opt args 0, kw kwargs "speed" VNone with
+         | Some (VNum _ | VVec _), _ | None, (VNum _ | VVec _ | VNone) -> ()
+         | _ -> failwith (Printf.sprintf
+                  "%s: wind: argument 'speed' must be a number or (x,y,z)"
+                  (pos_str !call_at)));
         scene.air_wind <- wind_of "speed"
+      end
       else begin
         scene.air_wind <- wind_of "wind";
         let much = match args with
@@ -7603,11 +7775,22 @@ and call name (args, kwargs) : value =
         scene.spp <- max scene.spp 96
       end;
       ignore (call "render" (args, kwargs)); VNone
+  | "rect2d", [] ->
+      call "rect2d" ([VNum (kwnum kwargs "w"
+                              (kwnum kwargs "width" 1.));
+                      VNum (kwnum kwargs "h" 1.)], kwargs)
+  | "rect2d", [VNum w] ->
+      call "rect2d" ([VNum w; VNum (kwnum kwargs "h" w)], kwargs)
   | "rect2d", [VNum w; VNum h] ->
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
       value_of_loops (Flat.rect2d ~at:at2
-        ~r:(kwnum kwargs "r" 0.) ~segs:(int_of_float (kwnum kwargs "segs" 32.)) w h)
+        ~r:(kwnum kwargs "r" 0.) ~segs:(int_of_float (kwnum kwargs "segs" 8.)) w h)
+  | "circle2d", [] ->
+      call "circle2d" ([VNum (kwnum kwargs "r"
+                               (kwnum kwargs "d"
+                                  (kwnum kwargs "diameter" 2.) /. 2.))],
+                       kwargs)
   | "circle2d", [VNum r] ->
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
@@ -7684,7 +7867,7 @@ and call name (args, kwargs) : value =
   | "fillet2d", [sketch; VNum r] ->
       (match loops_of_value sketch with
        | Some ls -> value_of_loops
-           (Flat.fillet2d ~segs:(int_of_float (kwnum kwargs "segs" 24.)) r ls)
+           (Flat.fillet2d ~segs:(int_of_float (kwnum kwargs "segs" 6.)) r ls)
        | None -> failwith "fillet2d: 'points' must be a sketch")
   | "chamfer2d", [sketch; VNum d] ->
       (match loops_of_value sketch with
@@ -7694,9 +7877,11 @@ and call name (args, kwargs) : value =
       (match loops_of_value sketch with
        | Some ls ->
            let join = match kw kwargs "join" VNone with
-             | VStr "round" -> `Round | _ -> `Miter in
+             | VStr "round" -> `Round
+             | VStr "miter" | VNone -> `Miter
+             | _ -> failwith "offset2d: join must be miter or round" in
            value_of_loops (Flat.offset2d ~join
-             ~segs:(int_of_float (kwnum kwargs "segs" 24.)) d ls)
+             ~segs:(int_of_float (kwnum kwargs "segs" 6.)) d ls)
        | None -> failwith "offset2d: 'points' must be a sketch")
   | "union2d", [a; b] ->
       (match loops_of_value a, loops_of_value b with
@@ -7730,11 +7915,11 @@ and call name (args, kwargs) : value =
   | "ellipse2d", [VNum rx; VNum ry] ->
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
-      value_of_loops (Flat.ellipse2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 64.)) rx ry)
+      value_of_loops (Flat.ellipse2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 32.)) rx ry)
   | "slot2d", [VNum l; VNum w] ->
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
-      value_of_loops (Flat.slot2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 48.)) l w)
+      value_of_loops (Flat.slot2d ~at:at2 ~segs:(int_of_float (kwnum kwargs "segs" 16.)) l w)
   | "arch2d", [VNum hw; VNum spring; VNum top] ->
       (* arch opening loop: straight legs + elliptical arc,
          72 segments by default (was 5 hand points = polygon) *)
@@ -7747,6 +7932,8 @@ and call name (args, kwargs) : value =
         (-. hw *. cos a, spring +. rise *. sin a, 0.)) in
       VList ((-.hw, 0., 0.) :: arc @ [(hw, 0., 0.)])
   | "regpoly2d", [VNum n; VNum rad] ->
+      if not (Float.is_finite n) || n <> floor n then
+        failwith "regpoly2d: n must be a whole number of at least 3";
       let at2 = match kw kwargs "at" VNone with
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
       value_of_loops (Flat.regpoly2d ~at:at2
@@ -7982,6 +8169,10 @@ and call name (args, kwargs) : value =
           if rp.Read.uv <> [] then begin
             let m = turn rp.Read.mesh in
             List.iter2 (fun f fuv ->
+              let boxed = List.length fuv <> List.length f in
+              let fuv = if boxed
+                        then List.map (fun _ -> (0., 0.)) f
+                        else fuv in
               let corners = List.combine f fuv in
               (* upstream 1.3.2 uv::face: warped quad fan
                  rotated as tri_mesh cuts it *)
@@ -7998,9 +8189,10 @@ and call name (args, kwargs) : value =
                     | (b, ub) :: ((c, uc) :: _ as tl) ->
                         let pos i =
                           Math.mul m.Mesh.verts.(i) scale in
-                        entries := Math.v3 (fst uc) (snd uc) 1.
-                          :: Math.v3 (fst ub) (snd ub) 1.
-                          :: Math.v3 (fst ua) (snd ua) 1.
+                        let z = if boxed then 0. else 1. in
+                        entries := Math.v3 (fst uc) (snd uc) z
+                          :: Math.v3 (fst ub) (snd ub) z
+                          :: Math.v3 (fst ua) (snd ua) z
                           :: pos c :: pos b :: pos a :: !entries;
                         fan tl
                     | _ -> () in
@@ -8026,8 +8218,10 @@ and call name (args, kwargs) : value =
            from the file unit to the scene unit (upstream) *)
         let from = match kw kwargs "from" VNone with
           | VStr u -> u
-          | _ -> if loaded.Read.unit = "" then "mm"
-                 else loaded.Read.unit in
+          | _ -> if loaded.Read.unit <> "" then loaded.Read.unit
+                 else if Filename.check_suffix lower ".glb"
+                         || Filename.check_suffix lower ".gltf"
+                 then "m" else "mm" in
         let to_ = match kw kwargs "to" VNone with
           | VStr u -> u | _ -> from in
         let k = Export.unit_mm from /. Export.unit_mm to_ in
@@ -8348,7 +8542,7 @@ and call name (args, kwargs) : value =
       let start = kwnum kwargs "start" (-90.) *. Float.pi/.180. in
       let finish = kwnum kwargs "end" 90. *. Float.pi/.180. in
       let r = kwnum kwargs "r" 0.08 in
-      let n = int_of_float (kwnum kwargs "segs" 64.) in
+      let n = int_of_float (kwnum kwargs "segs" 24.) in
       let pts = List.init (n+1) (fun i ->
         let a = start +. (finish-.start)*.float_of_int i/.float_of_int n in
         (cx+.rx*.cos a, cy, cz+.rz*.sin a)) in
@@ -9409,7 +9603,18 @@ and apply_pipe op v (args, kwargs) : value =
     | "subtract" | "difference" -> "cut"
     | "material" -> "mat" | "instance" -> "inst"
     | other -> other in
-  if op = "color" then
+  (match v with
+   | VPart p when p.skin_bind <> None
+       && List.mem op ["move"; "rot"; "scale"; "mirror"; "array";
+                       "radial"; "deform"; "sculpt"; "carve"; "clay";
+                       "bevel"; "fillet"; "cut"; "add"; "intersect";
+                       "decimate"; "remesh"; "bisect"; "inset";
+                       "offset"; "shell"; "solidify"; "subsurf"] ->
+       note_warn "changed after bind(), so the GLB has it as a still; bind last"
+   | _ -> ());
+  if List.mem op ["pose"; "cycle"; "reach"; "jiggle"; "bone"] then
+    call op (v :: args, kwargs)
+  else if op = "color" then
     (* upstream color(r,g,b,a): sets only the colour (and alpha) *)
     let num_at i name =
       match List.nth_opt args i with
@@ -9475,20 +9680,22 @@ and apply_pipe op v (args, kwargs) : value =
                  tpos=(0.,0.,0.); trot=(0.,0.,0.); tscale=(1.,1.,1.);
                  axes=((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)); skin=[]; skin_bind=None;
                  tex=None; tex_paths=[None;None;None;None;None]; tex_scale=1.;
-                 use_uv=true; pivot=(0.,0.,0.); uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None } in
+                 use_uv=true; pivot=(0.,0.,0.); pivot_mode=""; uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None } in
     apply_pipe op (VPart base) (args, kwargs)
   else if loops_of_value v <> None then
     (* 2D sketch pipe via Flat (fillet/chamfer/offset/booleans) *)
     let ls = match loops_of_value v with Some ls -> ls | None -> [] in
     (match op, args with
      | "fillet2d", [VNum r] -> value_of_loops
-         (Flat.fillet2d ~segs:(int_of_float (kwnum kwargs "segs" 24.)) r ls)
+         (Flat.fillet2d ~segs:(int_of_float (kwnum kwargs "segs" 6.)) r ls)
      | "chamfer2d", [VNum d] -> value_of_loops (Flat.chamfer2d d ls)
      | "offset2d", [VNum d] ->
          let join = match kw kwargs "join" VNone with
-           | VStr "round" -> `Round | _ -> `Miter in
+           | VStr "round" -> `Round
+           | VStr "miter" | VNone -> `Miter
+           | _ -> failwith "offset2d: join must be miter or round" in
          value_of_loops (Flat.offset2d ~join
-           ~segs:(int_of_float (kwnum kwargs "segs" 24.)) d ls)
+           ~segs:(int_of_float (kwnum kwargs "segs" 6.)) d ls)
      | "union2d", [other] ->
          (match loops_of_value other with
           | Some lb -> value_of_loops (Flat.union2d ls lb)
@@ -9694,7 +9901,10 @@ and apply_pipe op v (args, kwargs) : value =
       let (dx,dy,dz) = xyz_of "move" ("x", "y", "z") 0.
                           args kwargs in
       let (ox,oy,oz) = p.tpos in
+      let (px,py,pz) = p.pivot in
       VPart { p with tpos = (ox+.dx, oy+.dy, oz+.dz);
+                     pivot = (if p.pivot_mode = "" then p.pivot
+                              else (px+.dx, py+.dy, pz+.dz));
                      mesh = mesh_move p (dx,dy,dz);
                      sdf = sd_move (dx,dy,dz) p.sdf }
   | "rot", _ when not (match args with
@@ -9926,7 +10136,12 @@ and apply_pipe op v (args, kwargs) : value =
          clearcoat/normal maps leave shader and colour intact. *)
       let tex_arg key idx =
         match kw kwargs key VNone with
-        | VStr path -> Some path
+        | VStr path ->
+            if String.trim path = "" then
+              failwith (Printf.sprintf
+                "%s: mat: expected a non-empty texture path"
+                (pos_str !call_at));
+            Some path
         | _ -> List.nth_opt p.tex_paths idx |> Option.join in
       let ti012 = [tex_arg "texture" 0; tex_arg "rough_tex" 1;
                    tex_arg "bump_tex" 2] in
@@ -10304,8 +10519,14 @@ and apply_pipe op v (args, kwargs) : value =
        | Some m ->
            (* A bound part decimates its rest shape, so every
               frame collapses the same edges and the weights
-              carry the result; the posed mesh follows by the
-              same blend. *)
+              carry the result.  When the bind mark matches the
+              current verts, rebind from the rest soup (segment
+              B); otherwise blend posed verts/weights/uv by the
+              collapse map (segment A). *)
+           let bound_mark = match p.skin_bind with
+             | Some b when b.Rig.mark = Rig.mark m.Mesh.verts 0L ->
+                 Some b
+             | _ -> None in
            let bound = match p.skin_bind with
              | Some b when Array.length b.Rig.rest
                            = Array.length m.Mesh.verts -> Some b
@@ -10316,68 +10537,92 @@ and apply_pipe op v (args, kwargs) : value =
              | None -> m in
            let (m_rest, stuck, lost, from) =
              Decimate.decimate m_in ratio faces in
-           let m' = match bound with
-             | Some _ ->
-                 { m_rest with Mesh.verts =
-                     Array.map (fun blend ->
-                       List.fold_left (fun acc (i, k) ->
-                         Math.add acc
-                           (Math.mul m.Mesh.verts.(i) k))
-                         Math.zero blend) from }
-             | None -> m_rest in
            if stuck then
              note_warn
                "decimate stopped early: the shape would change";
            if lost then
              note_warn "decimate changed the shape";
-           let skin_bind = match p.skin_bind with
-             | Some b when Array.length b.Rig.rest
-                           = Array.length m.Mesh.verts ->
-                 Some { b with Rig.rest =
-                   Array.mapi (fun vi blend ->
-                     let acc = Hashtbl.create 8 in
-                     List.iter (fun (i, k) ->
-                       let sh = b.Rig.rest.(i).Rig.s in
-                       Array.iteri (fun j bone ->
-                         let wgt = sh.Rig.w.(j) *. k in
-                         if wgt > 0. then
-                           Hashtbl.replace acc bone
-                             (wgt +. (match Hashtbl.find_opt acc bone
-                                      with Some x -> x | None -> 0.)))
-                         sh.Rig.b) blend;
-                     let shares = Hashtbl.fold
-                       (fun bone wgt l -> (bone, wgt) :: l) acc [] in
-                     let shares = List.sort
-                       (fun (_, a) (_, c) -> compare c a) shares in
-                     let top = List.filteri (fun i _ -> i < 4) shares in
-                     let tot = List.fold_left
-                       (fun a (_, wgt) -> a +. wgt) 0. top in
-                     let ba = Array.make 4 0 and wa = Array.make 4 0. in
-                     List.iteri (fun j (bone, wgt) ->
-                       ba.(j) <- bone;
-                       wa.(j) <- if tot > 0. then wgt /. tot else 0.)
-                       top;
-                     let (dom, _) = match blend with
-                       | (i, _) :: _ -> (i, 0.) | [] -> (0, 0.) in
-                     { b.Rig.rest.(dom) with
-                       Rig.p = m_rest.Mesh.verts.(vi);
-                       Rig.s = { Rig.b = ba; Rig.w = wa } }) from }
-             | other -> other in
-           let uv = match p.uv with
-             | Some l when List.length l
-                           = Array.length m.Mesh.verts ->
-                 let a = Array.of_list l in
-                 Some (Array.to_list
-                         (Array.map (fun blend ->
-                            List.fold_left (fun (x, y) (i, k) ->
-                              let (u, v) = a.(i) in
-                              (x +. u *. k, y +. v *. k))
-                              (0., 0.) blend) from))
-             | other -> other in
-           VPart { p with
-                   lod = (if Float.is_nan ratio then 0.5
-                          else clamp ratio 0.02 1.);
-                   mesh = Some m'; skin_bind; uv }
+           let lod = if Float.is_nan ratio then 0.5
+                     else clamp ratio 0.02 1. in
+           (match bound_mark with
+            | Some b ->
+                let posed = { m_rest with Mesh.verts =
+                                Array.copy m_rest.Mesh.verts } in
+                let dom = Array.map (fun blend ->
+                  fst (List.fold_left (fun (bi, bw) (i, w) ->
+                    if w > bw then (i, w) else (bi, bw))
+                    (0, -1.) blend)) from in
+                let bind = Rig.rebind posed b dom in
+                let rest_soup = match p.uv with
+                  | Some uvs -> Mesh.uv_soup_of_corners m_in
+                                  (Array.of_list uvs)
+                  | None -> None in
+                let uv = match rest_soup with
+                  | Some soup ->
+                      let corners = Mesh.uv_soup_corners m_rest soup in
+                      if Array.length corners
+                         = 3 * List.length posed.Mesh.faces
+                      then Some (Array.to_list
+                           (Array.map (fun q -> (q.Math.x, q.Math.y))
+                              corners))
+                      else p.uv
+                  | None -> p.uv in
+                VPart { p with lod; mesh = Some posed;
+                               skin_bind = Some bind; uv }
+            | None ->
+                let m' = match bound with
+                  | Some _ ->
+                      { m_rest with Mesh.verts =
+                          Array.map (fun blend ->
+                            List.fold_left (fun acc (i, k) ->
+                              Math.add acc
+                                (Math.mul m.Mesh.verts.(i) k))
+                              Math.zero blend) from }
+                  | None -> m_rest in
+                let skin_bind = match bound with
+                  | Some b ->
+                      Some { b with Rig.rest =
+                        Array.mapi (fun vi blend ->
+                          let acc = Hashtbl.create 8 in
+                          List.iter (fun (i, k) ->
+                            let sh = b.Rig.rest.(i).Rig.s in
+                            Array.iteri (fun j bone ->
+                              let wgt = sh.Rig.w.(j) *. k in
+                              if wgt > 0. then
+                                Hashtbl.replace acc bone
+                                  (wgt +. (match Hashtbl.find_opt acc bone
+                                           with Some x -> x | None -> 0.)))
+                              sh.Rig.b) blend;
+                          let shares = Hashtbl.fold
+                            (fun bone wgt l -> (bone, wgt) :: l) acc [] in
+                          let shares = List.sort
+                            (fun (_, a) (_, c) -> compare c a) shares in
+                          let top = List.filteri (fun i _ -> i < 4) shares in
+                          let tot = List.fold_left
+                            (fun a (_, wgt) -> a +. wgt) 0. top in
+                          let ba = Array.make 4 0 and wa = Array.make 4 0. in
+                          List.iteri (fun j (bone, wgt) ->
+                            ba.(j) <- bone;
+                            wa.(j) <- if tot > 0. then wgt /. tot else 0.)
+                            top;
+                          let (dom, _) = match blend with
+                            | (i, _) :: _ -> (i, 0.) | [] -> (0, 0.) in
+                          { b.Rig.rest.(dom) with
+                            Rig.p = m_rest.Mesh.verts.(vi);
+                            Rig.s = { Rig.b = ba; Rig.w = wa } }) from }
+                  | None -> p.skin_bind in
+                let uv = match p.uv with
+                  | Some l when List.length l
+                                = Array.length m.Mesh.verts ->
+                      let a = Array.of_list l in
+                      Some (Array.to_list
+                              (Array.map (fun blend ->
+                                 List.fold_left (fun (x, y) (i, k) ->
+                                   let (u, v) = a.(i) in
+                                   (x +. u *. k, y +. v *. k))
+                                   (0., 0.) blend) from))
+                  | other -> other in
+                VPart { p with lod; mesh = Some m'; skin_bind; uv })
        | None -> v)
   | "subdivide", _ | "subsurf", _ ->
       let levels = match args with
@@ -10545,21 +10790,54 @@ and apply_pipe op v (args, kwargs) : value =
   | "scale", [VNum k] ->
       let f = p.sdf in
       let (ax,ay,az) = p.tscale in
+      let (px,py,pz) = p.pivot in
       VPart { p with tscale = (ax*.k, ay*.k, az*.k);
+                     pivot = (if p.pivot_mode = "" then p.pivot
+                              else (px*.k, py*.k, pz*.k));
                      mesh = mesh_scale p (k,k,k);
                      sdf = (fun (x,y,z) -> k *. f (x/.k, y/.k, z/.k)) }
   | "scale", [VVec (sx,sy,sz)] ->
       let f = p.sdf in
       let m = min sx (min sy sz) in
       let (ax,ay,az) = p.tscale in
+      let (px,py,pz) = p.pivot in
       VPart { p with tscale = (ax*.sx, ay*.sy, az*.sz);
+                     pivot = (if p.pivot_mode = "" then p.pivot
+                              else (px*.sx, py*.sy, pz*.sz));
                      mesh = mesh_scale p (sx,sy,sz);
                      sdf = (fun (x,y,z) -> m *. f (x/.sx, y/.sy, z/.sz)) }
   | "solidify", _ -> shell_op "solidify" p args kwargs false
-  | "pivot", [VVec v] -> VPart { p with pivot = v }
-  | "pivot", [VStr "base"] -> VPart { p with pivot = (0.,0.,0.) }
-  | "pivot", [VStr "center"] -> v
-  | "pivot", _ -> v
+  | "color", _ ->
+      (* upstream color(r,g,b,a): sets only the colour *)
+      let (c, alpha) = match args with
+        | [VNum r; VNum g; VNum b] -> (lin_color (r,g,b), p.alpha)
+        | [VNum r; VNum g; VNum b; VNum a] ->
+            (lin_color (r,g,b), a)
+        | [VVec c] -> (lin_color c, p.alpha)
+        | [VStr str] -> (match hex_color str with
+            | Some c -> (c, p.alpha)
+            | None -> fail_bad_args op)
+        | _ -> fail_bad_args op in
+      VPart { p with color = c; alpha }
+  | "pivot", [VVec v] ->
+      VPart { p with pivot = v; pivot_mode = "point" }
+  | "pivot", [VStr ("base" | "center" | "origin" as mode)] ->
+      let pv = match mode, p.mesh with
+        | "origin", _ -> (0.,0.,0.)
+        | _, Some m ->
+            let (lo, hi) = Mesh.bbox m in
+            if mode = "base"
+            then ((lo.Math.x +. hi.Math.x) /. 2.,
+                  (lo.Math.y +. hi.Math.y) /. 2., lo.Math.z)
+            else ((lo.Math.x +. hi.Math.x) /. 2.,
+                  (lo.Math.y +. hi.Math.y) /. 2.,
+                  (lo.Math.z +. hi.Math.z) /. 2.)
+        | _, None -> (0.,0.,0.) in
+      VPart { p with pivot = pv; pivot_mode = mode }
+  | "pivot", [VStr other] ->
+      failwith (Printf.sprintf "%s: pivot: unknown pivot '%s'"
+                  (pos_str !call_at) other)
+  | "pivot", _ -> fail_bad_args op
   | "unwrap", _ ->
       let angle = match args with
         | VNum a :: _ -> a
@@ -10897,7 +11175,15 @@ and apply_pipe op v (args, kwargs) : value =
         (vdot lie a0, vdot lie a1, vdot lie a2) in
       let fcol k = match kw kwargs k VNone with
         | VVec c -> Some (lin_color c)
-        | VStr str -> hex_color str | _ -> None in
+        | VStr str -> (match hex_color str with
+            | Some _ as c -> c
+            | None -> failwith (Printf.sprintf
+                "%s: fur: argument '%s' must be (r,g,b) or a hex colour"
+                (pos_str !call_at) k))
+        | VNone -> None
+        | _ -> failwith (Printf.sprintf
+            "%s: fur: argument '%s' must be (r,g,b) or a hex colour"
+            (pos_str !call_at) k) in
       let fur_color = fcol "color" in
       let fur_tip = match fcol "tip" with
         | Some _ as t -> t | None -> fur_color in
@@ -10920,7 +11206,10 @@ and apply_pipe op v (args, kwargs) : value =
       apply_pipe "move" v ([VNum x; VNum y; VNum 0.], kwargs)
   | "move", [VNum x; VNum y; VNum z] ->
       let (ox,oy,oz) = p.tpos in
+      let (px,py,pz) = p.pivot in
       VPart { p with tpos = (ox+.x, oy+.y, oz+.z);
+                     pivot = (if p.pivot_mode = "" then p.pivot
+                              else (px+.x, py+.y, pz+.z));
                      mesh = mesh_move p (x,y,z);
                      sdf = sd_move (x,y,z) p.sdf }
   | "rot", [VNum rx; VNum ry; VNum rz] ->
@@ -15452,7 +15741,7 @@ let reset () =
   scene.ground_tex_scale <- 1.;
   scene.lights_count <- 0; scene.render_stats <- ""; scene.fast <- false;
   scene.wire <- ""; scene.wire_hidden <- true; scene.wire_step <- 1; scene.gate_spec <- ""; scene.gate_ref <- ""; scene.gate_stage <- "all"; scene.res_tier <- 0; scene.size_set <- false;
-  scene.groups <- []; scene.unit <- "m"; scene.log <- [];
+  scene.groups <- []; scene.scene_pivot <- ""; scene.unit <- "m"; scene.log <- [];
   scene.used <- []; scene.last <- None; loose := []; owed := [];
   sync_name_sets ();
   stmt_more := false; chain_more := false;
@@ -16203,68 +16492,6 @@ let export_mesh path fmt =
   output_string oc data; close_out oc;
   tri_count
 
-(* upstream 1.3.3 --merge: scene GLB as one mesh with one
-   material (Export.glb_merged, merge.rt). Eligibility in
-   upstream order: fur (own or the coat part after it),
-   moving (bound skin here), see-through, sheen, textured.
-   Returns the warning naming parts left on their own, ""
-   when none. Lights/camera/animation nodes are not in
-   this writer (residual vs export_glb_anim). *)
-let export_glb_merged path =
-  let mesh_of_part p =
-    match p.mesh with
-    | Some m -> m
-    | None ->
-        let tris = part_tris p in
-        let verts = Hashtbl.create 8192 in
-        let vlist = ref [] in
-        let vid (x,y,z) =
-          match Hashtbl.find_opt verts (x,y,z) with
-          | Some i -> i
-          | None ->
-              let i = Hashtbl.length verts in
-              Hashtbl.replace verts (x,y,z) i;
-              vlist := Math.v3 x y z :: !vlist; i in
-        let faces = List.map (fun (a,b,c) -> [vid a; vid b; vid c]) tris in
-        { Mesh.verts = Array.of_list (List.rev !vlist); faces } in
-  let named =
-    let live = List.filter (fun (name, _) ->
-      not (String.length name > 0 && name.[0] = '_')) scene.parts in
-    if live = [] then scene.parts else live in
-  let arr = Array.of_list named in
-  let furry i =
-    i < Array.length arr
-    && (let (_, p) = arr.(i) in p.fur <> None || p.coat) in
-  let parts = List.mapi (fun i (name, p) ->
-    let why =
-      if furry i || furry (i + 1) then "fur"
-      else if p.skin <> [] || p.skin_bind <> None then "moving"
-      else if p.alpha < 1. || p.transmission > 0. then "see-through"
-      else if p.sheen > 0. then "sheen"
-      else if List.exists (fun t -> t <> None) p.tex_paths
-      then "textured"
-      else "" in
-    let (r,g,b) = p.color in
-    let (er,eg,eb) = p.emissive in
-    (name, mesh_of_part p,
-     { Export.name = p.mat_name; color = Math.v3 r g b;
-       alpha = p.alpha; metallic = p.metal; roughness = p.rough;
-       emissive = Math.v3 er eg eb;
-       emission_strength = p.emit_str;
-       transmission = p.transmission; ior = p.ior;
-       clearcoat = p.clearcoat; sheen = p.sheen;
-       shader = p.shader;
-       color2 = (let (r2,g2,b2) = p.color2 in Math.v3 r2 g2 b2);
-       shader_scale = p.shader_scale },
-     why)) named in
-  let (data, told) = Export.glb_merged parts in
-  let oc = open_out_bin path in
-  output_string oc data; close_out oc;
-  if told = [] then ""
-  else "--merge left these parts on their own: "
-       ^ String.concat ", "
-           (List.map (fun (n, w) -> n ^ " (" ^ w ^ ")") told)
-
 (* GLB with animation clips: per-part mesh at frame 0, node
    translation keyframes from part centroid motion sampled by
    rerunning the script (clip name in env, t from 0). Parts
@@ -16291,10 +16518,10 @@ let part_centroid p =
   if !c = 0 then (0.,0.,0.)
   else let m = float_of_int !c in (!sx/.m, !sy/.m, !sz/.m)
 
-let export_glb_anim path script =
+let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
   (* P2-8: BOB_FAST_EXPORT=1 skips the animated/scene writer
      (shade/weld/render prep) for plain geometry *)
-  if Export.fast_export ()
+  if not merge && Export.fast_export ()
      && scene.clips = [] && scene.frames <= 1
      && scene.groups = []
      && List.for_all (fun (_, p) -> p.skin = []
@@ -16321,6 +16548,21 @@ let export_glb_anim path script =
   (* upstream Jf: shortest round-trip float, not %g *)
   let jf x =
     if Float.is_finite x then Num.f64_to_string x else "0" in
+  let jstr s =
+    let buf = Buffer.create (String.length s + 2) in
+    Buffer.add_char buf '"';
+    String.iter (fun c ->
+      match c with
+      | '"' -> Buffer.add_string buf "\\\""
+      | '\\' -> Buffer.add_string buf "\\\\"
+      | '\n' -> Buffer.add_string buf "\\n"
+      | '\r' -> Buffer.add_string buf "\\r"
+      | '\t' -> Buffer.add_string buf "\\t"
+      | c when Char.code c < 32 ->
+        Printf.bprintf buf "\\u%04x" (Char.code c)
+      | c -> Buffer.add_char buf c) s;
+    Buffer.add_char buf '"';
+    Buffer.contents buf in
   (* fur(export=) tube parts (coat) ride on the part before
      them: no node of their own, more primitives of its mesh,
      moving with it (upstream export.rt rest > 0) *)
@@ -16443,6 +16685,172 @@ let export_glb_anim path script =
     | (_,_,_,_,_,frames) :: _ ->
         (match frames with (f,_,_,_) :: _ -> f | [] -> [])
     | [] -> [] in
+  let mesh_of_part_early p =
+    match p.skin_bind, p.mesh with
+    | Some b, Some m ->
+        { Mesh.verts = Array.map (fun r -> r.Rig.p) b.Rig.rest;
+          faces = m.Mesh.faces }
+    | _, Some m -> m
+    | _, None ->
+        let tris = part_tris p in
+        let verts = Hashtbl.create 8192 in
+        let vlist = ref [] in
+        let vid (x,y,z) =
+          match Hashtbl.find_opt verts (x,y,z) with
+          | Some i -> i
+          | None ->
+              let i = Hashtbl.length verts in
+              Hashtbl.replace verts (x,y,z) i;
+              vlist := Math.v3 x y z :: !vlist; i in
+        let faces = List.map (fun (a,b,c) -> [vid a; vid b; vid c]) tris in
+        { Mesh.verts = Array.of_list (List.rev !vlist); faces } in
+  (* --merge: plain still parts become one synthetic merged
+     part in base_parts; the rest keep their own nodes,
+     animation, groups and units through this same writer *)
+  let merged_shade = ref None in
+  let merged_looks = ref [] in
+  let base_parts =
+    if not merge then base_parts
+    else begin
+      let coat_parents = List.map fst entry_coats in
+      let varies vals = match vals with
+        | [] -> false
+        | h :: _ -> List.exists (fun v ->
+            let (a,b,c) = h and (d,e,f) = v in
+            abs_float (a-.d) > 1e-4 || abs_float (b-.e) > 1e-4
+            || abs_float (c-.f) > 1e-4) vals in
+      let moving name =
+        let entries = List.concat_map (fun (_,_,_,_,_,frames) ->
+          List.filter_map (fun (ps,_,_,_) ->
+            List.find_opt (fun (n,_,_) -> n = name) ps) frames)
+          sampled in
+        varies (List.map (fun (_,_,c) -> c) entries)
+        || varies (List.map (fun (_,p,_) -> p.tpos) entries)
+        || varies (List.map (fun (_,p,_) -> p.trot) entries)
+        || varies (List.map (fun (_,p,_) -> p.tscale) entries) in
+      let why name p =
+        if p.fur <> None || List.mem name coat_parents then "fur"
+        else if p.skin <> [] || p.skin_bind <> None || moving name
+        then "moving"
+        else if p.alpha < 1. || p.transmission > 0. then "see-through"
+        else if p.sheen > 0. then "sheen"
+        else if List.exists (fun t -> t <> None) p.tex_paths
+        then "textured"
+        else "" in
+      let judged = List.map (fun ((name,p,_) as e) ->
+        (e, why name p)) base_parts in
+      let left = List.filter_map (fun ((name,_,_), w) ->
+        if w = "" then None else Some (name, w)) judged in
+      merge_warn := (if left = [] then ""
+        else "--merge left these parts on their own: "
+             ^ String.concat ", "
+                 (List.map (fun (n,w) -> n ^ " (" ^ w ^ ")") left));
+      let eligible = List.filter_map (fun (e,w) ->
+        if w = "" then Some e else None) judged in
+      match eligible with
+      | [] -> base_parts
+      | (_, first_p, _) :: _ ->
+          let looks = ref [] in
+          let look_i p =
+            let (r,g,b) = p.color and (er,eg,eb) = p.emissive in
+            let key = (r,g,b,p.clearcoat,p.rough,p.metal,
+                       er *. p.emit_str, eg *. p.emit_str,
+                       eb *. p.emit_str) in
+            let rec go i = function
+              | [] -> looks := !looks @ [key]; i
+              | k :: _ when k = key -> i
+              | _ :: rest -> go (i+1) rest in
+            go 0 !looks in
+          let pos = ref [] and nrm = ref [] and uvs = ref [] in
+          List.iter (fun (name, p, _) ->
+            let copy = match List.assoc_opt name entry_placements with
+              | Some pl -> pl | None -> None in
+            let sp = match copy with
+              | Some c -> c.g_source | None -> p in
+            let m = mesh_of_part_early sp in
+            let sh = Export.shade
+              ~crease:(if sp.smooth_angle = 0. then 35.
+                       else max sp.smooth_angle 0.)
+              ~smooth:sp.smooth_angle m in
+            let li = look_i p in
+            Array.iteri (fun ci _ ->
+              let q = sh.Export.pos.(ci) in
+              let n = sh.Export.nrm.(ci) in
+              let (q, n) = match copy with
+                | None -> (q, n)
+                | Some c ->
+                    let a = c.g_mat in
+                    let q' = Math.v3
+                      (a.(0)*.q.Math.x +. a.(1)*.q.Math.y
+                       +. a.(2)*.q.Math.z +. a.(3))
+                      (a.(4)*.q.Math.x +. a.(5)*.q.Math.y
+                       +. a.(6)*.q.Math.z +. a.(7))
+                      (a.(8)*.q.Math.x +. a.(9)*.q.Math.y
+                       +. a.(10)*.q.Math.z +. a.(11)) in
+                    (* inverse-transpose via cofactors *)
+                    let c00 = a.(5)*.a.(10) -. a.(6)*.a.(9)
+                    and c01 = a.(6)*.a.(8) -. a.(4)*.a.(10)
+                    and c02 = a.(4)*.a.(9) -. a.(5)*.a.(8)
+                    and c10 = a.(2)*.a.(9) -. a.(1)*.a.(10)
+                    and c11 = a.(0)*.a.(10) -. a.(2)*.a.(8)
+                    and c12 = a.(1)*.a.(8) -. a.(0)*.a.(9)
+                    and c20 = a.(1)*.a.(6) -. a.(2)*.a.(5)
+                    and c21 = a.(2)*.a.(4) -. a.(0)*.a.(6)
+                    and c22 = a.(0)*.a.(5) -. a.(1)*.a.(4) in
+                    let n' = Math.v3
+                      (c00*.n.Math.x +. c01*.n.Math.y +. c02*.n.Math.z)
+                      (c10*.n.Math.x +. c11*.n.Math.y +. c12*.n.Math.z)
+                      (c20*.n.Math.x +. c21*.n.Math.y +. c22*.n.Math.z) in
+                    (q', Math.norm n') in
+              pos := q :: !pos; nrm := n :: !nrm;
+              uvs := li :: !uvs) sh.Export.idx) eligible;
+          merged_looks := !looks;
+          let nlooks = List.length !looks in
+          let side = let rec go s =
+              if s * s >= nlooks then s else go (s * 2) in go 1 in
+          let pos = Array.of_list (List.rev !pos) in
+          let nrm = Array.of_list (List.rev !nrm) in
+          let uv_list = List.map (fun li ->
+            let x = li mod side and y = li / side in
+            ((float_of_int x +. 0.5) /. float_of_int side,
+             1. -. (float_of_int y +. 0.5) /. float_of_int side))
+            (List.rev !uvs) in
+          let faces = List.init (Array.length pos / 3)
+            (fun i -> [3*i; 3*i+1; 3*i+2]) in
+          merged_shade := Some
+            { Export.pos; nrm;
+              idx = Array.init (Array.length pos) Fun.id;
+              uv = Array.of_list
+                (List.map (fun (u,v) -> Math.v3 u v 1.) uv_list);
+              fan = [||] };
+          let max_light = List.fold_left (fun acc
+              (_,_,_,_,_,_,er,eg,eb) ->
+            max acc (max er (max eg eb))) 0. !looks in
+          let synthetic =
+            { first_p with mat_name = "merged";
+              color = (1.,1.,1.); metal = 1.; rough = 1.;
+              emissive = (if max_light > 0. then (1.,1.,1.)
+                          else (0.,0.,0.));
+              emit_str = (if max_light > 0. then max_light else 1.);
+              transmission = 0.; alpha = 1.; shader = "";
+              clearcoat = (if List.exists
+                    (fun (_,_,_,cc,_,_,_,_,_) -> cc > 0.) !looks
+                  then 1. else 0.);
+              sheen = 0.; fur = None; coat = false;
+              skin = []; skin_bind = None; tex = None;
+              tex_paths = [None;None;None;None;None];
+              use_uv = true; pivot = (0.,0.,0.); pivot_mode = "";
+              uv = Some uv_list; uv_soup = None;
+              smooth_angle = 0.; inst_src = None;
+              mesh = Some { Mesh.verts = pos; faces } } in
+          let placed = ref false in
+          List.filter_map (fun ((name,_,_) as e) ->
+            if List.exists (fun (n,_,_) -> n = name) eligible then
+              if !placed then None
+              else begin placed := true;
+                Some ("merged", synthetic, (0.,0.,0.)) end
+            else Some e) base_parts
+    end in
   let bin = Buffer.create 65536 in
   let views = ref [] and accessors = ref [] in
   let add_view ?target data =
@@ -16476,8 +16884,12 @@ let export_glb_anim path script =
     List.length !accessors - 1 in
   let yup (x,y,z) = (x, z, -.y) in
   let yupv (p : Math.v3) = (p.Math.x, p.Math.z, -.p.Math.y) in
-  let skin_parts = List.filter (fun (_,p,_) -> p.skin_bind <> None)
-                     base_parts in
+  let skin_parts = List.filter (fun (_,p,_) ->
+    match p.skin_bind, p.mesh with
+    | Some b, Some m ->
+      if b.Rig.mark = Rig.mark m.Mesh.verts 0L then true
+      else false
+    | _ -> false) base_parts in
   let nbones p = match p.skin_bind with
     | Some b -> Rig.bone_count b.Rig.rig | None -> 0 in
   (* node layout (upstream export.rt): parts, lights, camera,
@@ -16514,7 +16926,16 @@ let export_glb_anim path script =
       List.iter (fun p ->
         if not (List.mem p !paths) then paths := !paths @ [p])
         (prefixes "" segs)) entry_groups;
-    !paths in
+    if merge then
+      List.filter (fun path ->
+        List.exists (fun (name,_,_) ->
+          List.exists (fun (g, ns, _) ->
+            (g = path || (String.length g > String.length path
+                          && String.sub g 0 (String.length path) = path
+                          && g.[String.length path] = '/'))
+            && List.exists (fun w -> group_named w name) ns)
+            entry_groups) base_parts) !paths
+    else !paths in
   let light_base = List.length base_parts in
   let cam_node_idx = light_base + List.length glb_lights in
   let group_base = cam_node_idx + cam_nodes in
@@ -16577,7 +16998,7 @@ let export_glb_anim path script =
       | Some b ->
           if List.exists (fun (_,q,_) ->
                match q.skin_bind with
-               | Some b2 -> Rig.alike b.Rig.rig b2.Rig.rig
+               | Some b2 -> Rig.alike b.Rig.rig b2.Rig.rig && Rig.key_of b.Rig.rig 0L true = Rig.key_of b2.Rig.rig 0L true
                | None -> false) acc
           then acc else acc @ [sp]) [] skin_parts in
   let group_index_of p =
@@ -16588,7 +17009,7 @@ let export_glb_anim path script =
           | [] -> None
           | (_,q,_) :: rest ->
               (match q.skin_bind with
-               | Some b2 when Rig.alike b.Rig.rig b2.Rig.rig ->
+               | Some b2 when Rig.alike b.Rig.rig b2.Rig.rig && Rig.key_of b.Rig.rig 0L true = Rig.key_of b2.Rig.rig 0L true ->
                    Some k
                | _ -> go (k+1) rest) in
         go 0 skin_groups in
@@ -16644,16 +17065,172 @@ let export_glb_anim path script =
     match List.find_opt (fun (n,_,_) -> n = name) skin_parts with
     | Some (_,p,_) -> group_index_of p
     | None -> None in
+  (* GLB pictures: embedded PNGs, deduped by content *)
+  let images_rev = ref [] and textures_rev = ref [] in
+  let pic_cache = ref [] in
+  let add_texture_png png =
+    match List.assoc_opt png !pic_cache with
+    | Some i -> i
+    | None ->
+        let view = add_view (Bytes.of_string png) in
+        let image_i = List.length !images_rev in
+        images_rev := Printf.sprintf
+          "{\"bufferView\":%d,\"mimeType\":\"image/png\"}" view
+          :: !images_rev;
+        let tex_i = List.length !textures_rev in
+        textures_rev := Printf.sprintf "{\"source\":%d}" image_i
+          :: !textures_rev;
+        pic_cache := (png, tex_i) :: !pic_cache; tex_i in
+  let texture_of_rgb w h bytes =
+    add_texture_png (Export.png_ref w h 3 (Bytes.to_string bytes)) in
+  let rgb_of_path path srgb =
+    let data =
+      try
+        let ic = open_in_bin path in
+        let len = in_channel_length ic in
+        let data = Bytes.create len in
+        really_input ic data 0 len; close_in ic; data
+      with Sys_error _ ->
+        failwith (Printf.sprintf
+          "can't read the picture %s: No such file or directory (os error 2)"
+          path) in
+    if Bytes.length data >= 4
+       && Bytes.sub_string data 0 4 = "\x89PNG" then
+      match load_png data with
+      | Some (w, h, bytes) -> (w, h, bytes)
+      | None -> failwith (Printf.sprintf
+          "can't read the picture %s: not a whole Radiance .hdr or PNG of 8 or 16 bits (tools/totex.py converts others)"
+          path)
+    else match decode_hdr data with
+      | None -> failwith (Printf.sprintf
+          "can't read the picture %s: not a whole Radiance .hdr or PNG of 8 or 16 bits (tools/totex.py converts others)"
+          path)
+      | Some (w, h, px) ->
+          let bytes = Bytes.create (w * h * 3) in
+          Array.iteri (fun i c ->
+            let enc x =
+              let x = clamp x 0. 1. in
+              let y = if srgb then
+                  if x <= 0.0031308 then 12.92 *. x
+                  else 1.055 *. (x ** (1. /. 2.4)) -. 0.055
+                else x in
+              int_of_float (y *. 255. +. 0.5) in
+            Bytes.set_uint8 bytes (i*3) (enc c.Math.x);
+            Bytes.set_uint8 bytes (i*3+1) (enc c.Math.y);
+            Bytes.set_uint8 bytes (i*3+2) (enc c.Math.z)) px;
+          (w, h, bytes) in
   (* upstream export.rt glb() material JSON for one part *)
   let material_json p =
-    let (r,g,b) = if p.shader = "" then p.color
-      else let (r,g,b) = p.color and (r2,g2,b2) = p.color2 in
-        ((r+.r2)/.2., (g+.g2)/.2., (b+.b2)/.2.) in
+    let (r,g,b) = p.color in
     let (cr,cg,cb) = p.color in
     let (er,eg,eb) = p.emissive in
     let nf x =
       if not (Float.is_finite x) || x < 0. then 0.
       else if x > 1. then 1. else x in
+    let tex_path i =
+      match List.nth_opt p.tex_paths i with
+      | Some (Some path) -> path | _ -> "" in
+    let tp0 = match p.tex with Some path -> path | None -> tex_path 0 in
+    let tp1 = tex_path 1 and tp2 = tex_path 2 in
+    let tp3 = tex_path 3 and tp4 = tex_path 4 in
+    let has_uv = p.use_uv && soup_of_part p <> None in
+    let pictured = has_uv in
+    (* merged synthetic: atlas pictures from the looks *)
+    let merged_pics =
+      if p.mat_name = "merged" && !merged_looks <> [] then begin
+        let looks = !merged_looks in
+        let nlooks = List.length looks in
+        let side = let rec go s =
+            if s * s >= nlooks then s else go (s * 2) in go 1 in
+        let w = side * 4 in
+        let max_light = List.fold_left (fun acc
+            (_,_,_,_,_,_,er,eg,eb) ->
+          max acc (max er (max eg eb))) 0. looks in
+        let sheet kind =
+          let bytes = Bytes.create (w * w * 3) in
+          List.iteri (fun li (lr,lg,lb,cc,rough,metal,er,eg,eb) ->
+            let bx = (li mod side) * 4 and by = (li / side) * 4 in
+            let srgb x =
+              let x = clamp x 0. 1. in
+              int_of_float ((if x <= 0.0031308 then 12.92 *. x
+                else 1.055 *. (x ** (1. /. 2.4)) -. 0.055)
+                *. 255. +. 0.5) in
+            let lin x = int_of_float (clamp x 0. 1. *. 255. +. 0.5) in
+            let (pr,pg,pb) = match kind with
+              | 0 -> (srgb lr, srgb lg, srgb lb)
+              | 1 -> (lin cc, lin rough, lin metal)
+              | _ -> if max_light > 0. then
+                       (srgb (er /. max_light),
+                        srgb (eg /. max_light),
+                        srgb (eb /. max_light))
+                     else (0,0,0) in
+            for y = by to by + 3 do
+              for x = bx to bx + 3 do
+                let o = (y * w + x) * 3 in
+                Bytes.set_uint8 bytes o pr;
+                Bytes.set_uint8 bytes (o+1) pg;
+                Bytes.set_uint8 bytes (o+2) pb
+              done
+            done) looks;
+          texture_of_rgb w w bytes in
+        Some (sheet 0, sheet 1,
+              if max_light > 0. then Some (sheet 2) else None)
+      end else None in
+    let base_pic =
+      if pictured && tp0 <> "" then Some (rgb_of_path tp0 true)
+      else None in
+    let base_tex = match merged_pics, base_pic with
+      | Some (t,_,_), _ -> Some t
+      | None, Some (w,h,bytes) -> Some (texture_of_rgb w h bytes)
+      | None, None -> None in
+    let finish_tex = match merged_pics with
+      | Some (_,t,_) -> Some t
+      | None ->
+        if pictured && (tp1 <> "" || tp3 <> "") then begin
+          let rough_pic = if tp1 <> ""
+            then Some (rgb_of_path tp1 false) else None in
+          let coat_pic = if tp3 <> ""
+            then Some (rgb_of_path tp3 false) else None in
+          let (w,h) = match base_pic, rough_pic, coat_pic with
+            | Some (w,h,_), _, _ -> (w,h)
+            | None, Some (w,h,_), _ -> (w,h)
+            | None, None, Some (w,h,_) -> (w,h)
+            | None, None, None -> (1,1) in
+          let lum pic x y =
+            match pic with
+            | None -> None
+            | Some (pw,ph,bytes) ->
+                let sx = min (pw-1) (x * pw / w)
+                and sy = min (ph-1) (y * ph / h) in
+                let o = (sy * pw + sx) * 3 in
+                Some ((Bytes.get_uint8 bytes o
+                       + Bytes.get_uint8 bytes (o+1)
+                       + Bytes.get_uint8 bytes (o+2) + 1) / 3) in
+          let bytes = Bytes.create (w * h * 3) in
+          for y = 0 to h - 1 do
+            for x = 0 to w - 1 do
+              let o = (y * w + x) * 3 in
+              Bytes.set_uint8 bytes o
+                (match lum coat_pic x y with
+                 | Some v -> v | None -> 255);
+              Bytes.set_uint8 bytes (o+1)
+                (match lum rough_pic x y with
+                 | Some v -> v
+                 | None -> int_of_float (nf p.rough *. 255. +. 0.5));
+              Bytes.set_uint8 bytes (o+2)
+                (int_of_float (nf p.metal *. 255. +. 0.5))
+            done
+          done;
+          Some (texture_of_rgb w h bytes)
+        end else None in
+    let normal_tex =
+      if pictured && tp4 <> "" then
+        let (w,h,bytes) = rgb_of_path tp4 false in
+        Some (texture_of_rgb w h bytes)
+      else None in
+    let emissive_tex = match merged_pics with
+      | Some (_,_,t) -> t
+      | None -> if max er (max eg eb) > 0. then base_tex else None in
     let ext = ref [] in
     let add_ext s = ext := !ext @ [s] in
     if p.emit_str <> 1. && max er (max eg eb) > 0. then begin
@@ -16668,10 +17245,19 @@ let export_glb_anim path script =
         (jf p.transmission) (jf p.ior));
       uses "KHR_materials_transmission"; uses "KHR_materials_ior"
     end;
-    if p.clearcoat > 0. then begin
+    if pictured && tp3 <> "" && finish_tex <> None then begin
       add_ext (Printf.sprintf
-        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":%s,\"clearcoatRoughnessFactor\":0.05}"
-        (jf p.clearcoat));
+        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":1,\"clearcoatRoughnessFactor\":0.05,\"clearcoatTexture\":{\"index\":%d}}"
+        (match finish_tex with Some t -> t | None -> 0));
+      uses "KHR_materials_clearcoat"
+    end else if p.clearcoat > 0. then begin
+      add_ext (Printf.sprintf
+        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":%s,\"clearcoatRoughnessFactor\":0.05%s}"
+        (jf p.clearcoat)
+        (match merged_pics, finish_tex with
+         | Some _, Some t ->
+             Printf.sprintf ",\"clearcoatTexture\":{\"index\":%d}" t
+         | _ -> ""));
       uses "KHR_materials_clearcoat"
     end;
     if p.sheen > 0. then begin
@@ -16683,54 +17269,48 @@ let export_glb_anim path script =
     let extensions =
       if !ext = [] then ""
       else ",\"extensions\":{" ^ String.concat "," !ext ^ "}" in
-    let tex_path i =
-      match List.nth_opt p.tex_paths i with
-      | Some (Some path) -> path | _ -> "" in
-    let tp0 = match p.tex with Some path -> path | None -> tex_path 0 in
-    let tp1 = tex_path 1 and tp2 = tex_path 2 in
     let extras =
-      if p.shader = "" && tp0 = "" && tp1 = "" && tp2 = "" then ""
-      else begin
-        let fields = ref [] in
-        if p.shader <> "" then begin
-          let (r2,g2,b2) = p.color2 in
+      let fields = ref [] in
+      if p.shader <> "" then begin
+        let (r2,g2,b2) = p.color2 in
+        fields := !fields @ [Printf.sprintf
+          "\"bob_shader\":%s,\"bob_color\":[%s,%s,%s],\"bob_color2\":[%s,%s,%s],\"bob_scale\":%s"
+          (jstr p.shader) (jf cr) (jf cg) (jf cb)
+          (jf r2) (jf g2) (jf b2) (jf (abs_float p.shader_scale))]
+      end;
+      if not pictured
+         && (tp0 <> "" || tp1 <> "" || tp2 <> "") then begin
+        fields := !fields @ [Printf.sprintf "\"bob_tscale\":%s"
+                               (jf p.tex_scale)];
+        if tp0 <> "" then
           fields := !fields @ [Printf.sprintf
-            "\"bob_shader\":\"%s\",\"bob_color\":[%s,%s,%s],\"bob_color2\":[%s,%s,%s],\"bob_scale\":%s"
-            p.shader (jf cr) (jf cg) (jf cb) (jf r2) (jf g2) (jf b2) (jf (abs_float p.shader_scale))]
-        end;
-        if tp0 <> "" || tp1 <> "" || tp2 <> "" then begin
-          fields := !fields @ [Printf.sprintf "\"bob_tscale\":%s"
-                                 (jf p.tex_scale)];
-          if tp0 <> "" then
-            fields := !fields @ [Printf.sprintf
-              "\"bob_texture\":\"%s\"" tp0];
-          if tp1 <> "" then
-            fields := !fields @ [Printf.sprintf
-              "\"bob_rough_tex\":\"%s\"" tp1];
-          if tp2 <> "" then
-            fields := !fields @ [Printf.sprintf
-              "\"bob_bump_tex\":\"%s\"" tp2]
-        end;
-        ",\"extras\":{" ^ String.concat "," !fields ^ "}"
-      end in
-    (* A part with its own UVs carries its picture in the
-       GLB, as base colour and, when it shines, emissive. *)
-    let tex_json =
-      if tp0 <> "" && p.uv_soup <> None then begin
-        let i = texture_index tp0 in
-        (Printf.sprintf
-           ",\"baseColorTexture\":{\"index\":%d,\"texCoord\":0}" i,
-         if max er (max eg eb) > 0.
-         then Printf.sprintf
-           ",\"emissiveTexture\":{\"index\":%d,\"texCoord\":0}" i
-         else "")
-      end else ("", "") in
+            "\"bob_texture\":%s" (jstr tp0)];
+        if tp1 <> "" then
+          fields := !fields @ [Printf.sprintf
+            "\"bob_rough_tex\":%s" (jstr tp1)];
+        if tp2 <> "" then
+          fields := !fields @ [Printf.sprintf
+            "\"bob_bump_tex\":%s" (jstr tp2)]
+      end;
+      if !fields = [] then ""
+      else ",\"extras\":{" ^ String.concat "," !fields ^ "}" in
+    let tex_ref key = function
+      | None -> ""
+      | Some t -> Printf.sprintf ",\"%s\":{\"index\":%d}" key t in
     Printf.sprintf
-      "{\"name\":\"%s\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[%s,%s,%s,%s]%s,\"metallicFactor\":%s,\"roughnessFactor\":%s},\"emissiveFactor\":[%s,%s,%s]%s%s%s%s}"
-      p.mat_name (jf (nf r)) (jf (nf g)) (jf (nf b)) (jf (nf p.alpha))
-      (fst tex_json) (jf (nf p.metal))
-      (jf (nf p.rough)) (jf (clamp er 0. 1.)) (jf (clamp eg 0. 1.)) (jf (clamp eb 0. 1.))
-      (snd tex_json)
+      "{\"name\":%s,\"pbrMetallicRoughness\":{\"baseColorFactor\":[%s,%s,%s,%s]%s,\"metallicFactor\":%s,\"roughnessFactor\":%s%s},\"emissiveFactor\":[%s,%s,%s]%s%s%s%s%s}"
+      (jstr p.mat_name) (jf (nf r)) (jf (nf g)) (jf (nf b)) (jf (nf p.alpha))
+      (tex_ref "baseColorTexture" base_tex)
+      (jf (if finish_tex <> None then 1. else nf p.metal))
+      (jf (if finish_tex <> None then 1. else nf p.rough))
+      (tex_ref "metallicRoughnessTexture" finish_tex)
+      (jf (clamp er 0. 1.)) (jf (clamp eg 0. 1.)) (jf (clamp eb 0. 1.))
+      (tex_ref "emissiveTexture" emissive_tex)
+      (match normal_tex with
+       | None -> ""
+       | Some t -> Printf.sprintf
+           ",\"normalTexture\":{\"index\":%d,\"scale\":%s}" t
+           (jf (if p.bump <> 0. then p.bump else 1.)))
       (if nf p.alpha < 1. then ",\"alphaMode\":\"BLEND\"" else "")
       extensions extras in
   (* upstream export.rt glb() part loop: one mesh per inst()
@@ -16856,12 +17436,28 @@ let export_glb_anim path script =
                  | Some pl -> pl | None -> None) in
     let sp = match copy with
       | Some c -> c.g_source | None -> p in
-    let node_head = Printf.sprintf "{\"name\":\"%s\"" name in
+    (* upstream pivot: part pivot wins, else the scene
+       pivot() default over the part's bbox; origin is 0 *)
+    let has_pivot = sp.pivot_mode <> "" || scene.scene_pivot <> "" in
+    let eff_pivot =
+      if sp.pivot_mode <> "" then sp.pivot
+      else if scene.scene_pivot = "" then (0.,0.,0.)
+      else if scene.scene_pivot = "origin" then (0.,0.,0.)
+      else begin
+        let (lo, hi) = Mesh.bbox (mesh_of_part sp) in
+        if scene.scene_pivot = "base"
+        then ((lo.Math.x +. hi.Math.x) /. 2.,
+              (lo.Math.y +. hi.Math.y) /. 2., lo.Math.z)
+        else ((lo.Math.x +. hi.Math.x) /. 2.,
+              (lo.Math.y +. hi.Math.y) /. 2.,
+              (lo.Math.z +. hi.Math.z) /. 2.)
+      end in
+    let node_head = Printf.sprintf "{\"name\":%s" (jstr name) in
     let matrix = match copy with
       | None -> ""
       | Some c ->
           let a = c.g_mat in
-          let (pvx,pvy,pvz) = sp.pivot in
+          let (pvx,pvy,pvz) = eff_pivot in
           let (bx,by,bz) = group_origin name in
           let wx = a.(0)*.pvx +. a.(1)*.pvy +. a.(2)*.pvz
                    +. a.(3) -. bx
@@ -16879,10 +17475,14 @@ let export_glb_anim path script =
     let translation = match copy with
       | Some _ -> ""
       | None ->
-          let (tx,ty,tz) = yup p.pivot in
-          if tx = 0. && ty = 0. && tz = 0. then ""
-          else Printf.sprintf ",\"translation\":[%s,%s,%s]"
-                 (jf tx) (jf ty) (jf tz) in
+          if not has_pivot then ""
+          else begin
+            let (ox,oy,oz) = group_origin name in
+            let (px,py,pz) = eff_pivot in
+            let (tx,ty,tz) = yup (px -. ox, py -. oy, pz -. oz) in
+            Printf.sprintf ",\"translation\":[%s,%s,%s]"
+              (jf tx) (jf ty) (jf tz)
+          end in
     match copy with
     | Some c when emitted.(c.g_group) <> None ->
         total_tris := !total_tris + emitted_tris.(c.g_group);
@@ -16894,14 +17494,17 @@ let export_glb_anim path script =
     let m = mesh_of_part sp in
     let ntris = Array.length (snd (Mesh.tri_idx m)) / 3 in
     total_tris := !total_tris + ntris;
-    let uv = match (if sp.use_uv then soup_of_part sp else None) with
-      | Some soup ->
-        let corners = Mesh.uv_soup_corners m soup in
-        if Array.length corners = 3 * ntris
-        then Array.to_list
-               (Array.map (fun q -> (q.Math.x, q.Math.y)) corners)
-        else []
-      | None -> [] in
+    let uv = match sp.skin_bind, sp.uv with
+      | Some _, Some uvs when sp.use_uv
+          && List.length uvs = 3 * ntris -> uvs
+      | _ -> (match (if sp.use_uv then soup_of_part sp else None) with
+        | Some soup ->
+          let corners = Mesh.uv_soup_corners m soup in
+          if Array.length corners = 3 * ntris
+          then Array.to_list
+                 (Array.map (fun q -> (q.Math.x, q.Math.y)) corners)
+          else []
+        | None -> []) in
     let still = p.skin_bind = None && uv = [] in
     (* upstream mesh.rt twin(): same faces, points translated
        within 1e10 of the part size, last 256 known, smooth
@@ -16936,10 +17539,11 @@ let export_glb_anim path script =
               end in
         go 0 !known
       end in
-    let sh0 = match twin with
-      | Some _ -> { Export.pos = [||]; nrm = [||]; idx = [||];
+    let sh0 = match twin, !merged_shade with
+      | Some _, _ -> { Export.pos = [||]; nrm = [||]; idx = [||];
                     uv = [||]; fan = [||] }
-      | None -> Export.shade ~uv
+      | None, Some ms when name = "merged" -> ms
+      | None, _ -> Export.shade ~uv
           ~crease:(if sp.smooth_angle = 0. then 35.
                    else max sp.smooth_angle 0.)
           ~smooth:sp.smooth_angle m in
@@ -16962,11 +17566,9 @@ let export_glb_anim path script =
          by the group origin (the group node carries it); an
          inst copy's shared mesh is unshifted, its matrix
          carries the shift instead *)
-      let (pvx,pvy,pvz) = match copy with
-        | Some _ -> sp.pivot
-        | None -> let (ox,oy,oz) = group_origin name in
-                  let (px,py,pz) = sp.pivot in
-                  (px +. ox, py +. oy, pz +. oz) in
+      let (pvx,pvy,pvz) =
+        if copy <> None || has_pivot then eff_pivot
+        else group_origin name in
       let pos_verts = match twin with
         | Some (from, _, _) ->
             Array.of_list (List.map (fun v ->
@@ -17029,23 +17631,7 @@ let export_glb_anim path script =
             vals := (1. -. t.Math.y) :: t.Math.x :: !vals) sh.Export.uv;
           let acc = add_accessor_t (add_view ~target:34962 (f32s (List.rev !vals)))
             5126 (Array.length sh.Export.uv) "VEC2" "" in
-          (* P1-7: MikkTSpace TANGENT vec4 with handedness,
-             computed in exported space (yup, flipped v) *)
-          let nv2 = Array.length sh.Export.pos in
-          let posy = Array.map (fun q ->
-            Math.v3 q.Math.x q.Math.z (-. q.Math.y)) sh.Export.pos in
-          let nrmy = Array.map (fun q ->
-            Math.v3 q.Math.x q.Math.z (-. q.Math.y)) sh.Export.nrm in
-          let uvf = Array.map (fun t ->
-            Math.v3 t.Math.x (1. -. t.Math.y) 1.) sh.Export.uv in
-          let tvals = ref [] in
-          Array.iter (fun (t, w) ->
-            tvals := w :: t.Math.z :: t.Math.y :: t.Math.x :: !tvals)
-            (Export.mikk_tangents posy nrmy uvf sh.Export.idx);
-          let tacc = add_accessor_t
-              (add_view ~target:34962 (f32s (List.rev !tvals)))
-              5126 nv2 "VEC4" "" in
-          Printf.sprintf ",\"TEXCOORD_0\":%d,\"TANGENT\":%d" acc tacc
+          Printf.sprintf ",\"TEXCOORD_0\":%d" acc
         end in
       let skin_attrs = match p.skin_bind with
         | None -> ""
@@ -17087,8 +17673,8 @@ let export_glb_anim path script =
         if parent = name then Some (coat_prim cp (pvx, pvy, pvz))
         else None) entry_coats in
       meshes_rev := Printf.sprintf
-        "{\"name\":\"%s\",\"primitives\":[{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d%s%s},\"indices\":%d,\"material\":%d}%s]}"
-        name pos_acc nrm_acc uv_attr skin_attrs idx_acc mat_i
+        "{\"name\":%s,\"primitives\":[{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d%s%s},\"indices\":%d,\"material\":%d}%s]}"
+        (jstr name) pos_acc nrm_acc uv_attr skin_attrs idx_acc mat_i
         (String.concat "" (List.map (fun pr -> "," ^ pr) coat_prims))
         :: !meshes_rev
     end) base_parts;
@@ -17126,12 +17712,21 @@ let export_glb_anim path script =
               else Math.zero in
             yupv (Math.sub bone.Rig.head parent_head) in
           let node name i =
-            let (x,y,z) = local i in
-            let cs = if String.ends_with ~suffix:"_half" name
-                     then [] else children_of i in
+            let half = String.ends_with ~suffix:"_half" name in
+            let bone = Rig.get rig i in
+            let parent_head =
+              if bone.Rig.up < n then (Rig.get rig bone.Rig.up).Rig.head
+              else Math.zero in
+            let (x,y,z) = yupv (Math.sub
+              (Math.add bone.Rig.head bone.Rig.mv) parent_head) in
+            let q = if half then Rig.Quat.half bone.Rig.q
+                    else bone.Rig.q in
+            let cs = if half then [] else children_of i in
             Printf.sprintf
-              "{\"name\":\"%s\",\"translation\":[%s,%s,%s],\"rotation\":[0,0,-0,1]%s}"
-              name (jf x) (jf y) (jf z)
+              "{\"name\":%s,\"translation\":[%s,%s,%s],\"rotation\":[%s,%s,%s,%s]%s}"
+              (jstr name) (jf x) (jf y) (jf z)
+              (jf q.Rig.v.Math.x) (jf q.Rig.v.Math.z)
+              (jf (-. q.Rig.v.Math.y)) (jf q.Rig.w)
               (if cs = [] then ""
                else Printf.sprintf ",\"children\":[%s]"
                       (String.concat "," (List.map string_of_int cs))) in
@@ -17171,8 +17766,8 @@ let export_glb_anim path script =
                           (String.length path - i - 1)
             | None -> path in
           Printf.sprintf
-            "{\"name\":\"%s\",\"translation\":[%s,%s,%s],\"children\":[%s]}"
-            leaf
+            "{\"name\":%s,\"translation\":[%s,%s,%s],\"children\":[%s]}"
+            (jstr leaf)
             (jf tx) (jf ty) (jf tz)
             (String.concat ","
                (List.map string_of_int (part_children @ sub_children))))
@@ -17462,9 +18057,15 @@ let export_glb_anim path script =
      else ",\"nodes\":[" ^ String.concat "," nodes ^ "]");
     (if Bytes.length bin = 0 then ""
      else Printf.sprintf
-       ",\"meshes\":[%s],\"materials\":[%s],\"accessors\":[%s],\"bufferViews\":[%s],\"buffers\":[{\"byteLength\":%d}]"
+       ",\"meshes\":[%s],\"materials\":[%s]%s%s,\"accessors\":[%s],\"bufferViews\":[%s],\"buffers\":[{\"byteLength\":%d}]"
        (String.concat "," meshes)
        (String.concat "," materials)
+       (if !images_rev = [] then ""
+        else ",\"images\":[" ^ String.concat ","
+               (List.rev !images_rev) ^ "]")
+       (if !textures_rev = [] then ""
+        else ",\"textures\":[" ^ String.concat ","
+               (List.rev !textures_rev) ^ "]")
        (String.concat "," accessors)
        (String.concat "," (List.map (fun (o,l,target) ->
           Printf.sprintf
@@ -17540,6 +18141,14 @@ let export_glb_anim path script =
   end
 
 
+
+(* upstream 1.3.3 --merge: the animated writer with plain
+   still parts merged into one mesh/material; returns the
+   warning naming parts left on their own *)
+let export_glb_merged path =
+  let w = ref "" in
+  ignore (export_glb_anim ~merge:true ~merge_warn:w path "");
+  !w
 
 (* FBX with rigs/clips/blend shapes (upstream tools/fbx): the
    film is sampled once here — cli.rt film() poses/paths plus

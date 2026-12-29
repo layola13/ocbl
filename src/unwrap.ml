@@ -125,6 +125,16 @@ let along_grid x cell = int_of_float (floor (x /. cell))
 (* Grows piece n from triangle [first], and gives its triangles. *)
 let grow net first n cell eps cells pos =
   let got = ref [] in
+  (* boundary edges of the piece so far: adding a triangle
+     whose third corner already lies on the border elsewhere
+     would close a hole (island not a disk), so it is left
+     for another piece *)
+  let border = Hashtbl.create 256 in
+  let bedge a b = if a < b then (a, b) else (b, a) in
+  let toggle a b =
+    let k = bedge a b in
+    if Hashtbl.mem border k then Hashtbl.remove border k
+    else Hashtbl.replace border k () in
   let queue = Queue.create () in
   Queue.add (first * 3) queue;
   while not (Queue.is_empty queue) do
@@ -147,7 +157,17 @@ let grow net first n cell eps cells pos =
           [| net.uv.(next h); net.uv.(h); c |]
         end
       in
-      if fits net g u then begin
+      let disk_ok =
+        if start then true
+        else begin
+          let (k, _) = pos.(w) in
+          if k <> n then true
+          else
+            let a = vert net h and b = vert net (next h) in
+            Hashtbl.mem border (bedge w a)
+            || Hashtbl.mem border (bedge w b)
+        end in
+      if disk_ok && fits net g u then begin
         let lo = vmin u.(0) (vmin u.(1) u.(2)) in
         let hi = vmax u.(0) (vmax u.(1) u.(2)) in
         let ks = ref [] in
@@ -167,6 +187,8 @@ let grow net first n cell eps cells pos =
         in
         if clear then begin
           net.piece.(g / 3) <- n;
+          let (ta, tb, tc) = net.ts.(g / 3) in
+          toggle ta tb; toggle tb tc; toggle tc ta;
           got := g / 3 :: !got;
           List.iter (fun k -> cells.(k) <- g / 3 :: cells.(k)) !ks;
           let k = ref g in

@@ -332,11 +332,11 @@ def run_test(path):
 def main():
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
     rows = []
-    # Tests resolve tools/ and examples/ relative to the corpus root;
+    # Tests resolve tools/, examples/ and src/ relative to the corpus root;
     # point them at our copies for the run, remove afterwards.
     links = []
     if what in ("tests", "all"):
-        for name in ("tools", "examples"):
+        for name in ("tools", "examples", "src"):
             dst = os.path.join(HERE, "upstream", name)
             if not os.path.exists(dst):
                 os.symlink(os.path.join(REPO, name), dst)

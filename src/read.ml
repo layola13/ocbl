@@ -24,6 +24,7 @@ type part = {
      Each shade's color is material colour * its colour. *)
   shades : part list;
   alpha : float;
+  mat_name : string;
   metallic : float;
   roughness : float;
   emissive : v3;
@@ -82,7 +83,9 @@ let index_of x =
 
 (* budget-guarded accumulator, upstream Loaded *)
 type acc = {
-  mutable parts : part list;
+  mutable parts : part list;  (* reversed *)
+  mutable nparts : int;
+  names : (string, unit) Hashtbl.t;
   mutable unit : string;
   mutable bad : bool;
   mutable why : string;
@@ -90,7 +93,8 @@ type acc = {
 }
 
 let make_acc () =
-  { parts = []; unit = ""; bad = false; why = ""; left = 1 lsl 28 }
+  { parts = []; nparts = 0; names = Hashtbl.create 64;
+    unit = ""; bad = false; why = ""; left = 1 lsl 28 }
 
 let go a n =
   a.bad <- a.bad || n > a.left;
@@ -101,20 +105,24 @@ let add_part (a : acc) p =
   if (p.mesh : Mesh.mesh).Mesh.faces = [] then ()
   else begin
     let name = if p.name = "" then "part" else p.name in
-    let s = ref name and k = ref (List.length a.parts) in
-    while go a (List.length a.parts
+    let s = ref name and k = ref a.nparts in
+    while go a (a.nparts
                 + (Array.length p.mesh.Mesh.verts
                    + List.length p.mesh.Mesh.faces) * 32)
-          && List.exists (fun q -> q.name = !s) a.parts do
+          && Hashtbl.mem a.names !s do
       s := Printf.sprintf "%s_%d" name !k;
       k := !k * 3 + 1
     done;
-    if not a.bad then a.parts <- a.parts @ [ { p with name = !s } ]
+    if not a.bad then begin
+      Hashtbl.replace a.names !s ();
+      a.nparts <- a.nparts + 1;
+      a.parts <- { p with name = !s } :: a.parts
+    end
   end
 
 let plain_part name mesh =
   { name; mesh; uv = []; color = v3 0.8 0.8 0.8; shades = [];
-    alpha = 1.;
+    alpha = 1.; mat_name = "";
     metallic = 0.; roughness = 0.5; emissive = zero }
 
 let mesh_of (loaded : loaded) name =
@@ -186,6 +194,7 @@ let inflate data expected =
   let out = Buffer.create (max 64 expected) in
   let ok = ref true in
   let rec block () =
+    if b.pos > String.length data + 8 then ok := false;
     let final = get_bits b 1 in
     let kind = get_bits b 2 in
     (match kind with
@@ -193,7 +202,9 @@ let inflate data expected =
        b.acc <- 0; b.n <- 0;
        let len = byte data b.pos lor (byte data (b.pos + 1) lsl 8) in
        b.pos <- b.pos + 4;
-       for i = 0 to len - 1 do
+       if Buffer.length out + len > expected + 258
+       then ok := false
+       else for i = 0 to len - 1 do
          Buffer.add_char out (Char.chr (byte data (b.pos + i)))
        done;
        b.pos <- b.pos + len
@@ -214,7 +225,7 @@ let inflate data expected =
            let ct = huff cl in
            let lens = Array.make (hlit + hdist) 0 in
            let i = ref 0 in
-           while !i < hlit + hdist do
+           while !i < hlit + hdist && !ok do
              let sym = huff_decode b ct in
              if sym < 16 then begin lens.(!i) <- sym; incr i end
              else if sym = 16 then begin
@@ -256,7 +267,8 @@ let inflate data expected =
                  for i = 0 to len - 1 do
                    Buffer.add_char out (Buffer.nth out (start + i))
                  done;
-                 syms ()
+                 if Buffer.length out <= expected + 258
+                 then syms () else ok := false
                end
              end
            end
@@ -295,7 +307,17 @@ let key_index w =
 let snd3 (_, _, c) = c
 
 let json_new s =
-  let t = ref [] and open_ = ref [] in
+  let cap = ref 1024 in
+  let toks = ref (Array.make !cap (0, 0, 0)) in
+  let cnt = ref 0 in
+  let push tok =
+    if !cnt = !cap then begin
+      let bigger = Array.make (!cap * 2) (0, 0, 0) in
+      Array.blit !toks 0 bigger 0 !cnt;
+      toks := bigger; cap := !cap * 2
+    end;
+    !toks.(!cnt) <- tok; incr cnt in
+  let open_ = ref [] in
   let n = String.length s in
   let i = ref 0 in
   while !i < n do
@@ -304,21 +326,20 @@ let json_new s =
     incr i;
     match c with
     | '{' | '[' ->
-      open_ := List.length !t :: !open_;
-      t := !t @ [ (from, !i, 0) ]
+      open_ := !cnt :: !open_;
+      push (from, !i, 0)
     | '}' | ']' ->
-      let cnt = List.length !t in
       (match !open_ with
        | o :: rest ->
          open_ := rest;
-         t := List.mapi (fun j (a, b, _) ->
-           if j = o then (a, !i, cnt) else (a, b, snd3 (List.nth !t j))) !t
+         let (a, _, _) = !toks.(o) in
+         !toks.(o) <- (a, !i, !cnt)
        | [] -> ())
     | '"' ->
       while !i < n && s.[!i] <> '"' do
         i := !i + if s.[!i] = '\\' then 2 else 1
       done;
-      t := !t @ [ (from + 1, !i, List.length !t + 1) ];
+      push (from + 1, !i, !cnt + 1);
       incr i
     | ':' | ',' -> ()
     | c when Char.code c <= 32 -> ()
@@ -326,9 +347,9 @@ let json_new s =
       while !i < n && (match s.[!i] with
         | ':' | ',' | '}' | ']' -> false
         | c -> Char.code c > 32) do incr i done;
-      t := !t @ [ (from, !i, List.length !t + 1) ]
+      push (from, !i, !cnt + 1)
   done;
-  { s; t = Array.of_list !t; bad = !open_ <> [] || !t = [] }
+  { s; t = Array.sub !toks 0 !cnt; bad = !open_ <> [] || !cnt = 0 }
 
 let json_text j v =
   if v < 0 || v >= Array.length j.t then ""
@@ -390,38 +411,35 @@ let json_name j o key =
         let hex = String.sub s (!i + 2) 4 in
         (match int_of_string_opt ("0x" ^ hex) with
          | Some n ->
-             let n =
-               if n >= 0xd800 && n < 0xdc00
-                  && !i + 11 < String.length s
-                  && s.[!i + 6] = '\\' && s.[!i + 7] = 'u'
-               then (match int_of_string_opt
-                       ("0x" ^ String.sub s (!i + 8) 4) with
-                     | Some m when m >= 0xdc00 && m < 0xe000 ->
-                         i := !i + 6;
-                         0x10000 + ((n - 0xd800) lsl 10)
-                         + (m - 0xdc00)
-                     | _ -> n)
-               else n in
-             if n < 128 then Buffer.add_char buf (Char.chr n)
-             else if n < 2048 then begin
-               Buffer.add_char buf (Char.chr (0xc0 lor (n lsr 6)));
-               Buffer.add_char buf
-                 (Char.chr (0x80 lor (n land 63)))
-             end else if n < 65536 then begin
-               Buffer.add_char buf (Char.chr (0xe0 lor (n lsr 12)));
-               Buffer.add_char buf
-                 (Char.chr (0x80 lor ((n lsr 6) land 63)));
-               Buffer.add_char buf
-                 (Char.chr (0x80 lor (n land 63)))
-             end else begin
-               Buffer.add_char buf (Char.chr (0xf0 lor (n lsr 18)));
-               Buffer.add_char buf
-                 (Char.chr (0x80 lor ((n lsr 12) land 63)));
-               Buffer.add_char buf
-                 (Char.chr (0x80 lor ((n lsr 6) land 63)));
-               Buffer.add_char buf
-                 (Char.chr (0x80 lor (n land 63)))
-             end
+           let n =
+             if n >= 0xd800 && n < 0xdc00
+                && !i + 11 < String.length s
+                && s.[!i + 6] = '\\' && s.[!i + 7] = 'u'
+             then (match int_of_string_opt
+                     ("0x" ^ String.sub s (!i + 8) 4) with
+                   | Some m when m >= 0xdc00 && m < 0xe000 ->
+                     i := !i + 6;
+                     0x10000 + ((n - 0xd800) lsl 10) + (m - 0xdc00)
+                   | _ -> 0xfffd)
+             else if n >= 0xd800 && n < 0xe000 then 0xfffd
+             else n in
+           if n < 128 then Buffer.add_char buf (Char.chr n)
+           else if n < 2048 then begin
+             Buffer.add_char buf (Char.chr (0xc0 lor (n lsr 6)));
+             Buffer.add_char buf (Char.chr (0x80 lor (n land 63)))
+           end else if n < 65536 then begin
+             Buffer.add_char buf (Char.chr (0xe0 lor (n lsr 12)));
+             Buffer.add_char buf
+               (Char.chr (0x80 lor ((n lsr 6) land 63)));
+             Buffer.add_char buf (Char.chr (0x80 lor (n land 63)))
+           end else begin
+             Buffer.add_char buf (Char.chr (0xf0 lor (n lsr 18)));
+             Buffer.add_char buf
+               (Char.chr (0x80 lor ((n lsr 12) land 63)));
+             Buffer.add_char buf
+               (Char.chr (0x80 lor ((n lsr 6) land 63)));
+             Buffer.add_char buf (Char.chr (0x80 lor (n land 63)))
+           end
          | None -> Buffer.add_char buf '_');
         i := !i + 6
       end else begin
@@ -472,7 +490,7 @@ let base64 s =
   done;
   Buffer.contents out
 
-let buffers j (a : acc) =
+let buffers j (a : acc) dir =
   List.iter (fun e ->
     let e = json_text j e in
     let has sub =
@@ -488,7 +506,38 @@ let buffers j (a : acc) =
     let uri = json_name j b (key_index "uri") in
     let data =
       if String.length uri >= 5 && String.sub uri 0 5 = "data:"
-      then base64 uri else "" in
+      then base64 uri
+      else if uri = "" then ""
+      else begin
+        (* upstream: a buffer file must sit beside the glTF *)
+        let plain_name =
+          not (String.contains uri '/')
+          && not (String.contains uri '\\')
+          && not (String.length uri >= 2 && uri.[1] = ':')
+          && uri <> ".." && uri <> "." in
+        if not plain_name then begin
+          a.bad <- true;
+          if a.why = "" then
+            a.why <- "buffer " ^ uri
+                     ^ " is not beside it: only a file beside "
+                     ^ "the glTF is read";
+          ""
+        end else
+          match (try
+                   let ic = open_in_bin
+                     (if dir = "" then uri else dir ^ "/" ^ uri) in
+                   let d = really_input_string ic
+                     (in_channel_length ic) in
+                   close_in ic; Some d
+                 with _ -> None) with
+          | Some d -> d
+          | None ->
+            a.bad <- true;
+            if a.why = "" then
+              a.why <- "reading " ^ uri
+                       ^ ": No such file or directory (os error 2)";
+            ""
+      end in
     ((if data = "" then uri else ""), data))
     (json_list j 0 (key_index "buffers"))
 
@@ -581,6 +630,7 @@ let gltf j files bin (a : acc) =
         json_nums j pbr (key_index "baseColorFactor") 1. in
       { p with
         color; alpha;
+        mat_name = json_name j k (key_index "name");
         emissive = fst (json_nums j k (key_index "emissiveFactor") 0.);
         metallic = json_real j pbr (key_index "metallicFactor") 1.;
         roughness = json_real j pbr (key_index "roughnessFactor") 1. } in
@@ -741,11 +791,11 @@ let gltf j files bin (a : acc) =
         end
       end) (json_list j k (key_index "primitives")) in
   let scene = item 5 (int_of_float (json_real j 0 (key_index "scene") 0.)) in
-  let todo = ref [ (scene, mat_ident (), true) ] in
+  let todo = Queue.create () in
+  Queue.add (scene, mat_ident (), true) todo;
   let done_count = ref 0 in
-  while !todo <> [] && go a 1024 do
-    let o, at, is_scene = List.hd !todo in
-    todo := List.tl !todo;
+  while not (Queue.is_empty todo) && go a 16384 do
+    let o, at, is_scene = Queue.pop todo in
     let at =
       if is_scene then at
       else begin
@@ -756,8 +806,8 @@ let gltf j files bin (a : acc) =
     let kids = json_list j o
       (key_index (if is_scene then "nodes" else "children")) in
     List.iter (fun n ->
-      todo := !todo @ [ (item 2 (int_of_float (json_num j n (-1.))),
-                         at, false) ]) kids;
+      Queue.add (item 2 (int_of_float (json_num j n (-1.))),
+                 at, false) todo) kids;
     if not is_scene then
       mesh_parts (item 3 (json_int j o (key_index "mesh")))
         (json_name j o (key_index "name")) at;
@@ -784,8 +834,10 @@ let unzip_models b (a : acc) =
     if rels || (String.length name >= 6
        && String.sub name (String.length name - 6) 6 = ".model") then begin
       let start = from + 30 + two (from + 26) + two (from + 28) in
+      if start > String.length b || packed > String.length b - start
+      then a.bad <- true;
       let z = text_of b start packed in
-      ignore (go a (size * if size / 1032 > packed then no else 1));
+      ignore (go a (if size / 1032 > packed then no else size));
       if not a.bad then begin
         let d = if stored then z else inflate z size in
         a.bad <- a.bad || String.length d <> size;
@@ -912,6 +964,9 @@ let mf3 b (a : acc) =
     && String.sub s (String.length s - String.length suf)
          (String.length suf) = suf in
   let objects = ref [] in   (* file, id, name, verts, faces *)
+  let bases = ref [] in     (* list id, index, name, colour *)
+  let base_count = ref 0 in
+  let obj_mat = ref [] in   (* object index, pid, pindex *)
   let links = ref [] in     (* owner index or no, file, id, matrix *)
   let t = { s = text; i = 0 } in
   let rec loop () =
@@ -942,10 +997,30 @@ let mf3 b (a : acc) =
                      attr attrs "objectid",
                      matrix_of (attr attrs "transform")) :: !links
          | "object" ->
+           obj_mat := !obj_mat
+             @ [ (List.length !objects, attr attrs "pid",
+                  attr attrs "pindex") ];
            objects := !objects
              @ [ (!file, attr attrs "id", attr attrs "name",
                   ref [], ref []) ]
-         | "basematerials" -> list_id := attr attrs "id"
+         | "basematerials" ->
+           list_id := attr attrs "id"; base_count := 0
+         | "base" ->
+           let hex = attr attrs "displaycolor" in
+           let chan i =
+             if String.length hex >= i + 2
+             then (match int_of_string_opt
+                     ("0x" ^ String.sub hex i 2) with
+                   | Some n -> float_of_int n /. 255.
+                   | None -> 0.8)
+             else 0.8 in
+           (* displaycolor is sRGB; stored colour is linear *)
+           let lin x = if x <= 0.04045 then x /. 12.92
+                       else ((x +. 0.055) /. 1.055) ** 2.4 in
+           bases := !bases
+             @ [ (!list_id, !base_count, plain (attr attrs "name"),
+                  v3 (lin (chan 1)) (lin (chan 3)) (lin (chan 5))) ];
+           incr base_count
          | "file" -> file := path
          | "model" -> cur_unit := attr attrs "unit"
          | "vertex" ->
@@ -984,12 +1059,24 @@ let mf3 b (a : acc) =
     if not a.bad then begin
       let before = List.length !todo in
       open_links !k at (deep + 1);
-      ignore (go a ((List.length !todo - before) * 64
-                    + List.length !links + Array.length objects));
+      ignore before;
+      ignore (go a 16384);
       let _, _, name, verts, faces = objects.(!k) in
       let m = { Mesh.verts = Array.of_list (List.rev !verts);
                 faces = List.rev !faces } in
-      add_part a (plain_part (plain name) (transform_mesh m at))
+      let p = plain_part (plain name) (transform_mesh m at) in
+      let p = match List.find_opt (fun (i, _, _) -> i = !k)
+                      !obj_mat with
+        | Some (_, pid, pindex) when pid <> "" ->
+          (match List.find_opt (fun (lid, idx, _, _) ->
+                   lid = pid
+                   && idx = (match int_of_string_opt pindex with
+                             | Some n -> n | None -> 0)) !bases with
+           | Some (_, _, bname, bcolor) ->
+             { p with mat_name = bname; color = bcolor }
+           | None -> p)
+        | _ -> p in
+      add_part a p
     end
   done
 
@@ -1062,6 +1149,12 @@ let stl_ascii b =
   List.iter (fun line ->
     let words = String.split_on_char ' ' (String.trim line)
       |> List.filter (fun w -> w <> "") in
+    let words =
+      let rec cut = function
+        | [] -> []
+        | w :: _ when String.length w > 0 && w.[0] = '#' -> []
+        | w :: rest -> w :: cut rest in
+      cut words in
     match words with
     | "vertex" :: x :: y :: z :: _ ->
       (match float_of_string_opt x, float_of_string_opt y,
@@ -1152,8 +1245,12 @@ let ply_off b (a : acc) =
   let look = ref zero in
   let same = ref (List.exists (fun (_, _, n) -> n land 15 = 3) !props) in
   List.iteri (fun e (ekind, count) ->
-    for k = 0 to count - 1 do
-      if not r.bad then begin
+    if count < 0 || count > String.length b then r.bad <- true;
+    let k = ref 0 in
+    while !k < count && not r.bad do
+      let kk = !k in
+      incr k;
+      begin
         let v = Array.make 16 0. in
         List.iter (fun (t, l, name) ->
           if name / 16 = e then
@@ -1169,7 +1266,7 @@ let ply_off b (a : acc) =
         if ekind = 0 then begin
           verts := v3 v.(0) v.(1) v.(2) :: !verts;
           let c = v3 v.(3) v.(4) v.(5) in
-          same := !same && (k = 0 || c = !look);
+          same := !same && (kk = 0 || c = !look);
           look := c
         end;
         if is_off then num_line r
@@ -1204,6 +1301,12 @@ let obj b (a : acc) =
   List.iter (fun line ->
     let words = String.split_on_char ' ' (String.trim line)
       |> List.filter (fun w -> w <> "") in
+    let words =
+      let rec cut = function
+        | [] -> []
+        | w :: _ when String.length w > 0 && w.[0] = '#' -> []
+        | w :: rest -> w :: cut rest in
+      cut words in
     match words with
     | "v" :: x :: y :: z :: _ ->
       (match float_of_string_opt x, float_of_string_opt y,
@@ -1218,10 +1321,18 @@ let obj b (a : acc) =
            a.bad <- true;
            if a.why = "" then
              a.why <- "a vertex is not a finite number")
-    | "vt" :: x :: y :: _ ->
-      (match float_of_string_opt x, float_of_string_opt y with
-       | Some x, Some y -> uvs := (x, y) :: !uvs; incr nt_count
-       | _ -> a.bad <- true)
+    | "vt" :: rest ->
+      (* upstream: every vt line keeps its slot, empty or
+         broken ones as an invalid (nan) entry, so later
+         1-based indices do not shift; one component is (u,0) *)
+      let num = function
+        | x :: _ -> (match float_of_string_opt x with
+                     | Some v -> v | None -> Float.nan)
+        | [] -> Float.nan in
+      let x = num rest in
+      let y = match rest with
+        | _ :: y :: _ -> num [y] | _ -> 0. in
+      uvs := (x, y) :: !uvs; incr nt_count
     | "o" :: name :: _ | "g" :: name :: _ ->
       flush (); cur_name := name
     | "f" :: rest ->
@@ -1262,12 +1373,18 @@ let obj b (a : acc) =
       if a.why = "" then
         a.why <- "a face names a vertex that is not there"
     end;
-    let uv =
-      if List.for_all (List.for_all
-             (fun ti -> ti >= 0 && ti < Array.length uvs)) face_uvs
-         && face_uvs <> []
-      then List.map (List.map (fun ti -> uvs.(ti))) face_uvs
-      else [] in
+    (* per face: a face whose vt are all there and finite
+       keeps them; a face without (none, out of range, nan)
+       is boxed on later, marked [] here *)
+    let mapped = List.map (fun tis ->
+      if tis <> []
+         && List.for_all (fun ti ->
+              ti >= 0 && ti < Array.length uvs
+              && (let (u, v) = uvs.(ti) in
+                  Float.is_finite u && Float.is_finite v)) tis
+      then List.map (fun ti -> uvs.(ti)) tis else []) face_uvs in
+    let uv = if List.exists (fun f -> f <> []) mapped
+             then mapped else [] in
     add_part a { (plain_part name { Mesh.verts; faces }) with uv })
     (List.rev !groups)
 
@@ -1287,7 +1404,7 @@ let load_bytes ?(path = "") data =
   else if ends ".glb" || ends ".gltf" || starts "glTF" then begin
     let text, bin = gltf_text data in
     let j = json_new text in
-    let files = buffers j a in
+    let files = buffers j a (Filename.dirname path) in
     gltf j files bin a
   end else if ends ".ply" || ends ".off" || starts "ply"
               || starts "OFF" || starts "STOFF" then
@@ -1304,11 +1421,29 @@ let load_bytes ?(path = "") data =
            | Error msg -> msg)
      | _ -> add_part a (ply_off data a))
   else if ends ".obj" then obj data a
-  else if ends ".stl" || starts "solid" then
-    (match stl_binary data with
-     | Some m when m.Mesh.faces <> [] ->
-       add_part a (plain_part "part" m)
-     | _ -> add_part a (plain_part "part" (stl_ascii data)))
+  else if ends ".stl" || starts "solid" then begin
+    let len = String.length data in
+    let exact_binary =
+      len >= 84 && len = 84 + word data 80 * 50 in
+    if exact_binary then
+      (match stl_binary data with
+       | Some m -> add_part a (plain_part "part" m)
+       | None ->
+         a.bad <- true; a.why <- "the STL file is cut short")
+    else if starts "solid"
+            && (let rec has i =
+                  i + 8 <= len
+                  && (String.sub data i 8 = "endsolid"
+                      || has (i + 1)) in
+                has 0) then begin
+      let m = stl_ascii data in
+      if m.Mesh.faces = [] then begin
+        a.bad <- true; a.why <- "the STL file is cut short"
+      end else add_part a (plain_part "part" m)
+    end else begin
+      a.bad <- true; a.why <- "the STL file is cut short"
+    end
+  end
   else begin
     (* sniff: binary STL size equation, else OBJ *)
     match stl_binary data with
@@ -1317,7 +1452,8 @@ let load_bytes ?(path = "") data =
       add_part a (plain_part "part" m)
     | _ -> obj data a
   end;
-  { path; parts = a.parts; unit = a.unit; bad = a.bad; why = a.why }
+  { path; parts = List.rev a.parts; unit = a.unit;
+    bad = a.bad; why = a.why }
 
 let load_file path =
   let ic = open_in_bin path in

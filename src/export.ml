@@ -290,7 +290,7 @@ let fmt x =
 let stl parts =
   let tris = ref [] in
   List.iter (fun (m : Mesh.mesh) ->
-    let vs, ts = Mesh.tri_mesh m in
+    let vs, ts = Mesh.tri_mesh_stl m in
     List.iter (fun (a, b, c) ->
       tris := (vs.(a), vs.(b), vs.(c)) :: !tris) ts) parts;
   let tris = List.rev !tris in

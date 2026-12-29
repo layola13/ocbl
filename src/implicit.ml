@@ -1859,7 +1859,7 @@ let cut_handles ~max_genus (m0 : Mesh.mesh) =
     try_passes 0 [0; 2; 2; 4; 8; 16; 32]
   end
 
-let cleanup ?(min_frac = 0.01) ?max_genus (m : Mesh.mesh) =
+let cleanup ?(min_frac = 0.01) ?max_genus ?(drop_cavity = true) (m : Mesh.mesh) =
   let nv = Array.length m.Mesh.verts in
   let parent = Array.init nv (fun i -> i) in
   let rec find i =
@@ -1910,7 +1910,7 @@ let cleanup ?(min_frac = 0.01) ?max_genus (m : Mesh.mesh) =
           let inside =
             lo.x >= llo.x && lo.y >= llo.y && lo.z >= llo.z
             && hi.x <= lhi.x && hi.y <= lhi.y && hi.z <= lhi.z in
-          if inside && vol_of fs < 0. then
+          if drop_cavity && inside && vol_of fs < 0. then
             dropped_cavity := !dropped_cavity + List.length fs
           else kept := fs @ !kept
         end) rest;

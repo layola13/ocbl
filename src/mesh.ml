@@ -512,9 +512,14 @@ let clip_ears ps n least out =
   !rest
 
 (* upstream ear_clip *)
-let ear_clip m f out =
+let ear_clip_gen round m f out =
   let a = Array.of_list f in
-  let ps = Array.map (fun i -> m.verts.(i)) a in
+  let ps = Array.map (fun i ->
+    let p = m.verts.(i) in
+    if round then
+      let f32 x = Int32.float_of_bits (Int32.bits_of_float x) in
+      v3 (f32 p.x) (f32 p.y) (f32 p.z)
+    else p) a in
   let local = ref [] in
   let r = clip_ears ps (face_normal m f) 1e-14 local in
   (* any corners left past three have no ear: they become a fan *)
@@ -524,6 +529,7 @@ let ear_clip m f out =
   done;
   List.iter (fun (x, y, z) ->
     out := (a.(x), a.(y), a.(z)) :: !out) (List.rev !local)
+let ear_clip m f out = ear_clip_gen false m f out
 
 (* upstream tri_mesh (triangulate, stl = false): convex faces
    fan from corner 0; convex faces with collinear (T-junction)
@@ -573,6 +579,26 @@ let tri_mesh m =
   let at = ref (Array.length m.verts) in
   List.iter (fun c -> verts.(!at) <- c; incr at) (List.rev !extra);
   (verts, List.rev !out)
+
+(* upstream triangulate(stl=true): ears judged at float32
+   precision, so a cap triangle never winds the wrong way
+   once the STL rounds its corners *)
+let tri_mesh_stl m =
+  let ws = splits m in
+  let out = ref [] in
+  List.iteri (fun fi f ->
+    let w = ws.(fi) in
+    let k = List.length f in
+    if k < 3 then ()
+    else if k = 3 then
+      (match f with [a; b; c] -> out := (a, b, c) :: !out | _ -> ())
+    else if w = 1 || w = 2 then begin
+      let (t1, t2) = quad_halves f w in
+      out := t1 :: !out;
+      out := t2 :: !out
+    end else
+      ear_clip_gen true m f out) m.faces;
+  (m.verts, List.rev !out)
 
 let tri_volume vs ts =
   (* upstream 1.3.2: tetrahedra about a vertex of the mesh,
@@ -767,6 +793,78 @@ let weld m eps =
   done;
   out_fo.(!nf_out) <- !pos;
   mesh_of_flat_arr (Array.sub verts 0 !nv) out out_fo !nf_out !pos
+
+(* upstream split_nonmanifold: a vertex where shells only
+   touch (pinch point / shared edge) is duplicated per
+   face fan, so each shell is manifold on its own *)
+let split_nonmanifold (m : mesh) =
+  let faces = Array.of_list m.faces in
+  let nf = Array.length faces in
+  if nf = 0 then m
+  else begin
+    let edges = Hashtbl.create 1024 in
+    Array.iteri (fun fi f ->
+      let a = Array.of_list f in
+      let n = Array.length a in
+      for i = 0 to n - 1 do
+        let u = a.(i) and v = a.((i + 1) mod n) in
+        let k = if u < v then (u, v) else (v, u) in
+        let old = match Hashtbl.find_opt edges k with
+          | Some l -> l | None -> [] in
+        Hashtbl.replace edges k (fi :: old)
+      done) faces;
+    (* corner ids: face fi, corner ci -> new vertex *)
+    let corner_id = Array.make nf [||] in
+    let ids = Hashtbl.create 1024 in
+    let verts = ref [] and nv = ref 0 in
+    let vid v fan =
+      match Hashtbl.find_opt ids (v, fan) with
+      | Some i -> i
+      | None ->
+        let i = !nv in incr nv;
+        Hashtbl.replace ids (v, fan) i;
+        verts := m.verts.(v) :: !verts; i in
+    (* incident corners per vertex *)
+    let incident = Array.make (Array.length m.verts) [] in
+    Array.iteri (fun fi f ->
+      corner_id.(fi) <- Array.make (List.length f) (-1);
+      List.iteri (fun ci v ->
+        if v >= 0 && v < Array.length incident then
+          incident.(v) <- (fi, ci) :: incident.(v)) f) faces;
+    Array.iteri (fun v corners ->
+      (* union corners of faces sharing an edge at v that
+         has exactly two faces *)
+      let parent = Hashtbl.create 16 in
+      let rec find x =
+        match Hashtbl.find_opt parent x with
+        | None -> x
+        | Some p -> let r = find p in
+                    Hashtbl.replace parent x r; r in
+      List.iter (fun (fi, _) ->
+        let a = Array.of_list faces.(fi) in
+        let n = Array.length a in
+        for i = 0 to n - 1 do
+          if a.(i) = v then begin
+            List.iter (fun u ->
+              let k = if u < v then (u, v) else (v, u) in
+              match Hashtbl.find_opt edges k with
+              | Some [f1; f2] ->
+                let (r1, r2) = (find f1, find f2) in
+                if r1 <> r2 then Hashtbl.replace parent r1 r2
+              | _ -> ())
+              [a.((i + 1) mod n); a.((i + n - 1) mod n)]
+          end
+        done) corners;
+      List.iter (fun (fi, ci) ->
+        corner_id.(fi).(ci) <- vid v (find fi)) corners)
+      incident;
+    let faces =
+      List.mapi (fun fi f ->
+        List.mapi (fun ci v ->
+          if corner_id.(fi).(ci) >= 0 then corner_id.(fi).(ci)
+          else vid v fi) f) m.faces in
+    { verts = Array.of_list (List.rev !verts); faces }
+  end
 
 type report = {
   verts : int; faces : int; tris : int;

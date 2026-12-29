@@ -38,7 +38,7 @@ let area2 (l : p list) =
    Ping-pong flat buffers instead of an array copy + cons list +
    reversal per pass; same cross/dist arithmetic and keep rule,
    list materialised once at the exit. *)
-let tidy (from : p list) : p list =
+let tidy_gen tol (from : p list) : p list =
   (* upstream 1.3.2 flat::tidy: half span, translation must
      not enlarge the weld distance *)
   let size =
@@ -75,7 +75,7 @@ let tidy (from : p list) : p list =
           else (src.(0), src.(1)) in
         let cross = (bx -. ax) *. (cy -. ay) -. (by -. ay) *. (cx -. ax) in
         let dist = sqrt ((cx -. ax) ** 2. +. (cy -. ay) ** 2.) in
-        if abs_float cross > size *. 2e-8 *. dist then begin
+        if abs_float cross > max (size *. 2e-8) tol *. dist then begin
           dst.(2 * !no) <- bx; dst.(2 * !no + 1) <- by; incr no
         end
       done;
@@ -92,6 +92,8 @@ let tidy (from : p list) : p list =
     done;
     !result
   end
+
+let tidy from = tidy_gen 0. from
 
 (* ---- flat.rt region: winding-rule boolean of two sketches ---- *)
 
@@ -471,7 +473,7 @@ let round_outline (pts : p list) w segs r : p list option =
 let offset (ls : loops) d segs : loops =
   let out = ref [] and holes = ref [] in
   List.iter (fun l0 ->
-    let l = tidy l0 in
+    let l = tidy_gen (abs_float d *. 0.02) l0 in
     let turned = area2 l < 0. in
     let hole = turned && List.length ls > 1 in
     let l = if turned then List.rev l else l in
@@ -568,7 +570,7 @@ let extrude (ls : loops) z0 z1 : Mesh.mesh =
         let j = (i + 1) mod n in
         faces := [i; j; n + j; n + i] :: !faces
       done;
-      { Mesh.verts; faces = !faces }
+      Mesh.split_nonmanifold { Mesh.verts; faces = !faces }
     end
   | _ ->
     (* lang.rt: region(all, holes, NESTED); holes arrive already
@@ -642,12 +644,11 @@ let extrude (ls : loops) z0 z1 : Mesh.mesh =
           pos := !pos + (e0 - s0)
         done;
         fo2.(!nf) <- !pos;
-        (* upstream weld(1e-12) then split_nonmanifold (not yet
-           copied in mesh.ml) *)
-        Mesh.weld
+        (* upstream weld(1e-12) then split_nonmanifold *)
+        Mesh.split_nonmanifold (Mesh.weld
           (Mesh.mesh_of_flat_arr
              (Array.sub !verts 0 !nv) fc2 fo2 !nf !pos)
-          1e-12
+          1e-12)
     end
 
 (* ---- lang.rt sketch constructors ---- *)

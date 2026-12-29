@@ -3,6 +3,11 @@
    from Cli (src/cli.ml, copied from upstream cli.rt); inspect and
    convert read through Read and write through Export. *)
 
+let usage_text =
+  "bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\n\
+   bob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--merge] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\n\
+   bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
+
 let stdin_cache = ref None
 
 let read_all path =
@@ -527,7 +532,7 @@ let run_job (o : Cli.opts) (job : Cli.job) =
       p.Blender_common.skin <> [] && shown0 name) visible in
   let export_named =
     if job.Cli.outs = [] then []
-    else if o.Cli.scene then visible
+    else if o.Cli.scene || o.Cli.merge then visible
     else if bound then
       List.filter (fun (name, (p : Blender_common.part)) ->
         p.Blender_common.skin <> [] && shown0 name) visible
@@ -536,7 +541,7 @@ let run_job (o : Cli.opts) (job : Cli.job) =
           (match List.find_opt (fun (name, _) -> name = ln) visible with
            | Some x -> [x] | None -> [])
       | None -> [] in
-  if not o.Cli.scene && job.Cli.outs <> [] then begin
+  if not o.Cli.scene && not o.Cli.merge && job.Cli.outs <> [] then begin
     let export_set = Hashtbl.create 64 in
     List.iter (fun (name, _) ->
       Hashtbl.replace export_set name ()) export_named;
@@ -614,8 +619,10 @@ let run_job (o : Cli.opts) (job : Cli.job) =
                          job.Cli.outs))
        else if fmt = "glb" && o.Cli.merge
        then begin
-         let w = Blender_common.export_glb_merged out in
-         if w <> "" then warnings := !warnings @ [w]
+         let w = ref "" in
+         ignore (Blender_common.export_glb_anim ~merge:true
+                   ~merge_warn:w out src);
+         if !w <> "" then warnings := !warnings @ [!w]
        end
        else if fmt = "glb"
        then ignore (Blender_common.export_glb_anim out src)
@@ -705,10 +712,18 @@ let run_job (o : Cli.opts) (job : Cli.job) =
              String.length lo >= 4
              && String.sub lo (String.length lo - 4) 4 = ".glb")
              job.Cli.outs
-           && List.exists (fun (_, (p : Blender_common.part)) ->
+           && (List.exists (fun (_, (p : Blender_common.part)) ->
                 List.nth_opt p.Blender_common.tex_paths 3
                 |> (function Some (Some _) -> true | _ -> false))
                 visible
+               || (List.nth_opt sc0.Blender_common.ground_tex_paths 3
+                   |> (function Some (Some _) -> true
+                                | _ -> false))
+               || (List.nth_opt
+                     sc0.Blender_common.ground_part
+                       .Blender_common.tex_paths 3
+                   |> (function Some (Some _) -> true
+                                | _ -> false)))
         then base @ ["GLB export omits clearcoat_tex"] else base in
       if job.Cli.outs <> []
          && List.exists (fun (_, (p : Blender_common.part)) ->
@@ -784,17 +799,28 @@ let run_eval rest =
   let rest = strip rest in
   fbx_shapes := !shapes;
   fbx_format := !fbx;
+  (* upstream: --help/-h anywhere in eval/render prints usage
+     and does not evaluate the script *)
+  if List.exists (fun a -> a = "--help" || a = "-h") rest then begin
+    print_string usage_text; exit 0
+  end;
+  let json_err =
+    List.exists (fun a -> a = "--json" || a = "--full") rest in
+  let cli_fail msg =
+    if json_err then
+      print_string (Cli.error_json ~tag:""
+                      ~full:(List.mem "--full" rest)
+                      ~elapsed_ms:0. msg)
+    else Printf.eprintf "error: %s\n%!" msg;
+    exit 1 in
   if !shapes <> [] && not !fbx
      && not (List.exists (fun a -> ends_with_ci a "fbx") rest)
-  then begin
-    Printf.eprintf "error: --shape needs an FBX output\n%!";
-    exit 1
-  end;
+  then cli_fail "--shape needs an FBX output";
   match Cli.parse_opts rest with
-  | Error msg -> Printf.eprintf "error: %s\n%!" msg; exit 1
+  | Error msg -> cli_fail msg
   | Ok o ->
       (match Cli.plan o with
-       | Error msg -> Printf.eprintf "error: %s\n%!" msg; exit 1
+       | Error msg -> cli_fail msg
        | Ok jobs ->
            let all_ok = ref true in
            List.iter (fun job ->
@@ -803,16 +829,29 @@ let run_eval rest =
 
 (* inspect/convert share the Read surface. *)
 let loaded_parts path =
-  match (try Ok (Read.load_file path)
-         with e -> Error (reading_error path e)) with
+  if not (List.mem (ext_of path)
+            ["stl"; "obj"; "glb"; "gltf"; "3mf"; "ply"; "off"])
+  then Error (path ^ ": unsupported mesh format")
+  else match (try Ok (Read.load_file path)
+         with Sys_error _ as e -> Error (reading_error path e)
+            | _ -> Error (path
+                     ^ ": the file is empty, broken or cut short"))
+       with
   | Error _ as e -> e
   | Ok loaded ->
       if loaded.Read.bad then
         Error (path ^ ": "
                ^ (if loaded.Read.why <> "" then loaded.Read.why
-                  else "could not read it"))
+                  else "the file is empty, broken or cut short"))
       else if loaded.Read.parts = [] then
-        Error (path ^ ": "
+        if ext_of path = "obj" then
+          Ok { loaded with Read.parts =
+                 [ { Read.name = "part"; mesh = Mesh.empty;
+                     uv = []; color = Math.v3 0.8 0.8 0.8;
+                     shades = []; alpha = 1.; mat_name = "";
+                     metallic = 0.; roughness = 0.5;
+                     emissive = Math.zero } ] }
+        else Error (path ^ ": "
                ^ (if ext_of path = "stl"
                   then "the STL file is cut short"
                   else "no parts in it"))
@@ -865,12 +904,17 @@ let cli_part_of_mesh name (m0 : Mesh.mesh) =
     non_manifold_edges = r.Mesh.nonmanifold; open_at = None }
 
 let run_inspect rest =
-  let json = ref false and path = ref "" in
+  let json = ref false and paths = ref [] in
   List.iter (fun a ->
     if a = "--json" || a = "--full" then json := true
-    else path := a) rest;
-  if !path = "" then begin
-    Printf.eprintf "error: inspect needs a file\n%!"; exit 1
+    else paths := !paths @ [a]) rest;
+  let path = ref (match !paths with [p] -> p | _ -> "") in
+  if List.length !paths <> 1 then begin
+    if !json then
+      print_string (Cli.error_json ~tag:"" ~full:false
+                      ~elapsed_ms:0. "inspect needs one file")
+    else Printf.eprintf "error: inspect needs one file\n%!";
+    exit 1
   end;
   (* gaussian splat PLY: report the layer, never as a mesh *)
   let gauss =
@@ -910,12 +954,26 @@ let run_inspect rest =
       else Printf.eprintf "error: %s\n%!" msg;
       exit 1
   | Ok loaded ->
-      let parts = List.map (fun (p : Read.part) ->
+      let parts = try List.map (fun (p : Read.part) ->
         let name =
-          if p.Read.name = "part"
-             && List.length loaded.Read.parts = 1
+          if List.length loaded.Read.parts = 1
+             && List.mem (ext_of !path)
+                  ["stl"; "obj"; "ply"; "off"]
           then !path else p.Read.name in
-        cli_part_of_mesh name p.Read.mesh) loaded.Read.parts in
+        let cp = cli_part_of_mesh name p.Read.mesh in
+        if p.Read.mat_name <> ""
+        then { cp with Cli.material = p.Read.mat_name }
+        else cp) loaded.Read.parts
+        with _ ->
+          if !json then
+            print_string (Cli.error_json ~tag:"" ~full:false
+                            ~elapsed_ms:0.
+                            (!path
+                             ^ ": the file is empty, broken or cut short"))
+          else Printf.eprintf
+                 "error: %s: the file is empty, broken or cut short\n%!"
+                 !path;
+          exit 1 in
       if !json then
         print_string
           ("{\"ok\":true,\"parts\":{"
@@ -1008,7 +1066,9 @@ let run_convert rest =
                            color = (lp.Read.color.Math.x,
                                     lp.Read.color.Math.y,
                                     lp.Read.color.Math.z);
-                           mat_name = "default";
+                           mat_name = (if lp.Read.mat_name <> ""
+                                  then lp.Read.mat_name
+                                  else "default");
                            metal = lp.Read.metallic;
                            rough = lp.Read.roughness;
                            alpha = lp.Read.alpha;
@@ -1017,6 +1077,7 @@ let run_convert rest =
                                        lp.Read.emissive.Math.z);
                            mesh = Some m }))
                        named_full;
+                     sc.Blender_common.unit <- to_u;
                      sc.Blender_common.placements <-
                        List.map (fun _ -> None) named_full;
                      sc.Blender_common.glb_groups <- 0;
@@ -1051,7 +1112,16 @@ let run_convert rest =
                       | Ok data -> write_all out data
                       | Error why -> failwith why)
                    end else
-                     write_all out (export_data fmt named)
+                     let fscale =
+                       if List.mem fmt ["3mf"; "step"; "stp"; "amf"]
+                       then Export.unit_mm to_u
+                       else if List.mem fmt
+                                 ["dae"; "x3d"; "wrl"; "usda"; "usdz"]
+                       then Export.unit_mm to_u /. 1000.
+                       else 1. in
+                     write_all out (export_data fmt
+                       (List.map (fun (n, m) ->
+                          (n, scale_mesh m fscale)) named))
                  with e ->
                    Printf.eprintf "error: %s\n%!"
                      (Printexc.to_string e);
@@ -1065,7 +1135,7 @@ let run_convert rest =
            List.iter (fun p -> print_string (part_line p)) parts;
            List.iter (fun f -> Printf.printf "wrote %s\n" f) outs)
   | _ ->
-      Printf.eprintf "error: convert needs IN and OUT\n%!"; exit 1
+      Printf.eprintf "error: convert needs a file to read\n%!"; exit 1
 
 (* upstream lang.rt spec_text: core for no topic, @TOPIC
    section for a topic, everything for all, else the lines
@@ -1219,18 +1289,18 @@ let () =
   (* version/help/spec pay no GC/stack setup (module init
      lazy tables likewise); eval/convert/inspect set up *)
   (match args with
-   | "version" :: _ | "--version" :: _ | "--help" :: _
-   | "help" :: _ | "spec" :: _ -> ()
+   | "version" :: _ | "--version" :: _ | "-V" :: _
+   | "--help" :: _ | "help" :: _ | "spec" :: _ -> ()
    | _ ->
      Gc.set { (Gc.get ()) with Gc.space_overhead = 2400;
                                 Gc.max_overhead = 100000 };
      Blender_common.ensure_stack ());
   match args with
-  | "version" :: _ | "--version" :: _ ->
+  | "version" :: _ | "--version" :: _ | "-V" :: _ ->
       print_endline "bob 1.3.3";
       print_endline "https://github.com/Bndrwe/bob"
   | "--help" :: _ | "help" :: _ | [] ->
-      print_string "bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\nbob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--merge] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\nbob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob gate --spec ref.txt [--ref ref.ppm] [--stage all] [--overlay out.ppm] model.pipe   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
+      print_string usage_text
   | "spec" :: rest ->
       let topic = match rest with t :: _ -> t | [] -> "" in
       let out = spec_of_topic topic in

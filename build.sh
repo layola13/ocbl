@@ -204,13 +204,13 @@ static double elapsed_ms(void) {
    are positional; fewer than two is the needs-IN-and-OUT
    error.  Both scans mirror bob_cli.ml exactly. */
 static int lazy_inspect(int argc, char **argv) {
-  const char *path = "";
-  int i;
+  int npath = 0, json = 0, i;
   for (i = 2; i < argc; i++)
-    if (strcmp(argv[i], "--json") && strcmp(argv[i], "--full"))
-      path = argv[i];
-  if (path[0]) return -1;
-  emit_len(2, "error: inspect needs a file\n", 28);
+    if (!strcmp(argv[i], "--json") || !strcmp(argv[i], "--full"))
+      json = 1;
+    else npath++;
+  if (npath == 1 || json) return -1;
+  emit_len(2, "error: inspect needs one file\n", 30);
   return 1;
 }
 static int lazy_convert(int argc, char **argv) {
@@ -223,7 +223,7 @@ static int lazy_convert(int argc, char **argv) {
       positional++;
   }
   if (positional >= 2) return -1;
-  emit_len(2, "error: convert needs IN and OUT\n", 32);
+  emit_len(2, "error: convert needs a file to read\n", 36);
   return 1;
 }
 /* trivial eval: script bytes are only whitespace
@@ -352,7 +352,8 @@ int main(int argc, char **argv) {
          "");
     return 0;
   }
-  if (!strcmp(argv[1], "version") || !strcmp(argv[1], "--version")) {
+  if (!strcmp(argv[1], "version") || !strcmp(argv[1], "--version")
+      || !strcmp(argv[1], "-V")) {
     emit("bob 1.3.3\n"
          "https://github.com/Bndrwe/bob\n");
     return 0;
@@ -375,6 +376,15 @@ int main(int argc, char **argv) {
     /* fall through to caml_main */
   } else if (!strcmp(argv[1], "eval")
              || !strcmp(argv[1], "render")) {
+    int i;
+    for (i = 2; i < argc; i++)
+      if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+        emit("bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\n"
+             "bob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--merge] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\n"
+             "bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
+             "");
+        return 0;
+      }
     int r = lazy_eval(argc, argv);
     if (r >= 0) return r;
   } else {

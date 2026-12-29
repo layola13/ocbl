@@ -774,7 +774,26 @@ let ends_with s suf =
   n >= m && String.sub s (n - m) m = suf
 
 let bone_error fname r w =
-  Printf.sprintf "%s: no bone '%s' (bones:%s)" fname w
+  let edits a b =
+    let la = String.length a and lb = String.length b in
+    let d = Array.make_matrix (la + 1) (lb + 1) 0 in
+    for i = 0 to la do d.(i).(0) <- i done;
+    for j = 0 to lb do d.(0).(j) <- j done;
+    for i = 1 to la do
+      for j = 1 to lb do
+        d.(i).(j) <- min (min (d.(i-1).(j) + 1) (d.(i).(j-1) + 1))
+          (d.(i-1).(j-1) + (if a.[i-1] = b.[j-1] then 0 else 1))
+      done
+    done;
+    d.(la).(lb) in
+  let best = List.fold_left (fun (bd, bw) name ->
+    let d = edits w name in
+    if d < bd then (d, name) else (bd, bw)) (max_int, "") (words r.names) in
+  let hint =
+    if fst best <= max (String.length w / 3) 1
+    then Printf.sprintf "; did you mean '%s'?" (snd best)
+    else "" in
+  Printf.sprintf "%s: no bone '%s'%s (bones:%s)" fname w hint
     (if r.names = "" then "" else " " ^ r.names)
 
 (* lang.rt grow: adds the bone, or with [other] the x_r across
