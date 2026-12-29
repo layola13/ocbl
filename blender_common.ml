@@ -9068,7 +9068,7 @@ and call name (args, kwargs) : value =
       let p = part_of (mk_mesh_part (fun pt ->
         List.fold_left (fun acc f -> min acc (f pt)) 1e9 fs)
         (Mesh.tube_gen (List.map (fun (x,y,z) -> Math.v3 x y z) pts) radii
-           (count_clamp (kwnum kwargs "segs" (kwnum kwargs "segments" 32.))
+           (count_clamp (kwnum kwargs "segs" (kwnum kwargs "segments" 12.))
               6. 4096.)
            (match kw kwargs "closed" VNone with VNum x -> x <> 0. | _ -> false)
            (match kw kwargs "cap" VNone with
@@ -9113,7 +9113,7 @@ and call name (args, kwargs) : value =
       let p = part_of (mk_mesh_part (sd_segments_indexed (segs pts))
         (Mesh.tube_gen (List.map (fun (x,y,z) -> Math.v3 x y z) pts)
            [r] (count_clamp
-                  (kwnum kwargs "segs" (kwnum kwargs "segments" 32.))
+                  (kwnum kwargs "segs" (kwnum kwargs "segments" 12.))
                   6. 4096.)
            closed cap scales)) in
       shape (VPart { p with tpos = mid }))

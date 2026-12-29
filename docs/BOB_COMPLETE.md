@@ -72,11 +72,16 @@ Bob is MIT; copied Python/text files are verbatim upstream.
    clearance 0.199 (gap = upstream boolean-intersect
    volume, not a containment heuristic). test_mcp 0
    failed; test_live 1 env-network fail + 1 skip left.
-2. Examples full 42 name list + remaining .pipe fetch +
-   19 density DIFF families (needs GitHub tree API quota or
-   another listing source; per-file raw fetch works).
-3. Anim/rig export: rotation/scale channels, skin/bind GLB,
-   keyframe thinning, merged-writer lights/camera/group.
+2. ~~Examples full 42 + density DIFF~~ done segment G:
+   42/42 present, 42 eval rc=0 with segment F sketch_hinge;
+   tube() default segs 32->12 (upstream lang.rt) closed the
+   last four density families (spoon/lamp/head/gloves) onto
+   the recorded oracle parts; bench/bob133_examples/.
+   bevel_fill_short + plate outline remain (segment C area).
+3. ~~Anim/rig export~~ verified segment G (probe 8/8):
+   rotation/scale channels, skin/bind, keyframe thinning,
+   merged lights/camera all present; merged group drop
+   matches upstream export.rt.
 4. Parallel texture/model load + texture cache; motion-blur
    keep-across-moments (perf, semantics same).
 5. FBX fur shape-follow (also bench test_fbx, segment D).

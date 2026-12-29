@@ -184,10 +184,10 @@ heap/kernel formal proofs (.antt), skills/bob.
 | csg.rt | src/csg.ml | have-most; bevel_fill_short F=178 vs 176; plate outline merge_group/thread_edges residual |
 | ops.rt / inset.rt | src/ops.ml inset.ml | have-most; sharp/bevel residuals labelled in README |
 | render.rt + render/draw.rt | src/render.ml + C trace/fast kernels | have-most; --fast divergence residual; SSS/hair spatial residuals; buildings shader slow |
-| export.rt | src/export.ml + blender_common | have-most; anim channels all-frames, unnamed clip frames+1, merged writer no lights/camera/group |
+| export.rt | src/export.ml + blender_common | have-most; anim channels/thinning/skin verified segment G, merged lights/camera present, merged group drop = upstream |
 | read.rt | src/read.ml | have-most; COLOR_0 added this chase; parallel load/cache missing (perf) |
 | cli.rt | src/cli.ml + bob_cli.ml | have-most; parallel texture load/cache missing (perf) |
-| anim.rt / rig.rt | src/anim.ml rig.ml | have-most; channel/keyframe residuals above |
+| anim.rt / rig.rt | src/anim.ml rig.ml | have-most; channels/keyframe thinning verified segment G |
 | blend.rt | src/blend.ml | have (flagged .blend reader semantics) |
 | coat.rt (fur) | blender_common fur | have-most; FBX fur shape-follow missing |
 | decimate.rt / unwrap.rt / uv.rt | src/decimate.ml unwrap.ml uv.ml | have-most; density diffs labelled |
@@ -211,7 +211,7 @@ heap/kernel formal proofs (.antt), skills/bob.
 | tools/fbx/* (bob-fbx) | src/fbx.ml (own) | partial: fur blend-shape follow missing |
 | tools/gpu, metal, optix, native, strip, reel, text, bob_cad.py, install.sh/ps1 | reel+bob_cad+installers verbatim (segment E); gpu/metal/native/optix/macos README only | partial: GPU/Metal/OptiX/native/strip renderers missing (build scripts alone would be placeholder; CPU-only calibre call owed) |
 | bench/cases (182) + test_*.py (59) + fuzz.py/tokens.py | bench/bob133_corpus (imported 2026-12-29, sha-verified) + own probes | differential set live: cases 179 SAME/0 DIFF/3 SKIP, tests 46/9/4, combined 225/236 = 95.3% excl env-SKIP; fuzz.py/tokens.py harness not imported |
-| examples 42 .pipe | examples 21 + 11 upstream fetched segment E (10/11 eval rc=0, sketch_hinge assert gap) | partial: 23 SAME / 19 DIFF at 1.3.2 oracle; full name list needs tree API |
+| examples 42 .pipe | examples 42/42 (28 fetched segment G) | 41 eval rc=0, sketch_hinge assert gap (segment F); recorded 1.3.2 oracle DIFF parts all SAME after tube segs=12 fix, except sketch_hinge; bench/bob133_examples/ |
 | docs (FAQ/FBX/3d-printing/STEP) + README | FAQ/FBX/3d-printing + logos verbatim (segment E) + own docs | have-most; STEP doc not found upstream at pinned SHA |
 | heap/ + kernel/ .antt proofs | — | missing: formal heap/kernel proofs (structure only; no runtime semantics) |
 | skills/bob | skills/bob/SKILL.md+scenes.md (verbatim, segment E) | **have** |
@@ -219,14 +219,13 @@ heap/kernel formal proofs (.antt), skills/bob.
 
 ### Algorithm/perf residuals (labelled, not hidden)
 
-- 19/42 examples density DIFF (remesh/smooth multiples, small
-  vol/bbox); bevel_fill_short F diff; plate F 1086 vs oracle 748.
+- Examples density: closed segment G (tube default segs=12);
+  bevel_fill_short F diff; plate F 1086 vs oracle 748 remain.
 - --fast renderer divergence; SSS/hair spatial residuals;
   buildings shader/eval slow; motion-blur keep-across-moments.
 - Parallel texture/model load + texture cache (1.3.3) not copied.
 - FBX fur follows body/shape (1.3.3) not copied.
-- Anim export: rotation/scale channels, skin/bind in GLB,
-  keyframe thinning (all-frames today).
+- Anim export: channels/skin/bind/thinning verified segment G.
 
 ### Follow-up segments, dependency order
 
@@ -236,10 +235,9 @@ heap/kernel formal proofs (.antt), skills/bob.
    182 cases + 59 tests, name-set accounting in RESULT.md there;
    honest bench-surface rate 225/236 = 95.3% after test-fix
    segments A+B (see below).
-3. Density residuals: 19 DIFF examples by family
-   (remesh/smooth, bevel_fill_short, plate thread_edges).
-4. Anim/rig export completion: channels, skin/bind, thinning,
-   merged lights/camera/group.
+3. ~~Density residuals~~ examples done segment G;
+   bevel_fill_short, plate thread_edges remain.
+4. ~~Anim/rig export~~ verified segment G.
 5. FBX fur shape-follow; coat parity probes.
 6. ~~MCP server + live preview~~ done segment E (verbatim; our-bob preview-size gap remains).
 7. ~~Blender importer addon; bob_cad.py~~ copied segment E; bpy/OCP verification owed.

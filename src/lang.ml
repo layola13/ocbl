@@ -1031,7 +1031,7 @@ let primitive name a =
                | Some (VList rs) ->
                  List.map (function VNum r -> r | _ -> 0.1) rs
                | _ -> List.map (fun _ -> 0.1) pts in
-             Mesh.tube pts radii (segs_of a 16.)
+             Mesh.tube pts radii (segs_of a 12.)
            | None -> bad_arg a "path" "a list of points")
        | None -> missing a "path")
     | "loft" ->
