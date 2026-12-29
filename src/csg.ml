@@ -1349,8 +1349,16 @@ let thread_flat (f : flat_mesh) eps skip =
               if t > 1e-9 && t < 1. -. 1e-9 then begin
                 let qx = px -. dx *. t and qy = py -. dy *. t
                 and qz = pz -. dz *. t in
-                if qx *. qx +. qy *. qy +. qz *. qz
-                   <= eps *. eps *. 4. then begin
+                let h2 = qx *. qx +. qy *. qy +. qz *. qz in
+                (* upstream thread_edges: three corners closer
+                   than twice the weld distance must not each be
+                   put in the edge opposite (the triangle goes
+                   round twice); only the longest edge, whose
+                   altitude is smallest for its length, gets
+                   the opposite corner *)
+                if h2 <= eps *. eps *. 4.
+                   && h2 < l2 *. min (t *. (2. -. t))
+                              (1. -. t *. t) then begin
                   if hv.il = Array.length !ht then begin
                     let nb = Array.make (2 * hv.il) 0. in
                     Array.blit !ht 0 nb 0 hv.il; ht := nb
@@ -3575,9 +3583,17 @@ let pair_radial (m : Mesh.mesh) faces_arr start dcount
     end
   done
 
-(* upstream split_fans: None when some edge is unbalanced,
-   else the split mesh and whether a non-manifold edge existed *)
-let split_fans_gen radial (m : Mesh.mesh) =
+(* upstream split_fans: Fans_unbalanced when some edge is
+   unbalanced; Fans_collapsed when it only closed non-manifold
+   edges hardly longer than the weld distance (call again);
+   else Fans_done (split mesh, non-manifold existed, mesh as
+   it was before radial pairing) *)
+type fans_result =
+  | Fans_unbalanced
+  | Fans_collapsed of Mesh.mesh
+  | Fans_done of Mesh.mesh * bool * Mesh.mesh option
+
+let split_fans_gen radial eps (m : Mesh.mesh) =
   let faces_arr = Array.of_list (List.map Array.of_list m.Mesh.faces) in
   let nf = Array.length faces_arr in
   let start = Array.make nf 0 in
@@ -3587,7 +3603,7 @@ let split_fans_gen radial (m : Mesh.mesh) =
     nc := !nc + Array.length faces_arr.(fi)
   done;
   let nc = !nc in
-  if nc = 0 then Some (m, false)
+  if nc = 0 then Fans_done (m, false, None)
   else begin
     let cv = Array.make nc 0 and cnext = Array.make nc 0 in
     let corner_fi = Array.make nc 0 and corner_i = Array.make nc 0 in
@@ -3609,6 +3625,7 @@ let split_fans_gen radial (m : Mesh.mesh) =
     radix_ord keys ord;
     let dcount = Array.make nc 0 in
     let joins = ref [] in
+    let short = ref [] in
     let nonman = ref false and balanced = ref true in
     let r = ref 0 in
     while !balanced && !r < nc do
@@ -3635,12 +3652,41 @@ let split_fans_gen radial (m : Mesh.mesh) =
           if !fw = 1 then begin
             joins := (!cf, cnext.(!cb)) :: !joins;
             joins := (!cb, cnext.(!cf)) :: !joins
-          end else nonman := true
+          end else begin
+            nonman := true;
+            (* upstream: a non-manifold edge hardly longer
+               than the weld distance, where the angles of
+               the faces say nothing, is closed first *)
+            if radial then begin
+              let d = sub m.Mesh.verts.(a) m.Mesh.verts.(b) in
+              if dot d d <= eps *. eps *. 64. then
+                short := (a, b) :: !short
+            end
+          end
         end
       end;
       r := !re
     done;
-    if not !balanced then None
+    if not !balanced then Fans_unbalanced
+    else if !short <> [] then begin
+      let faces = ref m.Mesh.faces in
+      List.iter (fun (a, b) ->
+        faces := List.filter_map (fun f ->
+          match f with
+          | [] -> None
+          | _ ->
+            let last0 = List.nth f (List.length f - 1) in
+            let last = ref (if last0 = b then a else last0) in
+            let out = ref [] in
+            List.iter (fun v0 ->
+              let v = if v0 = b then a else v0 in
+              if v <> !last then out := v :: !out;
+              last := v) f;
+            let f' = List.rev !out in
+            if List.length f' < 3 then None else Some f')
+          !faces) (List.rev !short);
+      Fans_collapsed { m with Mesh.faces = !faces }
+    end
     else begin
       let parent = Array.init nc (fun i -> i) in
       let rec find i =
@@ -3660,7 +3706,9 @@ let split_fans_gen radial (m : Mesh.mesh) =
         if first_root.(v) < 0 then first_root.(v) <- root
         else if first_root.(v) <> root then need_split := true
       done;
-      if not !need_split then Some (m, !nonman)
+      if not !need_split then
+        Fans_done (m, !nonman,
+                   if !nonman && radial then Some m else None)
       else begin
       (* one vertex copy per (vertex, fan root), in the order
          of the corners that first need it; the first fan at a
@@ -3687,8 +3735,10 @@ let split_fans_gen radial (m : Mesh.mesh) =
         let f = faces_arr.(fi) in
         List.init (Array.length f)
           (fun i -> corner_vert.(start.(fi) + i))) in
-      Some ({ Mesh.verts = Array.of_list (List.rev !verts); faces },
-            !nonman)
+      Fans_done ({ Mesh.verts = Array.of_list (List.rev !verts);
+                   faces },
+                 !nonman,
+                 if !nonman && radial then Some m else None)
       end
     end
   end
@@ -3782,21 +3832,29 @@ let drop_flat (m : Mesh.mesh) eps =
         List.filter (fun f -> List.length f >= 3)
           (Array.to_list faces @ List.rev !extra) }
 
-(* upstream split_nonmanifold *)
+(* upstream split_kept / split_nonmanifold: eps from the
+   original bbox, short-edge collapse retried until it
+   settles, plain pairing tried on the collapsed mesh *)
 let split_nonmanifold (m : Mesh.mesh) =
+  let lo, hi = Mesh.bbox m in
+  let eps = 1e-7 *. len (sub hi lo) in
+  let rec go m =
+    match split_fans_gen true eps m with
+    | Fans_unbalanced -> (m, None)
+    | Fans_collapsed m' -> go m'
+    | Fans_done (r, _, orig) -> (r, orig) in
+  let (r, orig) = go m in
   let r =
-    match split_fans_gen true m with
-    | None -> m
-    | Some (r, false) -> r
-    | Some (r, true) ->
-      (match split_fans_gen false m with
-       | Some (o, _) ->
-         let oe x = let rp = Mesh.report x in
-                    rp.Mesh.boundary + rp.Mesh.nonmanifold in
-         if oe o < oe r then o else r
-       | None -> r) in
-  let lo, hi = Mesh.bbox r in
-  drop_flat r (1e-7 *. len (sub hi lo))
+    match orig with
+    | None -> r
+    | Some o ->
+      let o = match split_fans_gen false eps o with
+        | Fans_done (o, _, _) -> o
+        | _ -> o in
+      let oe x = let rp = Mesh.report x in
+                 rp.Mesh.boundary + rp.Mesh.nonmanifold in
+      if oe o < oe r then o else r in
+  drop_flat r eps
 
 let split_fans = split_nonmanifold
 
@@ -4295,6 +4353,14 @@ let boolean_near (a : Mesh.mesh ref) (b : Mesh.mesh) tools op same sides =
           radix_ord skip ord;
           thread_edges_skip r eps (Array.map (fun i -> skip.(i)) ord)
         end else thread_edges r eps in
+      (* upstream boolean_near: drop_flat on the patch before
+         the close-up checks -- a corner within tolerance of
+         the line between its neighbours, with only two faces
+         around it on the patch, would otherwise be cut off
+         as the same ear by both faces when triangulated *)
+      let r' = drop_flat r eps in
+      let loose = r' != r in
+      let r = r' in
       let k = Array.length seed in
       let tri_faces =
         List.concat_map (fun f ->
@@ -4330,7 +4396,8 @@ let boolean_near (a : Mesh.mesh ref) (b : Mesh.mesh) tools op same sides =
         (* upstream pushes r.faces popped: reversed *)
         let out = { Mesh.verts = verts;
                     faces = stay @ List.rev rfaces } in
-        a := (if !holes <> [] then drop_unused out else out);
+        a := (if loose || !holes <> [] then drop_unused out
+              else out);
         Ok ()
       end else begin
         a := { !a with Mesh.faces = stay @ List.rev moved_rev };

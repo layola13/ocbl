@@ -1176,9 +1176,16 @@ let obj b (a : acc) =
     | "v" :: x :: y :: z :: _ ->
       (match float_of_string_opt x, float_of_string_opt y,
              float_of_string_opt z with
-       | Some x, Some y, Some z ->
+       | Some x, Some y, Some z
+         when Float.is_finite x && Float.is_finite y
+              && Float.is_finite z ->
            verts := v3 x y z :: !verts; incr nv_count
-       | _ -> a.bad <- true)
+       | _ ->
+           (* upstream inspect: an inf/nan vertex is an error,
+              not a part (bench 31_inspect_bad_obj) *)
+           a.bad <- true;
+           if a.why = "" then
+             a.why <- "a vertex is not a finite number")
     | "vt" :: x :: y :: _ ->
       (match float_of_string_opt x, float_of_string_opt y with
        | Some x, Some y -> uvs := (x, y) :: !uvs; incr nt_count
@@ -1213,6 +1220,16 @@ let obj b (a : acc) =
   let verts = Array.of_list (List.rev !verts) in
   let uvs = Array.of_list (List.rev !uvs) in
   List.iter (fun (name, faces, face_uvs) ->
+    (* upstream inspect: a face naming a missing vertex is an
+       error (bench 31_inspect_bad_obj), checked against the
+       whole file's vertices so forward references still load *)
+    if List.exists (List.exists
+          (fun vi -> vi < 0 || vi >= Array.length verts)) faces
+    then begin
+      a.bad <- true;
+      if a.why = "" then
+        a.why <- "a face names a vertex that is not there"
+    end;
     let uv =
       if List.for_all (List.for_all
              (fun ti -> ti >= 0 && ti < Array.length uvs)) face_uvs

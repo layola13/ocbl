@@ -11,6 +11,24 @@ let vcross (a,b,c) (d,e,f) = (b*.f-.c*.e, c*.d-.a*.f, a*.e-.b*.d)
 let vlen v = sqrt (vdot v v)
 let vnorm v = let l = vlen v in if l = 0. then v else vscale (1./.l) v
 let clamp x lo hi = max lo (min hi x)
+(* upstream lang.rt count_of: whole-number counts (segs/rings)
+   outside lo..hi are clamped, not rejected, so segs=2 or
+   segs=1e9 still build; non-finite is an error there, here it
+   clamps to lo rather than allocating without bound *)
+let count_clamp x lo hi =
+  if Float.is_finite x then int_of_float (clamp x lo hi)
+  else int_of_float lo
+(* upstream lang.rt named(): part [name] is [w] or one of the
+   inst() copies w_0, w_1, ... (group() takes those too) *)
+let group_named w name =
+  let n = String.length w and m = String.length name in
+  m >= n && String.sub name 0 n = w
+  && (m = n
+      || (m > n + 1 && name.[n] = '_'
+          && (let rec digits i =
+                i = m || (name.[i] >= '0' && name.[i] <= '9'
+                          && digits (i + 1)) in
+              digits (n + 1))))
 
 (* ---------- SDF scene ---------- *)
 type sdf = vec -> float
@@ -8003,39 +8021,47 @@ and call name (args, kwargs) : value =
   | "cyl", [r;h;VNum sg] ->
       call "cyl" ([r;h], ("segs", VNum sg) :: kwargs)
   | "cyl", [r;h] ->
-      let segs = int_of_float (kwnum kwargs "segs" 64.) in
+      let segs = count_clamp (kwnum kwargs "segs" 64.) 3. 4096. in
       let v = mk_mesh_part (sd_cyl (num r) (num h))
                 (Mesh.make_cyl (num r) (num h) segs) in
       shape v
   | "cone", [r0;r1;h;VNum sg] ->
       call "cone" ([r0;r1;h], ("segs", VNum sg) :: kwargs)
   | "cone", [r0;r1;h] ->
-      let segs = int_of_float
-        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) in
+      let segs = count_clamp
+        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) 3. 4096. in
       shape (mk_mesh_part (sd_cone (num r0) (num r1) (num h))
                 (Mesh.make_cone (num r0) (num r1) (num h) segs))
   | "pipe", [ro;ri;h;VNum sg] ->
       call "pipe" ([ro;ri;h], ("segs", VNum sg) :: kwargs)
-  | "pipe", [ro;ri;h] -> shape (mk_mesh_part (sd_pipe (num ro) (num ri) (num h)) (Mesh.make_pipe (num ro) (num ri) (num h) (int_of_float (kwnum kwargs "segs" 64.))))
+  | "pipe", [ro;ri;h] -> shape (mk_mesh_part (sd_pipe (num ro) (num ri) (num h)) (Mesh.make_pipe (num ro) (num ri) (num h) (count_clamp (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) 3. 4096.)))
   | "sphere", [r; VNum sg] ->
       call "sphere" ([r], ("segs", VNum sg) :: kwargs)
   | "sphere", [r] ->
-      let segs = max 4 (int_of_float
-        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.))) in
-      let rings = max 3 (int_of_float
-        (kwnum kwargs "rings" (float_of_int (Mesh.default_rings segs)))) in
+      let segs = count_clamp
+        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) 4. 4096. in
+      let rings = count_clamp
+        (kwnum kwargs "rings" (float_of_int (Mesh.default_rings segs)))
+        3. 2048. in
       shape (mk_mesh_part (sd_sphere (num r))
                 (Mesh.make_sphere (num r) segs rings))
   | "torus", [big;small;VNum sg] ->
       call "torus" ([big;small], ("segs", VNum sg) :: kwargs)
-  | "torus", [big;small] -> shape (mk_mesh_part (sd_torus_xz (num big) (num small)) (Mesh.make_torus (num big) (num small) (int_of_float (kwnum kwargs "segs" (kwnum kwargs "segments" 64.))) (int_of_float (kwnum kwargs "rings" 32.))))
+  | "torus", [big;small] ->
+      let segs = count_clamp
+        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) 3. 4096. in
+      let rings = count_clamp
+        (kwnum kwargs "rings" (float_of_int (Mesh.default_rings segs)))
+        3. 2048. in
+      shape (mk_mesh_part (sd_torus_xz (num big) (num small))
+                (Mesh.make_torus (num big) (num small) segs rings))
   | "plane", [a;b] ->
       let t = kwnum kwargs "t" 0.001 in
       shape (mk_mesh_part (sd_box (num a/.2., num b/.2., t/.2.))
                 (Mesh.make_box (num a) (num b) t))
   | "polygon", [n;r;h] ->
-      shape (mk_mesh_part (sd_polygon_prism (int_of_float (num n)) (num r) (num h))
-                (Mesh.make_polygon (int_of_float (num n)) (num r) (num h)))
+      shape (mk_mesh_part (sd_polygon_prism (count_clamp (num n) 3. 4096.) (num r) (num h))
+                (Mesh.make_polygon (count_clamp (num n) 3. 4096.) (num r) (num h)))
   | "icosphere", [r] ->
       shape (mk_mesh_part (sd_sphere (num r))
                 (Mesh.make_icosphere (num r) 1))
@@ -8551,7 +8577,7 @@ and call name (args, kwargs) : value =
         !sign *. sqrt !d
       in
       shape (mk_mesh_part sdf
-                (Mesh.revolve pts (int_of_float segs_kw) 0.))
+                (Mesh.revolve pts (count_clamp segs_kw 3. 4096.) 0.))
   | "tube", [VList pts; VNum r] ->
       call "tube" ([VList pts], ("r", VNum r) :: kwargs)
   | "tube", [VList pts; VItems radii] ->
@@ -8575,7 +8601,8 @@ and call name (args, kwargs) : value =
       let p = part_of (mk_mesh_part (fun pt ->
         List.fold_left (fun acc f -> min acc (f pt)) 1e9 fs)
         (Mesh.tube_gen (List.map (fun (x,y,z) -> Math.v3 x y z) pts) radii
-           (max 6 (int_of_float (kwnum kwargs "segs" (kwnum kwargs "segments" 32.))))
+           (count_clamp (kwnum kwargs "segs" (kwnum kwargs "segments" 32.))
+              6. 4096.)
            (match kw kwargs "closed" VNone with VNum x -> x <> 0. | _ -> false)
            (match kw kwargs "cap" VNone with
             | VStr "round" -> 1 | VStr "round_tip" -> 2 | _ -> 0)
@@ -8610,8 +8637,9 @@ and call name (args, kwargs) : value =
         | VItems l -> List.map num l | _ -> [1.] in
       let p = part_of (mk_mesh_part (sd_segments_indexed (segs pts))
         (Mesh.tube_gen (List.map (fun (x,y,z) -> Math.v3 x y z) pts)
-           [r] (max 6 (int_of_float
-                  (kwnum kwargs "segs" (kwnum kwargs "segments" 32.))))
+           [r] (count_clamp
+                  (kwnum kwargs "segs" (kwnum kwargs "segments" 32.))
+                  6. 4096.)
            closed cap scales)) in
       shape (VPart { p with tpos = mid }))
   | "light", _ ->
@@ -9297,15 +9325,21 @@ and apply_pipe op v (args, kwargs) : value =
         | _ -> (color, color2, shader, metal, rough, emissive,
                 emit_str, transmission, preset_edge, preset_aniso,
                 fin_preset) in
-      let (color, color2, emissive) =
+      let (color, color2, emissive, color_alpha) =
+        (* upstream apply_material: color=(r,g,b,a), the fourth
+           number is the alpha (alpha= below overrides it) *)
         let given = match kw kwargs "color" VNone with
-          | VVec c -> Some (lin_color c)
-          | VStr str -> hex_color str
-          | VNum x -> Some (lin_color (x,x,x))
+          | VVec c -> Some (lin_color c, None)
+          | VItems [VNum r; VNum g; VNum b; VNum al] ->
+              Some (lin_color (r, g, b), Some al)
+          | VStr str ->
+              (match hex_color str with
+               | Some c -> Some (c, None) | None -> None)
+          | VNum x -> Some (lin_color (x,x,x), None)
           | _ -> None in
         match given with
-        | None -> (color, color2, emissive)
-        | Some c3 ->
+        | None -> (color, color2, emissive, None)
+        | Some (c3, color_alpha) ->
             let color2 =
               if (shader = "wood" || shader = "noise"
                   || shader = "marble" || shader = "fabric"
@@ -9319,7 +9353,7 @@ and apply_pipe op v (args, kwargs) : value =
               else color2 in
             let emissive = if preset_emit && shader <> "windows"
                            then c3 else emissive in
-            (c3, color2, emissive) in
+            (c3, color2, emissive, color_alpha) in
       let color2 = match kw kwargs "color2" VNone with
         | VVec c -> lin_color c
         | VStr str -> (match hex_color str with
@@ -9345,7 +9379,10 @@ and apply_pipe op v (args, kwargs) : value =
          vary, edge. preset()/look() set fin=finish_kind. *)
       let transmission_v = kwnum kwargs "transmission" transmission in
       let alpha_v = kwnum kwargs "alpha"
-        (kwnum kwargs "opacity" (kwnum kwargs "a" p.alpha)) in
+        (kwnum kwargs "opacity"
+           (kwnum kwargs "a"
+              (match color_alpha with
+               | Some al -> al | None -> p.alpha))) in
       (* fin was fixed at preset()/look() time (fin_preset);
          shader="alpine"/"windows" runs preset() again upstream
          and overwrites it with finish_kind()=0, wear= forces
@@ -15950,25 +15987,28 @@ let export_glb_anim path script =
   let meshes_rev = ref [] in
   let part_nodes_rev = ref [] in
   let mi = ref 0 in
-  let group_origin name =
-    (* upstream origin(tags, group_of(tags, name)): the last
-       pivot= of the part's group or a group above it *)
-    let g = List.fold_left (fun acc (path, ns, _) ->
-      if List.mem name ns then path else acc) "" entry_groups in
+  (* upstream origin(tags, g): the last pivot= given to group
+     [g] or, failing that, to the nearest group above it; a
+     stored zero pivot reads as none given *)
+  let origin_of_path g =
     if g = "" then (0.,0.,0.)
-    else
+    else begin
       let best = ref (0, (0.,0.,0.)) in
       List.iter (fun (path, _ns, pv) ->
-        begin
-          let n = String.length path in
-          if n >= fst !best
-             && (g = path
-                 || (String.length g > n
-                     && String.sub g 0 n = path
-                     && g.[n] = '/'))
-          then best := (n, pv)
-        end) entry_groups;
-      snd !best in
+        let n = String.length path in
+        if pv <> (0.,0.,0.) && n >= fst !best
+           && (g = path
+               || (String.length g > n
+                   && String.sub g 0 n = path
+                   && g.[n] = '/'))
+        then best := (n, pv)) entry_groups;
+      snd !best
+    end in
+  let group_origin name =
+    origin_of_path
+      (List.fold_left (fun acc (path, ns, _) ->
+         if List.exists (fun w -> group_named w name) ns
+         then path else acc) "" entry_groups) in
   (* one fur tube part as a primitive of its parent's mesh:
      same shade/weld/accessor order as a part, parent pivot *)
   let coat_prim cp (pvx, pvy, pvz) =
@@ -16345,24 +16385,26 @@ let export_glb_anim path script =
     @ begin
         let base_idx = group_base in
         List.mapi (fun gi path ->
-          let direct = List.find_opt (fun (p,_,_) -> p = path)
+          let _direct = List.find_opt (fun (p,_,_) -> p = path)
             entry_groups in
-          let part_children = match direct with
-            | None -> []
-            | Some (_, ns, _) -> List.filter_map (fun nm ->
-                let rec find i = function
-                  | [] -> None
-                  | (n,_,_) :: _ when n = nm -> Some i
-                  | _ :: rest -> find (i+1) rest in
-                find 0 base_parts) ns in
+          let part_children =
+            List.filter_map (fun (i, (n, _, _)) ->
+              let g = List.fold_left (fun acc (p, ns, _) ->
+                if List.exists (fun w -> group_named w n) ns
+                then p else acc) "" entry_groups in
+              if g = path then Some i else None)
+              (List.mapi (fun i p -> (i, p)) base_parts) in
           let sub_children = List.filter_map (fun (gj, p) ->
             let parent = match String.rindex_opt p '/' with
               | Some i -> String.sub p 0 i | None -> "" in
             if parent = path then Some (base_idx + gj) else None)
             (List.mapi (fun i p -> (i,p)) group_paths) in
-          let (px,py,pz) = match direct with
-            | Some (_,_,pv) -> pv | None -> (0.,0.,0.) in
-          let (tx,ty,tz) = yup (px,py,pz) in
+          (* upstream: translation = origin(g) - origin(parent) *)
+          let parent = match String.rindex_opt path '/' with
+            | Some i -> String.sub path 0 i | None -> "" in
+          let (ox,oy,oz) = origin_of_path path in
+          let (ux,uy,uz) = origin_of_path parent in
+          let (tx,ty,tz) = yup (ox -. ux, oy -. uy, oz -. uz) in
           let leaf = match String.rindex_opt path '/' with
             | Some i -> String.sub path (i+1)
                           (String.length path - i - 1)
@@ -16605,7 +16647,8 @@ let export_glb_anim path script =
          let grouped = List.concat_map (fun (_,ns,_) -> ns)
            entry_groups in
          let part_roots = List.filter_map (fun (i,(n,_,_)) ->
-           if List.mem n grouped then None else Some i)
+           if List.exists (fun w -> group_named w n) grouped
+           then None else Some i)
            (List.mapi (fun i p -> (i,p)) base_parts) in
          let top_groups = List.filter_map (fun (gi,p) ->
            if String.contains p '/' then None
@@ -16624,7 +16667,8 @@ let export_glb_anim path script =
        let grouped = List.concat_map (fun (_,ns,_) -> ns)
          entry_groups in
        let part_roots = List.filter_map (fun (i,(n,_,_)) ->
-         if List.mem n grouped then None else Some i)
+         if List.exists (fun w -> group_named w n) grouped
+           then None else Some i)
          (List.mapi (fun i p -> (i,p)) base_parts) in
        let top_groups = List.filter_map (fun (gi,p) ->
          if String.contains p '/' then None
@@ -17161,7 +17205,8 @@ let export_fbx_anim path script shapes apply_shape glb_also =
     | None -> [] in
   let group_of name =
     List.fold_left (fun acc (path, ns, _) ->
-      if List.mem name ns then path else acc) "" entry_groups in
+      if List.exists (fun w -> group_named w name) ns
+      then path else acc) "" entry_groups in
   let rec part_in_of name p ti placement =
     let (r, g, b) = p.color in
     let (r2, g2, b2) = p.color2 in
