@@ -2484,6 +2484,11 @@ let eval_pattern_fp m ex pw n d fp =
       let (b, l) = brick_tone m ex q s (!iv *. 3.) !far in
       base := b; lean := l
     end;
+    if ex.snow > 0. && (k = sh_brick || k = sh_windows || k = sh_noise)
+    then
+      base := mul !base (grime (mul pw sm)
+                           ((!p.z +. ex.half_height) *. sm)
+                           ((ex.half_height -. !p.z) *. sm) n ex.snow);
     if k = sh_windows && abs_float n.z < 0.5 then begin
       let (b, e, l, gloss) =
         windows m ex !p n d (fp *. ex.shader_scale) !base in
@@ -2491,11 +2496,6 @@ let eval_pattern_fp m ex pw n d fp =
       metallic := !metallic *. (1. -. gloss);
       rough := !rough +. (0.03 -. !rough) *. gloss
     end;
-    if ex.snow > 0. && (k = sh_brick || k = sh_windows || k = sh_noise)
-    then
-      base := mul !base (grime (mul pw sm)
-                           ((!p.z +. ex.half_height) *. sm)
-                           ((ex.half_height -. !p.z) *. sm) n ex.snow);
     if !lean <> zero then nn := norm (add n !lean);
     if k = sh_marble || k = sh_wood then
       rough := clamp (!rough +. (s -. 0.5) *. 0.1) 0.02 1.;
