@@ -114,6 +114,105 @@ let base_verts () = (Lazy.force base).verts_mh
 let orig_indices () = (Lazy.force base).orig
 let base_faces () = (Lazy.force base).faces
 
+(* ---- auxiliary CC0 data (Mpfb_aux_data): true UVs,
+   helper teeth/tongue, standard-rig skin weights ---- *)
+
+type aux = {
+  uv_primary : (float * float) array;
+  uv_corner : (float * float) array array; (* per skin face *)
+  helpers : (int array * v3 array * int list list) array;
+    (* upper teeth, lower teeth, tongue: orig, verts_mh, faces *)
+  weights : (int * float) list array;
+    (* head, jaw, eye_l, eye_r, neck: (skin vertex, w) *)
+}
+
+let load_aux () =
+  let raw = decode_b64 Mpfb_aux_data.packed in
+  let pos = ref 0 in
+  let u16 () =
+    let v = Char.code (Bytes.get raw !pos)
+            lor (Char.code (Bytes.get raw (!pos + 1)) lsl 8) in
+    pos := !pos + 2; v in
+  let i16 () =
+    let v = u16 () in if v >= 32768 then v - 65536 else v in
+  let uv () =
+    let u = float_of_int (u16 ()) /. 65535. in
+    let v = float_of_int (u16 ()) /. 65535. in (u, v) in
+  let uv_primary = Array.init nv (fun _ -> uv ()) in
+  let b = Lazy.force base in
+  let uv_corner = Array.of_list
+    (List.map (fun f ->
+       Array.of_list (List.map (fun i -> uv_primary.(i)) f))
+       b.faces) in
+  let n_over = u16 () in
+  for _ = 1 to n_over do
+    let fi = u16 () in
+    let ci = Char.code (Bytes.get raw !pos) in incr pos;
+    let p = uv () in
+    if fi < Array.length uv_corner
+       && ci < Array.length uv_corner.(fi)
+    then uv_corner.(fi).(ci) <- p
+    else invalid_arg "Mpfb: aux UV override out of range"
+  done;
+  let helpers = Array.init 3 (fun _ ->
+    let hnv = u16 () and hnf = u16 () in
+    let orig = Array.make hnv 0 in
+    let verts = Array.init hnv (fun i ->
+      orig.(i) <- u16 ();
+      let x = float_of_int (i16 ()) *. 1e-4 in
+      let y = float_of_int (i16 ()) *. 1e-4 +. 5.5 in
+      let z = float_of_int (i16 ()) *. 1e-4 +. 0.6 in
+      v3 x y z) in
+    let faces = List.init hnf (fun _ ->
+      [ u16 (); u16 (); u16 (); u16 () ]) in
+    (orig, verts, faces)) in
+  let weights = Array.init 5 (fun _ ->
+    let n = u16 () in
+    List.init n (fun _ ->
+      let i = u16 () in
+      let w = float_of_int (u16 ()) /. 10000. in (i, w))) in
+  if !pos <> Bytes.length raw then
+    invalid_arg "Mpfb: aux packed data size mismatch";
+  { uv_primary; uv_corner; helpers; weights }
+
+let aux = lazy (load_aux ())
+
+(* True MakeHuman UV layout (not a cylindrical unwrap):
+   per-vertex primary UV and per-face-corner UV with
+   seam corners resolved.  v is OBJ-style (0 = bottom
+   of the diffuse image). *)
+let skin_uv () = (Lazy.force aux).uv_primary
+let skin_face_uv () =
+  Array.to_list (Array.map Array.to_list
+                   (Lazy.force aux).uv_corner)
+
+(* Bilinear diffuse sampling at true UV.  [img] is
+   row-major RGB triples, row 0 = top of image. *)
+let diffuse_sample img ~w ~h u v =
+  if w <= 0 || h <= 0 || Array.length img < w * h * 3 then
+    invalid_arg "Mpfb.diffuse_sample: bad image buffer";
+  let fx = (u -. floor u) *. float_of_int w -. 0.5 in
+  let fy = (1. -. v) *. float_of_int h -. 0.5 in
+  let x0 = int_of_float (floor fx)
+  and y0 = int_of_float (floor fy) in
+  let tx = fx -. floor fx and ty = fy -. floor fy in
+  let px xx yy =
+    let xx = ((xx mod w) + w) mod w in
+    let yy = max 0 (min (h - 1) yy) in
+    let i = (yy * w + xx) * 3 in
+    (img.(i), img.(i + 1), img.(i + 2)) in
+  let mix a b t = a +. (b -. a) *. t in
+  let (r00, g00, b00) = px x0 y0 and (r10, g10, b10) = px (x0+1) y0
+  and (r01, g01, b01) = px x0 (y0+1)
+  and (r11, g11, b11) = px (x0+1) (y0+1) in
+  (mix (mix r00 r10 tx) (mix r01 r11 tx) ty,
+   mix (mix g00 g10 tx) (mix g01 g11 tx) ty,
+   mix (mix b00 b10 tx) (mix b01 b11 tx) ty)
+
+let skin_vertex_colors img ~w ~h =
+  Array.map (fun (u, v) -> diffuse_sample img ~w ~h u v)
+    (skin_uv ())
+
 (* morph weight names registered by target threads *)
 let known_weights : string list ref = ref []
 
@@ -647,90 +746,139 @@ let brow_strip ~scale ~at ~verts ~faces ~normals ~w ~side ~base_i =
     if side > 0. then List.map List.rev !faces else !faces in
   (verts_out, faces)
 
-(* ---- hair assembly (independent piece, no CSG) ----
-   Styles: "cap" (scalp shell swept back, forehead bare)
-   and "ponytail" (cap + tapered tube down the back).
-   Geometry is parametric in head width W so it follows
-   preset/macro size; it is an asset switch, not a
-   hairstyle fit -- strand detail is fur()'s job. *)
-let hair_styles = [ "none"; "cap"; "ponytail" ]
+(* ---- hair: strand ribbons on a direction field ----
+   Our own parametric model (no external hair data):
+   roots sit on a scalp ellipsoid above the hairline;
+   each strand is a tapered ribbon integrated through a
+   direction field that starts along the scalp surface
+   (front roots sweep back over the crown, side/back
+   roots head down) and bends under gravity as it
+   lengthens, so long hair hangs instead of sticking
+   out as a shell/board.  [hairline] -1..1 raises (+)
+   or lowers (-) the front hairline; styles: "cap"
+   short, "long" shoulder length all round, "ponytail"
+   gathered at the back into segmented bent strands. *)
+let hair_styles = [ "none"; "cap"; "ponytail"; "long" ]
 
-let hair_cap ~at ~w ~base_i =
+let hair_strands ~at ~w ~style ~hairline ~base_i =
+  if not (hairline >= -1. && hairline <= 1.) then
+    invalid_arg "Mpfb.face: hairline outside -1..1";
   let pupil_z = at.z +. 0.0014 in
-  let seg = 48 and rings = 20 in
   let centre = v3 at.x (at.y +. 0.06 *. w) (pupil_z +. 0.30 *. w) in
-  let rad = v3 (0.56 *. w) (0.64 *. w) (0.60 *. w) in
-  (* phi: 0 at crown, grows downward; the hairline phi
-     limit varies with azimuth: high at the front
-     (forehead bare), low at sides/back. *)
-  let pt theta phi =
-    let sp = sin phi in
-    v3 (centre.x +. rad.x *. sp *. sin theta)
-       (centre.y -. rad.y *. sp *. cos theta)
-       (centre.z +. rad.z *. cos phi) in
-  let phi_max theta =
-    (* theta 0 = front (-y), pi = back *)
+  let rad = v3 (0.565 *. w) (0.645 *. w) (0.605 *. w) in
+  let length_of theta phi =
+    match style with
+    | "cap" -> 0.34 *. w
+    | "long" ->
+        (* longer at back/sides, shorter fringe at front *)
+        (0.55 +. 0.75 *. (0.5 -. 0.5 *. cos theta)) *. w
+        *. (0.7 +. 0.3 *. sin phi)
+    | _ -> 0.30 *. w (* ponytail scalp part *) in
+  let verts = ref [] and faces = ref [] and next = ref base_i in
+  (* one ribbon: [root] on scalp, initial direction [dir0]
+     (unit), integrated with gravity bend; [width] root
+     half-width, tapering to a point *)
+  let strand root dir0 slen width segs =
+    let pts = ref [ root ] in
+    let p = ref root and d = ref dir0 in
+    let step = slen /. float_of_int segs in
+    for k = 1 to segs do
+      let t = float_of_int k /. float_of_int segs in
+      (* gravity droop grows quadratically along strand *)
+      let g = v3 0. 0. (-1.) in
+      d := norm (add !d (mul g (2.4 *. t *. step /. (0.30 *. w))));
+      (* keep off the scalp: push out along radial dir
+         while still near the ellipsoid *)
+      let radial = norm (v3 (( !p.x -. centre.x) /. rad.x)
+                            (( !p.y -. centre.y) /. rad.y)
+                            (( !p.z -. centre.z) /. rad.z)) in
+      let ell = (( !p.x -. centre.x) /. rad.x) ** 2.
+              +. (( !p.y -. centre.y) /. rad.y) ** 2.
+              +. (( !p.z -. centre.z) /. rad.z) ** 2. in
+      let push = if ell < 1.10 then 0.35 *. (1.10 -. ell) else 0. in
+      p := add !p (add (mul !d step) (mul radial (push *. step)));
+      pts := !p :: !pts
+    done;
+    let pts = Array.of_list (List.rev !pts) in
+    let start = !next in
+    Array.iteri (fun k p ->
+      let t = float_of_int k /. float_of_int segs in
+      let tangent =
+        norm (sub pts.(min segs (k + 1)) pts.(max 0 (k - 1))) in
+      (* ribbon side: horizontal-ish, perpendicular *)
+      let side = norm (cross tangent (v3 0. 0. 1.)) in
+      let side =
+        if len side < 0.1 then v3 1. 0. 0. else side in
+      let hw = width *. (1. -. 0.85 *. t) in
+      verts := add p (mul side hw) :: !verts;
+      verts := sub p (mul side hw) :: !verts;
+      next := !next + 2) pts;
+    for k = 0 to segs - 1 do
+      let a = start + 2 * k in
+      faces := [ a; a + 2; a + 3; a + 1 ] :: !faces;
+      faces := [ a + 1; a + 3; a + 2; a ] :: !faces
+    done in
+  (* scalp roots: azimuth x polar grid above hairline.
+     theta 0 = front, pi = back; phi 0 = crown. *)
+  let n_theta = 44 and n_phi = 9 in
+  for i = 0 to n_theta - 1 do
+    let theta = 2. *. pi *. float_of_int i
+                /. float_of_int n_theta in
     let front = max 0. (cos theta) in
-    1.95 -. 0.85 *. front ** 1.5 in
-  let verts = ref [ pt 0. 0. ] in
-  for j = 1 to rings do
-    for i = 0 to seg - 1 do
-      let theta = 2. *. pi *. float_of_int i /. float_of_int seg in
-      let phi = phi_max theta *. float_of_int j
-                /. float_of_int rings in
-      verts := pt theta phi :: !verts
+    (* hairline: front phi limit shrinks as hairline
+       rises; sides/back keep full coverage *)
+    let phi_max = 2.00 -. (0.95 +. 0.35 *. hairline)
+                          *. front ** 1.5 in
+    for j = 0 to n_phi - 1 do
+      let phi = 0.12 +. (phi_max -. 0.12)
+                *. float_of_int j /. float_of_int (n_phi - 1) in
+      let sp = sin phi in
+      let root = v3 (centre.x +. rad.x *. sp *. sin theta)
+                    (centre.y -. rad.y *. sp *. cos theta)
+                    (centre.z +. rad.z *. cos phi) in
+      let normal = norm (v3 (sp *. sin theta /. rad.x)
+                            (-. sp *. cos theta /. rad.y)
+                            (cos phi /. rad.z)) in
+      (* surface flow: away from crown toward back/down;
+         front roots sweep back (+y), others follow the
+         meridian down *)
+      let meridian = norm (v3 (cos phi *. sin theta)
+                              (-. cos phi *. cos theta)
+                              (-. sp)) in
+      let back = v3 0. 1. 0. in
+      let flow = norm (add (mul meridian (1. -. 0.75 *. front))
+                           (mul back (0.85 *. front))) in
+      (* initial dir: mostly flow, slightly off scalp *)
+      let dir0 = norm (add flow (mul normal 0.25)) in
+      let len = length_of theta phi in
+      strand root dir0 len (0.016 *. w) 6
     done
   done;
-  let verts = Array.of_list (List.rev !verts) in
-  let ring j i = base_i + 1 + (j - 1) * seg + (i mod seg) in
-  let faces = ref [] in
-  for i = 0 to seg - 1 do
-    faces := [ base_i; ring 1 (i + 1); ring 1 i ] :: !faces
-  done;
-  for j = 1 to rings - 1 do
-    for i = 0 to seg - 1 do
-      faces := [ ring j i; ring j (i + 1);
-                 ring (j + 1) (i + 1); ring (j + 1) i ] :: !faces
+  if style = "ponytail" then begin
+    (* gathered bundle: strands start at the tie point
+       and bend down the back in segments (gravity field
+       in [strand] gives the segmented curve) *)
+    let tie = v3 at.x (at.y +. 0.60 *. w) (pupil_z +. 0.38 *. w) in
+    let n = 26 in
+    for i = 0 to n - 1 do
+      let a = 2. *. pi *. float_of_int i /. float_of_int n in
+      let r0 = 0.055 *. w in
+      let root = v3 (tie.x +. r0 *. cos a)
+                    (tie.y +. 0.4 *. r0 *. sin a)
+                    (tie.z +. r0 *. sin a) in
+      let dir0 = norm (v3 (0.35 *. cos a) 0.85
+                          (0.25 +. 0.35 *. sin a)) in
+      strand root dir0 (2.30 *. w) (0.020 *. w) 12
     done
-  done;
-  (verts, !faces)
-
-let ponytail ~at ~w ~base_i =
-  let pupil_z = at.z +. 0.0014 in
-  let path =
-    [ (0.52 *. w, pupil_z +. 0.42 *. w, 0.16 *. w);
-      (0.66 *. w, pupil_z +. 0.18 *. w, 0.15 *. w);
-      (0.70 *. w, pupil_z -. 0.25 *. w, 0.13 *. w);
-      (0.68 *. w, pupil_z -. 0.70 *. w, 0.11 *. w);
-      (0.62 *. w, pupil_z -. 1.15 *. w, 0.07 *. w) ] in
-  (* path entries: (y offset, z, radius) *)
-  let seg = 16 in
-  let verts = ref [] in
-  List.iter (fun (yo, z, r) ->
-    for i = 0 to seg - 1 do
-      let t = 2. *. pi *. float_of_int i /. float_of_int seg in
-      verts := v3 (at.x +. r *. cos t) (at.y +. yo +. r *. sin t) z
-               :: !verts
-    done) path;
-  let verts = Array.of_list (List.rev !verts) in
-  let ring j i = base_i + j * seg + (i mod seg) in
-  let faces = ref [] in
-  for j = 0 to List.length path - 2 do
-    for i = 0 to seg - 1 do
-      faces := [ ring j i; ring (j + 1) i;
-                 ring (j + 1) (i + 1); ring j (i + 1) ] :: !faces
-    done
-  done;
-  (verts, !faces)
+  end;
+  (Array.of_list (List.rev !verts), !faces)
 
 
 (* ---- mouth interior assembly (independent pieces) ----
-   Parametric in head width W, anchored at the measured
-   mouth: centre 0.39 W below the pupil line, width
-   0.332 W (docs/head-constraints.md).  Teeth are two
-   arcs of tapered boxes, tongue a flattened ellipsoid,
-   cavity a dark ellipsoid shell behind the lips.
-   [mouth_open] 0..1 drops the lower arc + tongue. *)
+   Teeth/tongue are the real CC0 helper meshes (below);
+   cavity is a parametric dark ellipsoid shell anchored
+   at the measured mouth (centre 0.39 W below the pupil
+   line, docs/head-constraints.md). *)
 let ellipsoid ~centre ~rad ~base_i =
   let seg = 24 and rings = 16 in
   let pt theta phi =
@@ -767,45 +915,35 @@ let ellipsoid ~centre ~rad ~base_i =
   done;
   (verts, !faces)
 
-let tooth ~centre ~angle ~size ~base_i =
-  let ca = cos angle and sa = sin angle in
-  let corner sx sy sz =
-    let lx = sx *. size.x /. 2. and ly = sy *. size.y /. 2. in
-    v3 (centre.x +. lx *. ca -. ly *. sa)
-       (centre.y +. lx *. sa +. ly *. ca)
-       (centre.z +. sz *. size.z /. 2.) in
-  let verts = Array.of_list
-    [ corner (-1.) (-1.) (-1.); corner 1. (-1.) (-1.);
-      corner 1. 1. (-1.); corner (-1.) 1. (-1.);
-      corner (-1.) (-1.) 1.; corner 1. (-1.) 1.;
-      corner 1. 1. 1.; corner (-1.) 1. 1. ] in
-  let f a b c d = [ base_i + a; base_i + b; base_i + c; base_i + d ] in
-  (verts, [ f 0 3 2 1; f 4 5 6 7; f 0 1 5 4;
-            f 1 2 6 5; f 2 3 7 6; f 3 0 4 7 ])
-
-let teeth_arc ~at ~w ~upper ~mouth_open ~base_i =
+(* Real CC0 helper geometry (Mpfb_aux_data): upper
+   teeth, lower teeth and tongue from the base mesh,
+   carried by the same morph offsets as the skin (their
+   orig indices address the full base mesh).  Lower
+   teeth + tongue rotate with the jaw about the ear
+   axis, so mouth_open separates upper/lower arcs
+   rigidly; the cavity shell remains a parametric dark
+   ellipsoid behind the lips (no CC0 cavity asset). *)
+let helper_piece ~scale ~at ~offsets ~jaw ~w ~which ~base_i =
+  let (orig, verts_mh, faces) =
+    (Lazy.force aux).helpers.(which) in
   let pupil_z = at.z +. 0.0014 in
-  let mouth_z = pupil_z -. 0.39 *. w in
-  let drop = if upper then 0. else mouth_open *. 0.16 *. w in
-  let zc = mouth_z +. (if upper then 0.035 else -0.035) *. w -. drop in
-  let n = 14 in
-  let verts = ref [] and faces = ref [] and next = ref base_i in
-  for i = 0 to n - 1 do
-    let t = (float_of_int i +. 0.5) /. float_of_int n in
-    let ang = pi *. (t -. 0.5) *. 1.15 in (* arc sweep *)
-    let cx = at.x +. 0.155 *. w *. sin ang in
-    let cy = at.y -. 0.86 *. w +. 0.20 *. w *. (1. -. cos ang) in
-    let front = 1. -. abs_float (t -. 0.5) *. 2. in
-    let size = v3 (0.030 *. w) (0.035 *. w)
-                 ((0.055 +. 0.035 *. front) *. w) in
-    let (vs, fs) = tooth ~centre:(v3 cx cy zc) ~angle:ang
-                     ~size ~base_i:!next in
-    verts := vs :: !verts; faces := fs @ !faces;
-    next := !next + Array.length vs
-  done;
-  (Array.concat (List.rev !verts), !faces)
+  let pivot = v3 at.x (at.y -. 0.10 *. w)
+                (pupil_z -. 0.42 *. w) in
+  let ang = jaw *. 0.45 in
+  let verts = Array.mapi (fun i v ->
+    let p = to_out ~scale ~at (add v (offsets orig.(i))) in
+    if which = 0 || jaw <= 0. then p
+    else begin
+      let d = sub p pivot in
+      add pivot (v3 d.x
+                    (d.y *. cos ang -. d.z *. sin ang)
+                    (d.y *. sin ang +. d.z *. cos ang))
+    end) verts_mh in
+  (verts,
+   List.map (List.map (fun i -> base_i + i)) faces)
 
-let mouth_pieces ~at ~w ~teeth ~tongue ~cavity ~mouth_open ~base_i =
+let mouth_pieces ~scale ~at ~w ~offsets ~teeth ~tongue
+    ~cavity ~mouth_open ~base_i =
   let pupil_z = at.z +. 0.0014 in
   let mouth_z = pupil_z -. 0.39 *. w in
   let pieces = ref [] and next = ref base_i in
@@ -818,23 +956,22 @@ let mouth_pieces ~at ~w ~teeth ~tongue ~cavity ~mouth_open ~base_i =
            ~rad:(v3 (0.17 *. w) (0.22 *. w) (0.10 *. w))
            ~base_i:!next);
   if teeth then begin
-    add (teeth_arc ~at ~w ~upper:true ~mouth_open ~base_i:!next);
-    add (teeth_arc ~at ~w ~upper:false ~mouth_open ~base_i:!next)
+    add (helper_piece ~scale ~at ~offsets ~jaw:mouth_open
+           ~w ~which:0 ~base_i:!next);
+    add (helper_piece ~scale ~at ~offsets ~jaw:mouth_open
+           ~w ~which:1 ~base_i:!next)
   end;
   if tongue then
-    add (ellipsoid
-           ~centre:(v3 at.x (at.y -. 0.70 *. w)
-                      (mouth_z -. (0.05 +. 0.10 *. mouth_open) *. w))
-           ~rad:(v3 (0.11 *. w) (0.20 *. w) (0.045 *. w))
-           ~base_i:!next);
+    add (helper_piece ~scale ~at ~offsets ~jaw:mouth_open
+           ~w ~which:2 ~base_i:!next);
   (Array.concat (List.rev_map fst !pieces),
    List.concat (List.rev_map snd !pieces))
 
-(* ---- rig: head bones + smooth weights ----
-   Bones: neck -> head, jaw, eye_l, eye_r.  Weights are
-   analytic (z-band head/neck blend, jaw falloff around
-   the mouth, eye falloff around the sockets), always
-   normalised to sum 1.  Export is JSON (mpfb_rig). *)
+(* ---- rig: head bones + skin weights ----
+   Bones: neck -> head, jaw, eye_l, eye_r.  Skin
+   weights are the real CC0 standard-rig weights;
+   assembly vertices get anatomical zone weights.
+   Always normalised to sum 1.  Export JSON (mpfb_rig). *)
 type bone = { bname : string; parent : string option;
               head_pos : v3; tail_pos : v3 }
 
@@ -860,26 +997,54 @@ let smoothstep a b x =
   let t = max 0. (min 1. ((x -. a) /. (b -. a))) in
   t *. t *. (3. -. 2. *. t)
 
-(* [(bone, weight)] for one vertex, normalised. *)
+(* Skin weights: the real CC0 standard-rig weights
+   (Mpfb_aux_data), mapped head/jaw/eye_l/eye_r/neck
+   and renormalised per vertex.  Anatomical by
+   construction: jaw entries exist only on lower-face
+   vertices, eye entries only in the sockets, neck
+   only low -- no analytic falloff on the skin. *)
+let rig_bone_names = [ "head"; "jaw"; "eye_l"; "eye_r"; "neck" ]
+
+let skin_rig_weights : (string * float) list array lazy_t =
+  lazy (
+    let acc = Array.make nv [] in
+    Array.iteri (fun bi entries ->
+      let name = List.nth rig_bone_names bi in
+      List.iter (fun (i, w) ->
+        if i < nv && w > 0. then
+          acc.(i) <- (name, w) :: acc.(i)) entries)
+      (Lazy.force aux).weights;
+    Array.map (fun ws ->
+      let total = List.fold_left (fun a (_, x) -> a +. x) 0. ws in
+      if total <= 0. then [ ("head", 1.) ]
+      else List.map (fun (n, x) -> (n, x /. total)) ws) acc)
+
+let rig_weights_index i =
+  if i < 0 || i >= nv then
+    invalid_arg "Mpfb.rig_weights_index: skin index out of range";
+  (Lazy.force skin_rig_weights).(i)
+
+(* Assembly vertices (eyes/brows/hair/mouth pieces) have
+   no upstream weights: anatomical zone assignment with
+   hard boundaries -- jaw only below the mouth line in
+   front, eyes only inside the socket spheres, neck
+   only below the jaw band, head elsewhere. *)
 let rig_weights ~at ~w v =
   let pupil_z = at.z +. 0.0014 in
-  let head_w = smoothstep (pupil_z -. 0.95 *. w)
-                 (pupil_z -. 0.55 *. w) v.z in
-  let jaw_c = v3 at.x (at.y -. 0.80 *. w) (pupil_z -. 0.50 *. w) in
-  let jaw_w = head_w *. exp (-. (len (sub v jaw_c)
-                                 /. (0.38 *. w)) ** 2.) in
-  let eye_w side =
-    let c = v3 (at.x +. side *. 0.205 *. w)
-              (at.y -. 0.90 *. w) pupil_z in
-    head_w *. exp (-. (len (sub v c) /. (0.16 *. w)) ** 2.) in
-  let raw = [ ("neck", 1. -. head_w);
-              ("head", max 0. (head_w -. jaw_w
-                               -. eye_w 1. -. eye_w (-1.)));
-              ("jaw", jaw_w);
-              ("eye_l", eye_w (-1.)); ("eye_r", eye_w 1.) ] in
-  let total = List.fold_left (fun s (_, x) -> s +. x) 0. raw in
-  if total <= 0. then [ ("head", 1.) ]
-  else List.map (fun (n, x) -> (n, x /. total)) raw
+  let mouth_z = pupil_z -. 0.39 *. w in
+  let eye_d side =
+    len (sub v (v3 (at.x +. side *. 0.205 *. w)
+                   (at.y -. 0.83 *. w) pupil_z)) in
+  if eye_d (-1.) < 0.14 *. w then [ ("eye_l", 1.) ]
+  else if eye_d 1. < 0.14 *. w then [ ("eye_r", 1.) ]
+  else if v.z < mouth_z -. 0.05 *. w && v.y < at.y -. 0.25 *. w
+          && v.z > pupil_z -. 0.85 *. w
+  then [ ("jaw", 0.85); ("head", 0.15) ]
+  else if v.z < pupil_z -. 0.80 *. w then
+    let t = smoothstep (pupil_z -. 1.05 *. w)
+              (pupil_z -. 0.80 *. w) v.z in
+    [ ("neck", 1. -. t); ("head", t) ]
+  else [ ("head", 1.) ]
 
 (* ---- pose library: whole-head rotations about the
    neck pivot (skin + assemblies move together). ---- *)
@@ -924,6 +1089,7 @@ let apply_pose ~at ~w ~pose (m : Mesh.mesh) : Mesh.mesh =
 
 let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
     ?preset ?(eyes = false) ?(brows = false) ?(hair = "none")
+    ?(hairline = 0.)
     ?(teeth = false) ?(tongue = false) ?(cavity = false)
     ?(mouth_open = 0.) ?(jaw_open = 0.)
     ?(gaze_yaw = 0.) ?(gaze_pitch = 0.)
@@ -1010,25 +1176,24 @@ let face ?(scale = 0.1) ?(at = zero) ?(weights = [])
   end;
   (match hair with
    | "none" | "" -> ()
-   | "cap" | "ponytail" ->
+   | "cap" | "ponytail" | "long" ->
        let w = head_width ~scale ~at skin in
        if w <= 0. then
          invalid_arg "Mpfb.face: cannot measure head width";
-       append (hair_cap ~at ~w ~base_i:!next);
-       if hair = "ponytail" then
-         append (ponytail ~at ~w ~base_i:!next)
+       append (hair_strands ~at ~w ~style:hair ~hairline
+                 ~base_i:!next)
    | other ->
        invalid_arg
          ("Mpfb.face: unknown hair style " ^ other
-          ^ " (want none, cap or ponytail)"));
+          ^ " (want none, cap, ponytail or long)"));
   if teeth || tongue || cavity then begin
     if not (mouth_open >= 0. && mouth_open <= 1.) then
       invalid_arg "Mpfb.face: mouth_open outside 0..1";
     let w = head_width ~scale ~at skin in
     if w <= 0. then
       invalid_arg "Mpfb.face: cannot measure head width";
-    append (mouth_pieces ~at ~w ~teeth ~tongue ~cavity
-              ~mouth_open:jaw ~base_i:!next)
+    append (mouth_pieces ~scale ~at ~w ~offsets ~teeth
+              ~tongue ~cavity ~mouth_open:jaw ~base_i:!next)
   end;
   { Mesh.verts = Array.concat (List.rev !verts);
     faces = List.concat (List.rev !faces) }

@@ -3,7 +3,7 @@
    stale): ocamlopt -O3 -ccopt -ffp-contract=off
      -o /tmp/mpfb_character_test unix.cmxa math.ml morph.ml
      mpfb_face.ml mpfb_macro.ml eval_kernel.ml mesh.ml
-     mpfb_data.ml mpfb.ml mpfb_character.ml morph_kernel.c
+     mpfb_data.ml mpfb_aux_data.ml mpfb.ml mpfb_character.ml morph_kernel.c
      eval_hot_kernel.c mpfb_character_test.ml -cclib -lpthread
    Run from repo root (shipped targets under
    demos/assets/mpfb). *)
@@ -210,6 +210,174 @@ let () =
   check "roundtrip jaw/gaze/units"
     (back_j.jaw_open = 0.7 && back_j.gaze_yaw = 15.
      && back_j.units = "eye-left-closure=0.5");
+
+  (* true UV: face-corner layout, seams, non-cylindrical *)
+  let face_uv = Mpfb.skin_face_uv () in
+  check "skin face UV count = skin faces"
+    (List.length face_uv = 4468
+     && List.for_all (fun uvs -> List.length uvs = 4) face_uv);
+  check "UVs inside 0..1"
+    (List.for_all (List.for_all (fun (u, v) ->
+       u >= 0. && u <= 1. && v >= 0. && v <= 1.)) face_uv);
+  let seam_corners =
+    let primary = Mpfb.skin_uv () in
+    let n = ref 0 in
+    List.iteri (fun fi uvs ->
+      let f = List.nth (Mpfb.base_faces ()) fi in
+      List.iter2 (fun vi uv ->
+        if uv <> primary.(vi) then incr n) f uvs) face_uv;
+    !n in
+  check "seam corners resolved (376 overrides)"
+    (seam_corners = 376);
+  (* nose tip (frontmost skin vertex) true UV sits in the
+     face island, far from where a cylindrical unwrap of
+     its azimuth/height would put the crown/back; and two
+     vertices at the same azimuth but different anatomy
+     (forehead vs chin) get very different v *)
+  let skin = Array.sub mesh.Mesh.verts 0 4497 in
+  let nose_i =
+    let best = ref 0 and by = ref infinity in
+    Array.iteri (fun i v ->
+      if v.Math.y < !by then begin by := v.Math.y; best := i end)
+      skin;
+    !best in
+  let (nu, nv_) = (Mpfb.skin_uv ()).(nose_i) in
+  check "nose tip UV in face island"
+    (nu > 0.75 && nu < 0.95 && nv_ > 0.3 && nv_ < 0.7);
+  (* diffuse sampling at true UV: gradient image, nose
+     colour follows its UV, not its cylindrical angle *)
+  let img = Array.init (64 * 64 * 3) (fun i ->
+    let px = i / 3 in
+    match i mod 3 with
+    | 0 -> float_of_int (px mod 64) /. 63.
+    | 1 -> float_of_int (px / 64) /. 63.
+    | _ -> 0.) in
+  let (r, g, _) = Mpfb.diffuse_sample img ~w:64 ~h:64 nu nv_ in
+  check "diffuse sample follows true UV"
+    (abs_float (r -. nu) < 0.03
+     && abs_float (g -. (1. -. nv_)) < 0.03);
+  check "diffuse bad buffer loud"
+    (raises (fun () ->
+       Mpfb.diffuse_sample [||] ~w:4 ~h:4 0.5 0.5));
+  (* OBJ export carries vt *)
+  let obj_path = "/tmp/mpfb_export_test.obj" in
+  ignore (export_obj obj_path
+            { cm with diffuse = Some "skin.png" });
+  let obj_text =
+    let ic = open_in obj_path in
+    let t = really_input_string ic (in_channel_length ic) in
+    close_in ic; t in
+  let count_prefix p =
+    String.split_on_char '\n' obj_text
+    |> List.filter (fun l ->
+         String.length l >= String.length p
+         && String.sub l 0 (String.length p) = p)
+    |> List.length in
+  check "OBJ export vt + f v/vt"
+    (count_prefix "vt " = 4468 * 4
+     && count_prefix "usemtl" = 1);
+
+  (* real helper teeth/tongue: jaw separation *)
+  let mouth_only open_ =
+    let (mm, _) = build { default with
+                          preset = Some "young_asian_female";
+                          teeth = true; tongue = true;
+                          mouth_open = open_ } in
+    mm.Mesh.verts in
+  let closed_v = mouth_only 0. and open_v = mouth_only 1. in
+  (* layout: skin 4497, upper 68, lower 68, tongue 226 *)
+  check "helper vertex counts (68/68/226)"
+    (Array.length closed_v = 4497 + 68 + 68 + 226);
+  let zmin vs a b =
+    let m = ref infinity in
+    for i = a to b - 1 do m := min !m vs.(i).Math.z done; !m in
+  let zmax vs a b =
+    let m = ref neg_infinity in
+    for i = a to b - 1 do m := max !m vs.(i).Math.z done; !m in
+  check "upper teeth rigid under jaw"
+    (Array.sub closed_v 4497 68 = Array.sub open_v 4497 68);
+  check "mouth_open separates lower teeth downward"
+    (zmin open_v (4497 + 68) (4497 + 136)
+     < zmin closed_v (4497 + 68) (4497 + 136) -. 0.01
+     && zmax open_v (4497 + 68) (4497 + 136)
+        < zmax closed_v (4497 + 68) (4497 + 136));
+  let zmean vs a b =
+    let s = ref 0. in
+    for i = a to b - 1 do s := !s +. vs.(i).Math.z done;
+    !s /. float_of_int (b - a) in
+  check "tongue follows jaw"
+    (zmean open_v (4497 + 136) (4497 + 362)
+     < zmean closed_v (4497 + 136) (4497 + 362) -. 0.003);
+
+  (* rig weights: real CC0, anatomical zones *)
+  let jaw_verts = ref 0 and jaw_high = ref 0 in
+  let eye_verts = ref 0 in
+  for i = 0 to 4496 do
+    let ws = Mpfb.rig_weights_index i in
+    let get n = match List.assoc_opt n ws with
+      | Some x -> x | None -> 0. in
+    if get "jaw" > 0.01 then begin
+      incr jaw_verts;
+      (* jaw-weighted skin must be lower face, not crown *)
+      if skin.(i).Math.z > 0.05 then incr jaw_high
+    end;
+    if get "eye_l" > 0.01 || get "eye_r" > 0.01 then
+      incr eye_verts
+  done;
+  check "jaw weights exist on lower face only"
+    (!jaw_verts > 100 && !jaw_high = 0);
+  check "eye weights exist in sockets" (!eye_verts > 10);
+  check "skin rig weights normalised (real)"
+    (Array.for_all (fun i ->
+       let ws = Mpfb.rig_weights_index i in
+       abs_float (List.fold_left (fun a (_, x) -> a +. x)
+                    0. ws -. 1.) < 1e-9)
+       (Array.init 4497 (fun i -> i)));
+  check "rig index out of range loud"
+    (raises (fun () -> Mpfb.rig_weights_index 4497));
+
+  (* hair direction field: long hangs below cap, ponytail
+     bends down the back, hairline raises the front *)
+  let hair_extent style hairline =
+    let (mh, _) = build { c with hair = style; hairline } in
+    let vs = mh.Mesh.verts in
+    let n = Array.length vs in
+    (* hair is appended last; use whole-mesh lowest z of
+       verts beyond skin+eyes+brows *)
+    let lo = ref infinity and front_lo = ref infinity in
+    for i = 4497 to n - 1 do
+      lo := min !lo vs.(i).Math.z;
+      if vs.(i).Math.y < -0.06 then
+        front_lo := min !front_lo vs.(i).Math.z
+    done;
+    (!lo, !front_lo, n) in
+  let (cap_lo, _, _) = hair_extent "cap" 0. in
+  let (long_lo, _, _) = hair_extent "long" 0. in
+  let (pony_lo, _, _) = hair_extent "ponytail" 0. in
+  check "long hair hangs below cap" (long_lo < cap_lo -. 0.05);
+  check "ponytail reaches down the back"
+    (pony_lo < cap_lo -. 0.10);
+  (* forehead coverage: hair verts in the front-centre
+     band; a raised hairline covers less forehead *)
+  let forehead_cover hairline =
+    let (mh, _) = build { c with hair = "cap"; hairline } in
+    let vs = mh.Mesh.verts in
+    let n = ref 0 in
+    for i = 4497 to Array.length vs - 1 do
+      let v = vs.(i) in
+      if v.Math.y < -0.055 && abs_float v.Math.x < 0.035
+         && v.Math.z > 0.0 && v.Math.z < 0.07 then incr n
+    done;
+    !n in
+  check "hairline raises front hair (less forehead cover)"
+    (forehead_cover 1. < forehead_cover (-1.));
+  check "hairline out of range loud"
+    (raises (fun () -> build { c with hairline = 2. }));
+  save path { c with hair = "long"; hairline = 0.5 };
+  let back_h = load path in
+  check "roundtrip hair/hairline"
+    (back_h.hair = "long" && back_h.hairline = 0.5);
+
 
   if !failures > 0 then begin
     Printf.printf "%d FAILURES\n" !failures; exit 1

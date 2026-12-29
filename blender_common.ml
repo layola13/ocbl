@@ -2011,7 +2011,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "hair"; "teeth"; "tongue"; "cavity"; "mouth_open"; "pose";
       "jaw_open"; "gaze_yaw"; "gaze_pitch"; "units";
       "face"; "macro"; "expr"; "intensity"; "diffuse";
-      "roughness"; "center"]);
+      "roughness"; "center"; "hairline"]);
     ("mpfb_rig", [], ["path"; "scale"; "at"; "preset"; "eyes";
       "brows"; "hair"; "teeth"; "tongue"; "cavity";
       "mouth_open"; "jaw_open"; "gaze_yaw"; "gaze_pitch";
@@ -2022,7 +2022,8 @@ let signatures : (string * (string * arg_kind) list * string list) list =
       "brows"; "hair"; "teeth"; "tongue"; "cavity";
       "mouth_open"; "pose"; "jaw_open"; "gaze_yaw";
       "gaze_pitch"; "units"; "face"; "macro"; "expr";
-      "intensity"; "diffuse"; "roughness"; "scale"; "at"]);
+      "intensity"; "diffuse"; "roughness"; "scale"; "at";
+      "hairline"]);
     ("load_character", [s "path"], ["path"]);
     ("heightmap", [s "path"],
      ["path"; "amp"; "cell"; "neutral"; "projection"; "center";
@@ -3540,6 +3541,7 @@ and mpfb_character_of_kwargs kwargs =
     units = (match str "units" with Some s -> s | None -> "");
     pose = (match str "pose" with Some s -> s | None -> "neutral");
     hair = (match str "hair" with Some s -> s | None -> "none");
+    hairline = kwnum kwargs "hairline" 0.;
     diffuse = str "diffuse";
     roughness = kwnum kwargs "roughness" 0.6;
     scale = kwnum kwargs "scale" 0.1;
@@ -3554,13 +3556,55 @@ and mpfb_part p (c : Mpfb_character.character) kwargs =
   match c.diffuse with
   | None -> VPart part
   | Some path ->
-      (* diffuse slot: head-unwrap UVs + skin material,
-         same path as texture() *)
-      let tk = [ ("path", VStr path);
-                 ("roughness", VNum c.roughness) ]
-               @ (match kw kwargs "center" VNone with
-                  | VNone -> [] | v -> [ ("center", v) ]) in
-      texture_apply part [] tk
+      (* diffuse slot: TRUE MakeHuman UVs on the skin
+         faces (face-corner vt, seam-resolved), so an
+         MPFB-layout diffuse aligns; assembly faces fall
+         back to the cylindrical head unwrap.  Skin
+         material settings match texture(). *)
+      let face_uv = Array.of_list (Mpfb.skin_face_uv ()) in
+      let soup = ref [] in
+      List.iteri (fun fi face ->
+        match face with
+        | a :: b :: rest ->
+            let rec fan prev = function
+              | [] -> ()
+              | cc :: tl ->
+                  let idx = [a; prev; cc] in
+                  let pts = List.map (fun i ->
+                    let q = mesh.Mesh.verts.(i) in
+                    (q.Math.x, q.Math.y, q.Math.z)) idx in
+                  let uvs =
+                    if fi < Array.length face_uv then
+                      (* corner positions of a/prev/cc in face *)
+                      let pos_of v =
+                        let rec go k = function
+                          | [] -> 0
+                          | x :: _ when x = v -> k
+                          | _ :: tl -> go (k + 1) tl in
+                        go 0 face in
+                      List.map (fun i ->
+                        List.nth face_uv.(fi) (pos_of i)) idx
+                    else List.map (head_uv kwargs) pts in
+                  List.iter (fun (x, y, z) ->
+                    soup := Math.v3 x y z :: !soup) pts;
+                  List.iter (fun (u, v) ->
+                    soup := Math.v3 u v 1. :: !soup) uvs;
+                  fan cc tl in
+            fan b rest
+        | _ -> ()) mesh.Mesh.faces;
+      let soup = Array.of_list (List.rev !soup) in
+      let p = part_with_mesh_soup part mesh (Some soup) in
+      VPart { p with
+        mat_name = "skin"; shader = "";
+        color = (1., 1., 1.);
+        tex = Some path;
+        tex_paths = [Some path; None; None; None; None; None];
+        use_uv = true;
+        rough = c.roughness;
+        metal = 0.; clearcoat = 0.35; sss = 0.85;
+        sss_radius = (0.012, 0.006, 0.004);
+        sss_color = (0.85, 0.35, 0.25);
+        bump = 0.6; wear = 0.; dirt = 0. }
 and morph_apply p kwargs =
   (* MPFB CC0 morph: base mesh from input part (load
      assets/mpfb/base_head.obj), weights="name=w,..."
