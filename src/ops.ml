@@ -1636,78 +1636,6 @@ let pierced (m : Mesh.mesh) =
         end) [ (a, b); (b, c); (c, a) ]) tris;
   !hit
 
-(* upstream RayGrid::wound: more of the surface goes around
-   the point the right way than inside out (signed laps > 0),
-   not ray parity -- a piece inside a twice-wound fold is
-   parity-inside but not solid, and keeping it left shell
-   walls self-crossing (WT=NO). Laps over the grid's
-   triangles; the cell pruning upstream does not change the
-   count for points in the mesh box. *)
-let ray_wound ray p0 =
-  let oy, oz = ray.Csg.rg_off in
-  let py = p0.y +. oy and pz = p0.z +. oz in
-  let laps = ref 0 in
-  for t = 0 to ray.Csg.rg_nt - 1 do
-    let a = ray.Csg.rg_vs.(ray.Csg.rg_tidx.(3 * t)) in
-    let b = ray.Csg.rg_vs.(ray.Csg.rg_tidx.(3 * t + 1)) in
-    let c = ray.Csg.rg_vs.(ray.Csg.rg_tidx.(3 * t + 2)) in
-    let d1 = (py -. b.y) *. (a.z -. b.z)
-             -. (a.y -. b.y) *. (pz -. b.z) in
-    let d2 = (py -. c.y) *. (b.z -. c.z)
-             -. (b.y -. c.y) *. (pz -. c.z) in
-    if d1 *. d2 >= 0. then begin
-      let d3 = (py -. a.y) *. (c.z -. a.z)
-               -. (c.y -. a.y) *. (pz -. a.z) in
-      let neg = d1 < 0. || d2 < 0. || d3 < 0. in
-      let pos = d1 > 0. || d2 > 0. || d3 > 0. in
-      if not (neg && pos) then begin
-        let n = cross (sub b a) (sub c a) in
-        if abs_float n.x >= 1e-300 then begin
-          let x = a.x -. (n.y *. (py -. a.y)
-                          +. n.z *. (pz -. a.z)) /. n.x in
-          if x > p0.x then
-            laps := !laps + (if n.x > 0. then 1 else -1)
-        end
-      end
-    end
-  done;
-  !laps > 0
-
-(* upstream untangle: cut faces where they cross, keep pieces
-   with solid behind and none in front (wound, above). *)
-let untangle (m : Mesh.mesh) =
-  let lo, hi = Mesh.bbox m in
-  let size = max (len (sub hi lo)) 1e-12 in
-  let eps = 1e-9 *. size in
-  let seps = Csg.eps *. min 1. size in
-  let vs, ts = Mesh.tri_mesh m in
-  let t = { Mesh.verts = vs;
-            faces = List.map (fun (a, b, c) -> [a; b; c]) ts } in
-  let ps = Array.of_list (Csg.to_polys t) in
-  let ray = Csg.ray_grid_new t lo hi in
-  (* candidate crossing polys by box grid over poly boxes *)
-  let boxes = Array.map (fun p -> p.Csg.bx) ps in
-  let tris = Array.map (fun p ->
-    match p.Csg.v with a :: b :: c :: _ -> (a, b, c)
-    | _ -> (zero, zero, zero)) ps in
-  let g = tri_grid_new tris in
-  let out = ref [] in
-  Array.iteri (fun i p ->
-    let (plo, phi) = boxes.(i) in
-    let pad = v3 eps eps eps in
-    let crossing = ref [] in
-    tri_grid_query g (sub plo pad) (add phi pad) (fun j ->
-      if j <> i && Csg.may_cross p ps.(j) eps
-      then crossing := ps.(j) :: !crossing);
-    List.iter (fun f ->
-      let c = Csg.centroid_poly f in
-      let d = mul f.Csg.n (eps *. 10.) in
-      if ray_wound ray (sub c d)
-         && not (ray_wound ray (add c d))
-      then out := f :: !out)
-      (Csg.split_local p !crossing eps seps)) ps;
-  Csg.from_polys (Csg.merge_fragments !out ps)
-
 (* upstream no_wall helpers: visit / only_on *)
 let only_on ps (m : Mesh.mesh) eps =
   if ps = [] then []
@@ -2070,7 +1998,7 @@ let shell (m0 : Mesh.mesh) t open_top =
       let (ilo, ihi) = Mesh.bbox inner in
       let inner = Mesh.weld inner
           (1e-6 *. max 1. (len (sub ihi ilo))) in
-      let inner = if pierced inner then untangle inner else inner in
+      let inner = if pierced inner then Csg.untangle inner else inner in
       let direct () =
         Mesh.append m
           { inner with Mesh.faces =
