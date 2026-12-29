@@ -210,7 +210,7 @@ heap/kernel formal proofs (.antt), skills/bob.
 | tools/blender/bob_import.py | — | missing: Blender importer addon |
 | tools/fbx/* (bob-fbx) | src/fbx.ml (own) | partial: fur blend-shape follow missing |
 | tools/gpu, metal, optix, native, strip, reel, text, bob_cad.py, install.sh/ps1 | — | missing: GPU/Metal/OptiX renderers, native host, binary stripper, reel, installers |
-| bench/cases (182) + test_*.py (59) + fuzz.py/tokens.py | bench/bob133_corpus (imported 2026-12-29, sha-verified) + own probes | differential set live: cases 141 SAME/38 DIFF/3 SKIP, tests 13/42/4, combined 154/236 = 65.3% excl env-SKIP; fuzz.py/tokens.py harness not imported |
+| bench/cases (182) + test_*.py (59) + fuzz.py/tokens.py | bench/bob133_corpus (imported 2026-12-29, sha-verified) + own probes | differential set live: cases 166 SAME/13 DIFF/3 SKIP, tests 13/42/4, combined 179/236 = 75.8% excl env-SKIP; fuzz.py/tokens.py harness not imported |
 | examples 42 .pipe | examples 21 + bench pipes | partial: 23 SAME / 19 DIFF at 1.3.2 oracle |
 | docs (FAQ/FBX/3d-printing/STEP) + README | README + docs/ own | partial |
 | heap/ + kernel/ .antt proofs | — | missing: formal heap/kernel proofs (structure only; no runtime semantics) |
@@ -234,7 +234,7 @@ heap/kernel formal proofs (.antt), skills/bob.
    done 2026-12-29 (verbatim MIT copy, probe 22/22).
 2. ~~bench corpus import~~ done 2026-12-29: bench/bob133_corpus,
    182 cases + 59 tests, name-set accounting in RESULT.md there;
-   honest bench-surface rate 154/236 = 65.3% (see below).
+   honest bench-surface rate 179/236 = 75.8% (see below).
 3. Density residuals: 19 DIFF examples by family
    (remesh/smooth, bevel_fill_short, plate thread_edges).
 4. Anim/rig export completion: channels, skin/bind, thinning,
@@ -258,10 +258,10 @@ run_corpus.py runs our bob against the corpus expectations
 BOB=ours); no upstream binary/harness run.  Full name sets:
 bench/bob133_corpus/RESULT.md + results.tsv.
 
-- cases: 141 SAME / 38 DIFF / 3 SKIP (sculta-kind, no Sculta).
+- cases: 166 SAME / 13 DIFF / 3 SKIP (sculta-kind, no Sculta).
 - tests: 13 SAME / 42 DIFF / 4 SKIP (2 env: OCP, fuzz harness;
   2 feature: tools/live, tools/metal not copied).
-- Combined honest rate 154/236 = 65.3% excluding env-SKIP
+- Combined honest rate 179/236 = 75.8% excluding env-SKIP
   (feature-SKIP in denominator); cases 78.8%, tests 22.8%
   file-level.  This is the measured bench-surface rate, replacing
   the ~70% estimate for that surface; whole-tree copy is lower

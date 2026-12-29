@@ -933,6 +933,7 @@ type scene = { mutable parts : (string * part) list;
                mutable placements : glb_placement option list;
                mutable glb_groups : int;
                mutable collect_inst : bool;
+               mutable strict : bool;
                mutable ground_part : part }
 let default_rworld : Render.world =
   { Render.top = Math.v3 0.35 0.5 0.85;
@@ -965,7 +966,7 @@ let scene = { parts=[]; light_at=(-3.,-4.,5.); light_power=900.;
               tonemap="aces"; clamp_indirect=10.; seed=1; render_round=0.; fast=false; wire=""; wire_hidden=true; wire_step=1; gate_spec=""; gate_ref=""; gate_stage="all"; res_tier=0; size_set=false; studio=false;
               photo=false; lens_k=0.; bloom_k=(-1.); groups=[]; unit="m"; log=[]; used=[]; last=None;
               default_smooth=0.; placements=[]; glb_groups=0;
-              collect_inst=false; ground_part=default_ground_part }
+              collect_inst=false; strict=true; ground_part=default_ground_part }
 
 let toks = ref [||] and pos = ref 0
 let here () =
@@ -1899,32 +1900,37 @@ let mat_kw = ["name"; "color"; "color2"; "metallic"; "metal"; "roughness";
 let signatures : (string * (string * arg_kind) list * string list) list =
   let n x = (x, ANum) and a x = (x, AAny) and s x = (x, AStr)
   and v x = (x, AVec) and p x = (x, APart) in
-  [ ("box", [n "sx"; n "sy"; n "sz"], shape_kw);
+  [ ("box", [n "sx"; n "sy"; n "sz"], shape_kw @ ["sx"; "sy"; "sz"; "width"; "depth"; "height"]);
     ("cyl", [n "r"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"]);
-    ("cone", [n "r0"; n "r1"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"]);
-    ("sphere", [n "r"; n "segs"], shape_kw @ ["segs"; "rings"; "d"; "diameter"]);
+    ("cone", [n "r0"; n "r1"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"; "segments"; "height"]);
+    ("sphere", [n "r"; n "segs"], shape_kw @ ["segs"; "rings"; "d"; "diameter"; "radius"; "segments"]);
     ("icosphere", [n "r"; n "subdiv"], shape_kw @ ["seed"]);
-    ("torus", [n "R"; n "r"; n "segs"], shape_kw @ ["axis"; "segs"; "rings"]);
+    ("torus", [n "R"; n "r"; n "segs"], shape_kw @ ["axis"; "segs"; "rings"; "segments"; "major"; "minor"; "radius"]);
     ("pipe", [n "ro"; n "ri"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"]);
     ("polygon", [n "n"; n "r"; n "h"], shape_kw @ ["axis"; "segs"; "d"; "diameter"]);
     ("plane", [n "sx"; n "sy"], shape_kw);
     ("extrude2d", [a "profile"; n "z0"; n "z1"], shape_kw @ ["holes"; "h"]);
-    ("revolve", [a "profile"; n "segs"], shape_kw @ ["segs"]);
-    ("tube", [a "pts"; a "r"], shape_kw @ ["r"; "segs"]);
+    ("revolve", [a "profile"; n "segs"], shape_kw @ ["segs"; "segments"; "smooth"]);
+    ("tube", [a "pts"; a "r"], shape_kw @ ["r"; "segs"; "segments"; "closed"; "cap"; "scales"; "radius"]);
     ("arc_tube", [v "center"; n "rx"; n "rz"; n "start"; n "end"; n "r"],
      shape_kw @ ["r"; "segs"; "center"; "rx"; "rz"; "start"; "end"]);
-    ("sweep", [a "profile"; a "path"], shape_kw @ ["closed"; "scale"; "twist"; "segs"]);
-    ("loft", [a "rings"], shape_kw @ ["closed"; "segs"]);
-    ("sheet", [], shape_kw @ ["rows"; "t"; "wrap_u"; "wrap_v"]);
+    ("sweep", [a "profile"; a "path"], shape_kw @ ["closed"; "scale"; "scales"; "scale_end"; "twist"; "segs"; "cap"; "up"]);
+    ("loft", [a "rings"], shape_kw @ ["closed"; "segs"; "segments"; "t"; "align"; "thickness"; "wall"]);
+    ("sheet", [a "rows"], shape_kw @ ["rows"; "grid"; "points"; "pts"; "t"; "thickness"; "wall"; "wrap_u"; "wrap_v"; "closed"]);
     ("terrain", [n "sx"; n "sy"; n "height"],
      shape_kw @ ["res"; "seed"; "octaves"; "ridged"; "falloff"; "scale"; "flat"]);
     ("text3d", [s "text"; n "size"; n "depth"],
      shape_kw @ ["h"; "d"; "t"; "lang"]);
     ("gear", [n "teeth"; n "module"; n "h"; n "pressure_angle"; n "bore"],
-     shape_kw);
-    ("thread", [], shape_kw @ ["r_major"; "r_minor"; "pitch"; "turns";
-      "r_maj"; "r_out"; "r1"; "r_min"; "r_in"; "r0"; "r"; "p"; "n"; "segs"]);
-    ("helix", [n "r"; n "pitch"; n "turns"], shape_kw @ ["segs"; "wire"]);
+     shape_kw @ ["m"; "pa"; "height"]);
+    ("thread", [n "r_minor"; n "r_major"; n "pitch"; n "turns"; n "segs"],
+     shape_kw @ ["r_major"; "r_minor"; "pitch"; "turns";
+      "r_maj"; "r_out"; "r1"; "r_min"; "r_in"; "r0"; "r"; "p"; "n"; "segs";
+      "segments"]);
+    ("helix", [n "r_minor"; n "r_major"; n "pitch"; n "turns"; n "segs"],
+     shape_kw @ ["r_major"; "r_minor"; "pitch"; "turns";
+      "r_maj"; "r_out"; "r1"; "r_min"; "r_in"; "r0"; "r"; "p"; "n"; "segs";
+      "segments"; "wire"]);
     ("rect2d", [n "width"; n "h"; a "at"; n "r"; n "segs"], ["at"; "r"; "segs"; "rot"]);
     ("circle2d", [n "r"], ["at"; "segs"; "d"; "diameter"]);
     ("arch2d", [n "half_w"; n "spring"; n "top"],
@@ -1961,7 +1967,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("flat", [], []);
     ("mat", [a "part"; s "name"], mat_kw);
     ("color", [n "r"; n "g"; n "b"; n "a"], ["r"; "g"; "b"; "a"]);
-    ("inset", [a "sel"; n "amt"], ["sel"; "amt"; "depth"; "amount"]);
+    ("inset", [a "sel"; n "amt"; n "depth"], ["sel"; "amt"; "depth"; "amount"]);
     ("unwrap", [n "angle"; n "margin"], ["angle"; "margin"]);
     ("decimate", [n "ratio"], ["ratio"; "keep"]);
     ("repair", [], ["tol"; "fill"; "wind"; "weld_tol"]);
@@ -1970,7 +1976,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("pivot", [a "at"], ["at"]);
     ("smooth_add", [p "b"; n "r"], ["r"; "k"; "voxel_size"; "size"]);
     ("smooth_cut", [p "b"; n "r"], ["r"; "k"; "voxel_size"; "size"]);
-    ("deform", [s "kind"], ["kind"; "mode"; "angle"; "factor"; "axis";
+    ("deform", [s "kind"; a "axis"; n "angle"], ["kind"; "mode"; "angle"; "factor"; "axis";
       "dir"; "amount"; "amp"; "scale"; "seed"; "path"; "corners";
       "pts"; "points"; "subdivs"; "octaves"]);
     ("wrinkle", [s "kind"], ["kind"; "amp"; "amount"; "freq";
@@ -2057,7 +2063,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("inst", [p "part"], ["part"; "at"; "rot"; "scale"; "name"; "_n"; "color";
       "roughness"; "metallic"; "vary"; "seed"]);
     ("units", [a "unit"], ["unit"]);
-    ("del", [a "name"], ["name"]);
+    ("del", [a "name"], ["name"; "tag"]);
     ("clearance", [p "a"; p "b"], ["a"; "b"]);
     ("swing_clear", [p "a"; p "b"],
      ["a"; "b"; "origin"; "axis"; "deg"; "steps"; "tol"; "angle"; "max_deg"]);
@@ -2065,7 +2071,7 @@ let signatures : (string * (string * arg_kind) list * string list) list =
      ["a"; "b"; "dir"; "dist"; "steps"; "tol"; "distance"]);
     ("volume", [p "part"], ["part"]);
     ("bbox", [p "part"], ["part"]);
-    ("section", [p "part"; n "z"], ["part"; "z"]);
+    ("section", [p "part"; n "z"], ["part"; "p"; "z"]);
     ("section_area", [p "part"; n "z"], ["part"; "z"]);
     ("section_loops", [p "part"; n "z"], ["part"; "z"]);
     ("grounded", [p "part"; n "z"; n "tol"], ["part"; "z"; "tol"]);
@@ -2108,9 +2114,9 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("len", [a "x"], []); ("str", [a "x"], []);
     ("spline", [a "pts"; n "n"], ["n"; "closed"]);
     ("resample", [a "pts"; n "n"], ["n"]);
-    ("bezier", [a "pts"; n "n"], ["n"]);
-    ("nurbs", [a "pts"; n "n"], ["n"; "degree"; "deg"]);
-    ("bspline", [a "pts"; n "n"], ["n"; "degree"; "deg"]);
+    ("bezier", [a "pts"; n "n"], ["n"; "segs"; "segments"; "pts"; "points"]);
+    ("nurbs", [a "pts"; n "degree"; n "segs"; a "weights"], ["pts"; "points"; "degree"; "deg"; "segs"; "segments"; "weights"]);
+    ("bspline", [a "pts"; n "degree"; n "segs"; a "weights"], ["pts"; "points"; "degree"; "deg"; "segs"; "segments"; "weights"]);
     ("noise", [n "x"; n "y"; n "z"], ["seed"; "scale"]);
     ("keys", [n "t"; a "keys"], ["ease"; "loop"]);
     ("ease", [n "x"; a "kind"], ["kind"]);
@@ -6196,6 +6202,16 @@ and call name (args, kwargs) : value =
   | "group", [VStr path; VItems items] ->
       let names = List.filter_map
         (function VStr s -> Some s | _ -> None) items in
+      List.iter (fun nm ->
+        let known = List.exists (fun (pn, _) ->
+          pn = nm
+          || (String.length pn > String.length nm + 1
+              && String.sub pn 0 (String.length nm + 1)
+                 = nm ^ "_")) scene.parts in
+        if not known then
+          failwith (Printf.sprintf
+            "%s: group: no part named '%s'" (pos_str !call_at) nm))
+        names;
       let pivot = match kw kwargs "pivot" VNone with
         | VVec v -> v | _ -> (0.,0.,0.) in
       scene.groups <- scene.groups @ [(path, names, pivot)];
@@ -6775,7 +6791,26 @@ and call name (args, kwargs) : value =
        | None -> rig_fail (Rig.bone_error "bone" r name))
   | "bone", _ -> VVec (0.,0.,0.)
   | "loft", [VItems rings] ->
-      (* rings: list of point lists (or (z, pts)); sheet between rings *)
+      (* upstream: loft([(z, [(x,y),...]),...], segs=24, t=0,
+         align=true) skins z sections, counts may differ, t>0
+         an open wall; loft([[(x,y,z),...],...], closed=)
+         skins 3D sections of one count, a one-point tip *)
+      let zform = rings <> [] && List.for_all (function
+        | VItems [VNum _; VList _] -> true | _ -> false) rings in
+      if zform then begin
+        let zs = List.map (function
+          | VItems [VNum z; VList pts] ->
+              (z, List.map (fun (x,y,_) -> (x, y)) pts)
+          | _ -> assert false) rings in
+        let segs = int_of_float
+          (kwnum kwargs "segs" (kwnum kwargs "segments" 24.)) in
+        let t = kwnum kwargs "t"
+          (kwnum kwargs "thickness" (kwnum kwargs "wall" 0.)) in
+        let align = match kw kwargs "align" VNone with
+          | VNum x -> x <> 0. | _ -> true in
+        shape (mk_mesh_part (fun _ -> 0.)
+                 (Mesh.loft_z_prim zs segs t align))
+      end else begin
       let rings = List.map (function
         | VList pts -> pts
         | VItems [VNum z; VList pts] ->
@@ -6807,19 +6842,38 @@ and call name (args, kwargs) : value =
         else Array.fold_left (fun acc f -> min acc (f (x,y,z))) 1e9 fs)
         (Mesh.loft_gen (List.map (List.map (fun (x,y,z) -> Math.v3 x y z)) rings)
            (match kw kwargs "closed" VNone with VNum x -> x <> 0. | _ -> false)))
+      end
   | "sweep", [VList profile; VList path] ->
       let prof = List.map (fun (x,y,_) -> (x,y)) profile in
-      let scale = match kw kwargs "scale" VNone with
+      let scale = match kw kwargs "scale" (kw kwargs "scales" VNone) with
         | VNum x -> [x]
         | VItems l -> List.map num l
-        | _ -> [1.] in
+        | _ -> (match kw kwargs "scale_end" VNone with
+                | VNum x -> [1.; x] | _ -> [1.]) in
       let closed = match kw kwargs "closed" VNone with
         | VNum x -> x <> 0. | _ -> false in
-      let top = match kw kwargs "top" VNone with
-        | VVec (x,y,z) -> Math.v3 x y z | _ -> Math.zero in
+      let top = match kw kwargs "top" (kw kwargs "up" VNone) with
+        | VVec (x,y,z) -> Math.v3 x y z
+        | VStr "x" -> Math.v3 1. 0. 0.
+        | VStr "y" -> Math.v3 0. 1. 0.
+        | VStr "z" -> Math.v3 0. 0. 1.
+        | VStr other ->
+            failwith (Printf.sprintf
+              "%s: sweep: up must be a direction (x, y, z), not '%s'"
+              (pos_str !call_at) other)
+        | _ -> Math.zero in
+      let cap = match kw kwargs "cap" VNone with
+        | VStr "flat" -> 0
+        | VStr "round" -> 1
+        | VStr "round_tip" -> 2
+        | VStr other ->
+            failwith (Printf.sprintf
+              "%s: sweep: unknown cap '%s' (valid: flat round round_tip)"
+              (pos_str !call_at) other)
+        | _ -> 0 in
       let m = Mesh.sweep
         (List.map (fun (x,y,z) -> Math.v3 x y z) path) prof scale
-        (kwnum kwargs "twist" 0.) closed true top 0 in
+        (kwnum kwargs "twist" 0.) closed true top cap in
       shape (mk_mesh_part (fun _ -> 1e9) m)
   | "radial", [VPart _ as part; VNum n] ->
       apply_pipe "radial" part ([VNum n], kwargs)
@@ -6844,7 +6898,15 @@ and call name (args, kwargs) : value =
       let (v,_,_) = part_stats p in VNum (if v > 0. then 1. else 0.)
   | "section_area", [VPart p; VNum z] ->
       VNum (fst (section_of_part p z))
-  | "section", [VPart p; VNum z] ->
+  | "section", sargs when
+      (match sargs with [VPart _; VNum _] -> true
+       | _ -> (match kw kwargs "p" VNone, kw kwargs "z" VNone with
+               | VPart _, VNum _ -> true | _ -> false)) ->
+      let (p, z) = match sargs with
+        | [VPart p; VNum z] -> (p, z)
+        | _ -> (match kw kwargs "p" VNone, kw kwargs "z" VNone with
+                | VPart p, VNum z -> (p, z)
+                | _ -> assert false) in
       let (area, loops) = section_of_part p z in
       let line = Printf.sprintf "section z=%s: area=%.4f loops=%d"
                    (Num.f64_to_string z) area loops in
@@ -7163,7 +7225,7 @@ and call name (args, kwargs) : value =
        | None -> ());
       VNone
   | "del", _ ->
-      let name = match args, kw kwargs "name" VNone with
+      let name = match args, kw kwargs "name" (kw kwargs "tag" VNone) with
         | [VStr n], _ -> n
         | _, VStr n -> n
         | _ -> "" in
@@ -7207,14 +7269,6 @@ and call name (args, kwargs) : value =
       (match loops_of_value a, loops_of_value b with
        | Some la, Some lb -> value_of_loops (Flat.intersect2d la lb)
        | _ -> failwith "intersect2d: 'a'/'b' must be sketches")
-  | "helix", [VNum rad; VNum tube_r; VNum turns] ->
-      let pitch = kwnum kwargs "pitch" 0.3 in
-      let n = max 8 (int_of_float (turns *. 24.)) in
-      let pts = List.init (n+1) (fun i ->
-        let t = float_of_int i /. float_of_int n in
-        let a = 2.*.Float.pi*.turns*.t in
-        (rad*.cos a, rad*.sin a, pitch*.turns*.t)) in
-      call "tube" ([VList pts], [("r", VNum tube_r)])
   | "noise", [VNum x; VNum y; VNum z] ->
       let seed = kwnum kwargs "seed" 0. in
       let h a b c =
@@ -7256,8 +7310,17 @@ and call name (args, kwargs) : value =
         | VVec (x,y,_) -> (x,y) | _ -> (0.,0.) in
       value_of_loops (Flat.regpoly2d ~at:at2
         ~rot:(kwnum kwargs "rot" 0.) (int_of_float n) rad)
-  | "bezier", [VList pts] ->
-      let segs = int_of_float (kwnum kwargs "segs" 64.) in
+  | "bezier", bargs ->
+      let pts = match bargs with
+        | VList pts :: _ -> pts
+        | _ -> (match kw kwargs "pts" (kw kwargs "points" VNone) with
+                | VList pts -> pts
+                | _ -> fail_bad_args "bezier") in
+      let segs = int_of_float
+        (match bargs with
+         | _ :: VNum n :: _ -> n
+         | _ -> kwnum kwargs "segs"
+                  (kwnum kwargs "segments" (kwnum kwargs "n" 24.))) in
       let pts = Array.of_list pts in
       let m = Array.length pts in
       if m < 4 then VList (Array.to_list pts)
@@ -7278,11 +7341,41 @@ and call name (args, kwargs) : value =
         done;
         VList (List.rev (pts.(m-1) :: !out))
       end
-  | "nurbs", [VList pts] | "bspline", [VList pts] ->
-      let degree = max 1 (min 5 (int_of_float (kwnum kwargs "degree" 3.))) in
-      let segs = int_of_float (kwnum kwargs "segs" 64.) in
-      let weights = match kw kwargs "weights" VNone with
-        | VItems l -> List.map num l | _ -> [] in
+  | ("nurbs" | "bspline" as nurbs_name), nargs_ ->
+      (* upstream nurbs(pts, degree=3, segs=32, weights=);
+         degree clamped 1..5, weights one per point, all
+         above 0, at least two points *)
+      let pts = match nargs_ with
+        | VList pts :: _ -> pts
+        | _ -> (match kw kwargs "pts" (kw kwargs "points" VNone) with
+                | VList pts -> pts
+                | _ -> fail_bad_args nurbs_name) in
+      if List.length pts < 2 then
+        failwith (Printf.sprintf
+          "%s: %s: needs at least two points" (pos_str !call_at)
+          nurbs_name);
+      let degree_f = match nargs_ with
+        | _ :: VNum d :: _ -> d
+        | _ -> kwnum kwargs "degree" (kwnum kwargs "deg" 3.) in
+      let degree = max 1 (min 5 (int_of_float degree_f)) in
+      let degree = min degree (List.length pts - 1) in
+      let segs = int_of_float
+        (match nargs_ with
+         | _ :: _ :: VNum n :: _ -> n
+         | _ -> kwnum kwargs "segs" (kwnum kwargs "segments" 32.)) in
+      let weights = match nargs_ with
+        | _ :: _ :: _ :: VItems l :: _ -> List.map num l
+        | _ -> (match kw kwargs "weights" VNone with
+                | VItems l -> List.map num l | _ -> []) in
+      if weights <> [] && List.length weights <> List.length pts then
+        failwith (Printf.sprintf
+          "%s: %s: weights must be one for each point (%d weights, %d points)"
+          (pos_str !call_at) nurbs_name (List.length weights)
+          (List.length pts));
+      if List.exists (fun w -> not (w > 0.)) weights then
+        failwith (Printf.sprintf
+          "%s: %s: weights must be above 0" (pos_str !call_at)
+          nurbs_name);
       let pts = Array.of_list pts in
       let m = Array.length pts in
       let w i = match List.nth_opt weights i with
@@ -7677,9 +7770,10 @@ and call name (args, kwargs) : value =
         failwith (Printf.sprintf
           "%s: gear: teeth must be a whole number from 4 to 200, not %s"
           (pos_str !call_at) (Num.f64_to_string teeth));
-      let module_ = arg_num 1 "module" 1. in
-      let h = arg_num 2 "h" 1. in
-      let pressure_angle = arg_num 3 "pressure_angle" 20. in
+      let module_ = arg_num 1 "module" (kwnum kwargs "m" 1.) in
+      let h = arg_num 2 "h" (kwnum kwargs "height" 1.) in
+      let pressure_angle =
+        arg_num 3 "pressure_angle" (kwnum kwargs "pa" 20.) in
       let bore = arg_num 4 "bore" 0. in
       (match Mesh.gear ~teeth:(int_of_float teeth) ~module_ ~h
                ~pressure_angle ~bore with
@@ -7716,11 +7810,47 @@ and call name (args, kwargs) : value =
                sqrt (max 0. d2 *. max 0. d2
                      +. max 0. dz *. max 0. dz)
              else max d2 dz) gear_mesh))
-  | "thread", [VNum r_minor] ->
-      let r_major = kwnum kwargs "r_major" (1.15 *. r_minor) in
-      let pitch = kwnum kwargs "pitch" (0.3 *. r_minor) in
-      let turns = kwnum kwargs "turns" 4. in
-      let segs = int_of_float (kwnum kwargs "segs" 64.) in
+  | ("thread" | "helix" as thread_name), targs ->
+      (* upstream thread(r_minor, r_major=1.15*r_minor,
+         pitch=0.3*r_minor, turns=4, segs=28); Sculta names
+         r0/r_min/r_in/r, r1/r_out/r_maj, p, n, segments;
+         helix is the Sculta name for the same primitive.
+         segs clamped 12..96, a fractional count an error;
+         r_major must exceed r_minor, turns over a quarter. *)
+      let tnum i names default =
+        match List.nth_opt targs i with
+        | Some v -> num v
+        | None ->
+            let rec go = function
+              | [] -> default
+              | nm :: rest ->
+                  (match kw kwargs nm VNone with
+                   | VNum x -> x | _ -> go rest) in
+            go names in
+      let r_minor = tnum 0 ["r_minor"; "r_min"; "r_in"; "r0"; "r"] nan in
+      if not (r_minor > 0.) then
+        failwith (Printf.sprintf
+          "%s: %s: r_minor must be above 0" (pos_str !call_at)
+          thread_name);
+      let r_major = tnum 1 ["r_major"; "r_maj"; "r_out"; "r1"]
+                      (1.15 *. r_minor) in
+      if not (r_major > r_minor) then
+        failwith (Printf.sprintf
+          "%s: %s: r_major must be more than r_minor"
+          (pos_str !call_at) thread_name);
+      let pitch = tnum 2 ["pitch"; "p"] (0.3 *. r_minor) in
+      let turns = tnum 3 ["turns"; "n"] 4. in
+      if not (turns > 0.25) then
+        failwith (Printf.sprintf
+          "%s: %s: turns must be more than a quarter turn"
+          (pos_str !call_at) thread_name);
+      let segs_f = tnum 4 ["segs"; "segments"] 28. in
+      if segs_f <> floor segs_f then
+        failwith (Printf.sprintf
+          "%s: %s: segs must be a whole number, not %s"
+          (pos_str !call_at) thread_name
+          (Num.f64_to_string segs_f));
+      let segs = max 12 (min 96 (int_of_float segs_f)) in
       let rc = (r_minor +. r_major) /. 2. in
       let rt = (r_major -. r_minor) /. 2. in
       let total = int_of_float (turns *. float_of_int segs) in
@@ -7840,16 +7970,17 @@ and call name (args, kwargs) : value =
        | VPart p -> VPart { p with smooth_angle = 70. }
        | v -> v)
   | "box", [] ->
-      let sx = kwnum kwargs "sx" 1. in
-      let sy = kwnum kwargs "sy" sx in
-      let sz = kwnum kwargs "sz" sy in
+      let sx = kwnum kwargs "sx" (kwnum kwargs "width" 1.) in
+      let sy = kwnum kwargs "sy" (kwnum kwargs "depth" sx) in
+      let sz = kwnum kwargs "sz" (kwnum kwargs "height" sy) in
       shape (mk_mesh_part (sd_box (sx/.2., sy/.2., sz/.2.))
                (Mesh.make_box sx sy sz))
   | "cyl", [] ->
       call "cyl" ([VNum (kwnum kwargs "r" 0.5);
                    VNum (kwnum kwargs "h" 1.)], kwargs)
   | "sphere", [] ->
-      call "sphere" ([VNum (kwnum kwargs "r" 0.5)], kwargs)
+      call "sphere" ([VNum (kwnum kwargs "r"
+                       (kwnum kwargs "radius" 0.5))], kwargs)
   | "cone", [] ->
       call "cone" ([VNum (kwnum kwargs "r0" 0.);
                     VNum (kwnum kwargs "r1" 0.5);
@@ -7876,18 +8007,28 @@ and call name (args, kwargs) : value =
       let v = mk_mesh_part (sd_cyl (num r) (num h))
                 (Mesh.make_cyl (num r) (num h) segs) in
       shape v
+  | "cone", [r0;r1;h;VNum sg] ->
+      call "cone" ([r0;r1;h], ("segs", VNum sg) :: kwargs)
   | "cone", [r0;r1;h] ->
-      let segs = int_of_float (kwnum kwargs "segs" 64.) in
+      let segs = int_of_float
+        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.)) in
       shape (mk_mesh_part (sd_cone (num r0) (num r1) (num h))
                 (Mesh.make_cone (num r0) (num r1) (num h) segs))
+  | "pipe", [ro;ri;h;VNum sg] ->
+      call "pipe" ([ro;ri;h], ("segs", VNum sg) :: kwargs)
   | "pipe", [ro;ri;h] -> shape (mk_mesh_part (sd_pipe (num ro) (num ri) (num h)) (Mesh.make_pipe (num ro) (num ri) (num h) (int_of_float (kwnum kwargs "segs" 64.))))
+  | "sphere", [r; VNum sg] ->
+      call "sphere" ([r], ("segs", VNum sg) :: kwargs)
   | "sphere", [r] ->
-      let segs = max 4 (int_of_float (kwnum kwargs "segs" 64.)) in
+      let segs = max 4 (int_of_float
+        (kwnum kwargs "segs" (kwnum kwargs "segments" 64.))) in
       let rings = max 3 (int_of_float
         (kwnum kwargs "rings" (float_of_int (Mesh.default_rings segs)))) in
       shape (mk_mesh_part (sd_sphere (num r))
                 (Mesh.make_sphere (num r) segs rings))
-  | "torus", [big;small] -> shape (mk_mesh_part (sd_torus_xz (num big) (num small)) (Mesh.make_torus (num big) (num small) (int_of_float (kwnum kwargs "segs" 64.)) (int_of_float (kwnum kwargs "rings" 32.))))
+  | "torus", [big;small;VNum sg] ->
+      call "torus" ([big;small], ("segs", VNum sg) :: kwargs)
+  | "torus", [big;small] -> shape (mk_mesh_part (sd_torus_xz (num big) (num small)) (Mesh.make_torus (num big) (num small) (int_of_float (kwnum kwargs "segs" (kwnum kwargs "segments" 64.))) (int_of_float (kwnum kwargs "rings" 32.))))
   | "plane", [a;b] ->
       let t = kwnum kwargs "t" 0.001 in
       shape (mk_mesh_part (sd_box (num a/.2., num b/.2., t/.2.))
@@ -7902,18 +8043,27 @@ and call name (args, kwargs) : value =
       shape (mk_mesh_part (sd_sphere (num r))
                 (Mesh.make_icosphere (num r)
                    (max 0 (min 6 (int_of_float (num sd))))))
-  | "sheet", [] ->
-      let rows = match kw kwargs "rows" VNone with
-        | VItems rows -> List.map (function
-            | VList pts -> pts | _ -> failwith "sheet row") rows
-        | _ -> failwith "sheet rows" in
-      let t = kwnum kwargs "t" 0.01 in
+  | "sheet", sheet_args ->
+      (* upstream sheet(rows, t=0.02, wrap_u=false); Sculta
+         names grid/points/pts, thickness/wall, closed *)
+      let rows = match sheet_args with
+        | [VItems rows] -> rows
+        | _ -> (match kw kwargs "rows"
+                      (kw kwargs "grid"
+                         (kw kwargs "points" (kw kwargs "pts" VNone))) with
+                | VItems rows -> rows
+                | _ -> failwith "sheet rows") in
+      let rows = List.map (function
+        | VList pts -> pts | _ -> failwith "sheet row") rows in
+      let t = kwnum kwargs "t"
+        (kwnum kwargs "thickness" (kwnum kwargs "wall" 0.02)) in
       let segs = ref [] in
       List.iter (fun row ->
         let rec go = function
           | a :: (b :: _ as rest) -> segs := (a,b,t/.2.) :: !segs; go rest
           | _ -> () in go row) rows;
-      let wrap = match kw kwargs "wrap_u" VNone with
+      let wrap = match kw kwargs "wrap_u"
+                       (kw kwargs "closed" VNone) with
         | VNum x -> x <> 0. | _ -> false in
       let mesh =
         match List.find_map (fun (r0, t0, w0, m) ->
@@ -8119,6 +8269,11 @@ and call name (args, kwargs) : value =
                 "inst: rot= and scale= need one value or one for each at= point, scales above 0 (for 3 copies write scale=[(sx, sy, sz)] or [(s, s, s), ...])"
         | _ -> failwith
               "inst: rot= and scale= need one value or one for each at= point, scales above 0 (for 3 copies write scale=[(sx, sy, sz)] or [(s, s, s), ...])" in
+      (match kw kwargs "scale" VNone with
+       | VVec (a, b, c) when n = 3 && not (a = b && b = c) ->
+           failwith
+             "inst: scale= is a flat triple of unequal numbers for 3 copies, which is ambiguous: write scale=[(sx, sy, sz)] for one scale or [(s, s, s), ...] for one per copy"
+       | _ -> ());
       let rots = each "rot" (0.,0.,0.) in
       let scales = each "scale" (1.,1.,1.) in
       if List.exists (fun (sx,sy,sz) ->
@@ -8261,18 +8416,100 @@ and call name (args, kwargs) : value =
           (List.mapi (fun j o -> (j, o)) ls) in
         let ccw = Flat.area2 l > 0. in
         if (depth mod 2 = 0) = ccw then l else List.rev l) ls in
+      (* upstream strict: a self-crossing outline is an error;
+         --no-strict builds it with a warning *)
+      let crosses l =
+        let a = Array.of_list l in
+        let n = Array.length a in
+        let cross (ax,ay) (bx,by) (cx,cy) =
+          (bx-.ax)*.(cy-.ay) -. (by-.ay)*.(cx-.ax) in
+        let seg i j =
+          let p1 = a.(i) and p2 = a.((i+1) mod n)
+          and p3 = a.(j) and p4 = a.((j+1) mod n) in
+          let d1 = cross p3 p4 p1 and d2 = cross p3 p4 p2
+          and d3 = cross p1 p2 p3 and d4 = cross p1 p2 p4 in
+          ((d1 > 0. && d2 < 0.) || (d1 < 0. && d2 > 0.))
+          && ((d3 > 0. && d4 < 0.) || (d3 < 0. && d4 > 0.)) in
+        let found = ref false in
+        for i = 0 to n - 1 do
+          for j = i + 2 to n - 1 do
+            if not (i = 0 && j = n - 1) && seg i j then found := true
+          done
+        done;
+        !found in
+      if List.exists crosses ls then
+        if scene.strict then
+          failwith "extrude2d: outline crosses itself (use --no-strict to build it anyway)"
+        else
+          scene.warn <- scene.warn
+            @ ["extrude2d: outline crosses itself"];
       let mesh = Flat.extrude ls (min z0 z1) (max z0 z1) in
       if mesh.Mesh.faces = [] then
         failwith "extrude2d: nothing is inside these loops";
       shape (mk_mesh_part (loops_sdf ls z0 z1) mesh)
-  | "revolve", [VList pts] ->
+  | "revolve", revolve_args ->
+      let pts = match revolve_args with
+        | VList pts :: _ -> pts
+        | _ -> fail_bad_args "revolve" in
+      let segs_kw = match revolve_args with
+        | _ :: VNum sg :: _ -> sg
+        | _ -> kwnum kwargs "segs" (kwnum kwargs "segments" 64.) in
       (* lathe profile smoothed with Catmull-Rom (8 subdivisions
          per span): vase foot/belly/shoulder/neck/lip read as
          continuous curves, not straight facets. smooth=0 keeps
          the raw polyline. *)
-      let raw = List.map (fun (r,z,_) -> (r,z)) pts in
+      let raw0 = List.map (fun (r,z,_) -> (r,z)) pts in
+      (* drop repeated points; a last point within 1e-7 of the
+         first closes the profile (a ring) *)
+      let raw =
+        let rec dedup = function
+          | a :: (b :: _ as rest) when a = b -> dedup rest
+          | a :: rest -> a :: dedup rest
+          | [] -> [] in
+        let raw = dedup raw0 in
+        match raw with
+        | (fx,fy) :: _ ->
+            let rec snap = function
+              | [(lx,ly)] when abs_float (lx-.fx) < 1e-7
+                               && abs_float (ly-.fy) < 1e-7
+                               && (lx,ly) <> (fx,fy) -> [(fx,fy)]
+              | x :: rest -> x :: snap rest
+              | [] -> [] in
+            snap raw
+        | [] -> raw in
+      let closed_profile = match raw with
+        | first :: _ :: _ ->
+            List.hd (List.rev raw) = first
+        | _ -> false in
+      (* upstream strict: a self-crossing profile is an error *)
+      let crosses =
+        let a = Array.of_list raw in
+        let n = Array.length a in
+        let cross (ax,ay) (bx,by) (cx,cy) =
+          (bx-.ax)*.(cy-.ay) -. (by-.ay)*.(cx-.ax) in
+        let seg i j =
+          let p1 = a.(i) and p2 = a.(i+1)
+          and p3 = a.(j) and p4 = a.(j+1) in
+          let d1 = cross p3 p4 p1 and d2 = cross p3 p4 p2
+          and d3 = cross p1 p2 p3 and d4 = cross p1 p2 p4 in
+          ((d1 > 0. && d2 < 0.) || (d1 < 0. && d2 > 0.))
+          && ((d3 > 0. && d4 < 0.) || (d3 < 0. && d4 > 0.)) in
+        let found = ref false in
+        for i = 0 to n - 2 do
+          for j = i + 2 to n - 2 do
+            if seg i j then found := true
+          done
+        done;
+        !found in
+      if crosses then
+        if scene.strict then
+          failwith "revolve: profile crosses itself (use --no-strict to build it anyway)"
+        else
+          scene.warn <- scene.warn
+            @ ["revolve: profile crosses itself"];
       let pts =
-        if kwnum kwargs "smooth" 1. = 0. || List.length raw < 3
+        if closed_profile || kwnum kwargs "smooth" 1. = 0.
+           || List.length raw < 3
         then raw
         else
           let a = Array.of_list raw in
@@ -8314,7 +8551,7 @@ and call name (args, kwargs) : value =
         !sign *. sqrt !d
       in
       shape (mk_mesh_part sdf
-                (Mesh.revolve pts (int_of_float (kwnum kwargs "segs" 64.)) 0.))
+                (Mesh.revolve pts (int_of_float segs_kw) 0.))
   | "tube", [VList pts; VNum r] ->
       call "tube" ([VList pts], ("r", VNum r) :: kwargs)
   | "tube", [VList pts; VItems radii] ->
@@ -8337,7 +8574,13 @@ and call name (args, kwargs) : value =
           (sx/.n, sy/.n, sz/.n) in
       let p = part_of (mk_mesh_part (fun pt ->
         List.fold_left (fun acc f -> min acc (f pt)) 1e9 fs)
-        (Mesh.tube (List.map (fun (x,y,z) -> Math.v3 x y z) pts) radii (max 6 (int_of_float (kwnum kwargs "segs" 32.))))) in
+        (Mesh.tube_gen (List.map (fun (x,y,z) -> Math.v3 x y z) pts) radii
+           (max 6 (int_of_float (kwnum kwargs "segs" (kwnum kwargs "segments" 32.))))
+           (match kw kwargs "closed" VNone with VNum x -> x <> 0. | _ -> false)
+           (match kw kwargs "cap" VNone with
+            | VStr "round" -> 1 | VStr "round_tip" -> 2 | _ -> 0)
+           (match kw kwargs "scales" VNone with
+            | VItems l -> List.map num l | _ -> [1.]))) in
       shape (VPart { p with tpos = mid })
   | "tube", [VList pts] ->
       (match kw kwargs "r" VNone with
@@ -8353,9 +8596,23 @@ and call name (args, kwargs) : value =
           let (sx,sy,sz) = List.fold_left
             (fun (a,b,c) (x,y,z) -> (a+.x,b+.y,c+.z)) (0.,0.,0.) pts in
           (sx/.n, sy/.n, sz/.n) in
+      let closed = match kw kwargs "closed" VNone with
+        | VNum x -> x <> 0. | _ -> false in
+      let cap = match kw kwargs "cap" VNone with
+        | VStr "round" -> 1 | VStr "round_tip" -> 2
+        | VStr "flat" -> 0
+        | VStr other ->
+            failwith (Printf.sprintf
+              "%s: tube: unknown cap '%s' (valid: flat round round_tip)"
+              (pos_str !call_at) other)
+        | _ -> 0 in
+      let scales = match kw kwargs "scales" VNone with
+        | VItems l -> List.map num l | _ -> [1.] in
       let p = part_of (mk_mesh_part (sd_segments_indexed (segs pts))
-        (Mesh.tube (List.map (fun (x,y,z) -> Math.v3 x y z) pts)
-           [r] (max 6 (int_of_float (kwnum kwargs "segs" 32.))))) in
+        (Mesh.tube_gen (List.map (fun (x,y,z) -> Math.v3 x y z) pts)
+           [r] (max 6 (int_of_float
+                  (kwnum kwargs "segs" (kwnum kwargs "segments" 32.))))
+           closed cap scales)) in
       shape (VPart { p with tpos = mid }))
   | "light", _ ->
       (* upstream lang.rt light: kind/at=[points]/dir|look/color/
@@ -8464,6 +8721,26 @@ and call name (args, kwargs) : value =
        | _ -> ());
       VNone
   | "render", _ ->
+      (match kw kwargs "view" VNone with
+       | VStr v when not (List.mem v
+             ["iso"; "front"; "back"; "left"; "right"; "top"]) ->
+           failwith (Printf.sprintf
+             "%s: render: unknown view '%s' (valid: iso front back left right top)"
+             (pos_str !call_at) v)
+       | _ -> ());
+      (match kw kwargs "tonemap" VNone with
+       | VStr t when not (List.mem t
+             ["aces"; "filmic"; "agx"; "none"; "film"]) ->
+           failwith (Printf.sprintf
+             "%s: render: unknown tonemap '%s' (valid: aces filmic agx none)"
+             (pos_str !call_at) t)
+       | _ -> ());
+      (match kw kwargs "spp" VNone with
+       | VNum x when not (x <= 65536.) ->
+           failwith (Printf.sprintf
+             "%s: render: spp must be at most 65536, not %s"
+             (pos_str !call_at) (Num.f64_to_string x))
+       | _ -> ());
       (match kw kwargs "size" VNone with
        | VVec (w,h,_) -> scene.render_size <- (int_of_float w, int_of_float h);
            scene.size_set <- true
@@ -9673,10 +9950,13 @@ and apply_pipe op v (args, kwargs) : value =
            "unwrap: needs a part, an angle from 0 to 180 and a margin from 0 on")
   | "inset", _ when p.mesh <> None ->
       let sel, amt = match args with
-        | [VStr s; VNum a] -> (s, a)
+        | VStr s :: VNum a :: _ -> (s, a)
         | [VNum a] -> ("all", a)
-        | _ -> ("all", kwnum kwargs "amt" 0.1) in
-      let depth = kwnum kwargs "depth" 0. in
+        | _ -> ("all", kwnum kwargs "amt"
+                  (kwnum kwargs "amount" 0.1)) in
+      let depth = match args with
+        | _ :: _ :: VNum d :: _ -> d
+        | _ -> kwnum kwargs "depth" 0. in
       (match p.mesh with
        | Some m ->
            let (m', err) = Inset.inset_faces m sel amt depth in
@@ -9726,10 +10006,20 @@ and apply_pipe op v (args, kwargs) : value =
         | VStr k :: _ -> k
         | _ -> (match kw kwargs "kind" (kw kwargs "mode" VNone) with
                 | VStr k -> k | _ -> "") in
+      (* upstream deform(kind, axis, angle) positional, and
+         deform("lattice", [8 corners]) *)
       let axis = match kw kwargs "axis" VNone with
-        | VStr "x" -> 0 | VStr "y" -> 1 | _ -> 2 in
-      let angle = kwnum kwargs "angle" 45. in
-      let factor = kwnum kwargs "factor" 0.5 in
+        | VStr "x" -> 0 | VStr "y" -> 1 | VStr "z" -> 2
+        | _ -> (match args with
+                | _ :: VStr "x" :: _ -> 0
+                | _ :: VStr "y" :: _ -> 1
+                | _ -> 2) in
+      let angle = match args with
+        | _ :: VStr _ :: VNum a :: _ -> a
+        | _ -> kwnum kwargs "angle" 45. in
+      let factor = match args with
+        | _ :: VStr _ :: VNum a :: _ when kind = "taper" -> a
+        | _ -> kwnum kwargs "factor" 0.5 in
       let subdivs = int_of_float (kwnum kwargs "subdivs" 0.) in
       (match p.mesh, kind with
        | None, _ -> failwith "deform: needs a part"
@@ -9740,7 +10030,9 @@ and apply_pipe op v (args, kwargs) : value =
                      (deform_mesh m md axis angle factor subdivs [||]) }
        | Some m, "lattice" ->
            let corners = match kw kwargs "corners" VNone with
-             | VList pts -> pts | _ -> [] in
+             | VList pts -> pts
+             | _ -> (match args with
+                     | _ :: VList pts :: _ -> pts | _ -> []) in
            if List.length corners <> 8 then
              failwith
                "deform: needs a part, and for lattice corners= of 8 points in (x,y,z) bit order";
@@ -11517,6 +11809,21 @@ let run_script s =
        toks := lex s;
        lex_cache := Some (digest, !toks, !tok_pos, !peek_jump,
                           !if_scan, !comp_scan));
+  (* upstream: an expression nested or chained too deep is
+     an error, not a stack overflow *)
+  let depth = ref 0 and chain = ref 0 in
+  Array.iter (function
+    | Sym ('(' | '[') ->
+        incr depth;
+        if !depth > 200 then
+          failwith "expression too deep: brackets nested over 200"
+    | Sym (')' | ']') -> decr depth
+    | Sym '\n' when !depth = 0 -> chain := 0
+    | Sym ('+' | '-') when !depth = 0 ->
+        incr chain;
+        if !chain > 500 then
+          failwith "expression too deep: over 500 terms chained"
+    | _ -> ()) !toks;
   pos := 0; done_stmts := []; defs_this_run := [];
   let guard = ref 0 in
   let trailing () =
@@ -11657,6 +11964,7 @@ let run_script s =
                 jiggle() to rerun, unless it made a part *)
              done_stmts := !done_stmts @ [(name, !pos)];
              let waits_flag = ref false in
+             let rhs_single = ref None in
              let v =
                let start = !pos in
                let depth = ref 0 and e = ref start in
@@ -11669,6 +11977,9 @@ let run_script s =
                (* upstream waits(): a lone step whose next
                   touching statement is another step on this
                   part carries its owed steps over *)
+               (if !e - start = 1 then
+                  match !toks.(start) with
+                  | Id w -> rhs_single := Some w | _ -> ());
                waits_flag := stmt_waits name start;
                stmt_more := !waits_flag;
                let (ids_tbl, cacheable_tbl, segments_tbl,
@@ -11957,6 +12268,22 @@ let run_script s =
                           (v, fingerprint);
                    v in
              stmt_more := false;
+             (match v with
+              | VStr w when !rhs_single = Some w
+                            && env_get w = None ->
+                  let best = ref None in
+                  Hashtbl.iter (fun nm _ ->
+                    let d = edits w nm in
+                    match !best with
+                    | Some (_, bd) when bd <= d -> ()
+                    | _ -> best := Some (nm, d)) env;
+                  (match !best with
+                   | Some (nm, d) when d <= 2 ->
+                       failwith (Printf.sprintf
+                         "line %d: unknown name '%s'; did you mean '%s'?"
+                         !cur_line w nm)
+                   | _ -> ())
+              | _ -> ());
              env_set name v;
              let drop_done () =
                done_stmts := (match List.rev !done_stmts with
@@ -12032,32 +12359,46 @@ let run_script s =
                      | Some (a, endp) -> pos := endp; eval_ast a
                      | None -> parse_expr ()) with
               | VPart part ->
-                  if scene.parts <> [] then
+                  if scene.parts <> []
+                     && not (List.exists (fun (_, q) ->
+                           q.mesh == part.mesh && part.mesh <> None)
+                           scene.parts) then
                     failwith (Printf.sprintf
                       "line %d: a part made on a line of its own is thrown away; give it a name (part = ...)"
                       !cur_line)
-                  else set_part "result"
-                     (let part = settle_part part in
+                  else if scene.parts = [] then begin
+                    let part = settle_part part in
+                    let part =
                       if part.smooth_angle = 0.
                       then { part with smooth_angle =
                                          scene.default_smooth }
-                      else part)
+                      else part in
+                    set_part "result" part;
+                    env_set "result" (VPart part)
+                  end
               | _ -> ()));
         trailing ()
     | _ -> (match (match ast_body !pos with
                    | Some (a, endp) -> pos := endp; eval_ast a
                    | None -> parse_expr ()) with
             | VPart part ->
-                if scene.parts <> [] then
+                if scene.parts <> []
+                   && not (List.exists (fun (_, q) ->
+                         q.mesh == part.mesh && part.mesh <> None)
+                         scene.parts) then
                   failwith (Printf.sprintf
                     "line %d: a part made on a line of its own is thrown away; give it a name (part = ...)"
                     !cur_line)
-                else set_part "result"
-                     (let part = settle_part part in
-                      if part.smooth_angle = 0.
-                      then { part with smooth_angle =
-                                         scene.default_smooth }
-                      else part)
+                else if scene.parts = [] then begin
+                  let part = settle_part part in
+                  let part =
+                    if part.smooth_angle = 0.
+                    then { part with smooth_angle =
+                                       scene.default_smooth }
+                    else part in
+                  set_part "result" part;
+                  env_set "result" (VPart part)
+                end
             | _ -> ());
         trailing ()
   done
@@ -16919,7 +17260,7 @@ let ensure_stack () =
 
 let eval_script ?render_to ?(render_tos = []) ?export_to
     ?(cli_frames = 0) ?(cli_fps = 0) ?(scene_all = false)
-    ?on_frame script =
+    ?(strict = true) ?on_frame script =
   ensure_stack ();
   render_all := scene_all;
   (* upstream cli.rt eval_at: inst placements are collected
@@ -16927,6 +17268,7 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
   scene.collect_inst <- scene_all;
   scene.held_bbox <- None; scene.held_view <- None;
   reset ();
+  scene.strict <- strict;
   (* upstream eval_with: the first eval is frame 0 with the
      command line's frames/fps in the environment (30 fps when
      the command line gives none), whatever render() later

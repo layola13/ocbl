@@ -410,7 +410,7 @@ let run_job (o : Cli.opts) (job : Cli.job) =
   let (result, captured) = capture_stderr (fun () ->
     Blender_common.eval_script ~render_tos:first_renders
       ~cli_frames:o.Cli.frames ~cli_fps:o.Cli.fps
-      ~scene_all:o.Cli.scene ~on_frame src) in
+      ~scene_all:o.Cli.scene ~strict:o.Cli.strict ~on_frame src) in
   match result with
   | Error e ->
       let msg = match e with
@@ -592,7 +592,7 @@ let run_job (o : Cli.opts) (job : Cli.job) =
     let (res, captured2) = capture_stderr (fun () ->
       Blender_common.eval_script ~render_tos:job.Cli.renders
         ~cli_frames:o.Cli.frames ~cli_fps:o.Cli.fps
-        ~scene_all:o.Cli.scene ~on_frame src) in
+        ~scene_all:o.Cli.scene ~strict:o.Cli.strict ~on_frame src) in
     match res with
     | Ok _ ->
         if captured2 <> "" && Sys.getenv_opt "BOB_TIMING" <> None

@@ -12,60 +12,41 @@ test verdict is file-level (one sub-failure = DIFF).
 
 ## Counts (name-set)
 
+Update 2026-12-29 (alias/positional + silent-accept segment):
+the 25 target DIFF cases below were fixed and re-run as a subset
+(plus 20 related SAME cases, all still SAME); counts below are
+the previous full run with those 25 flipped DIFF->SAME in
+results.tsv.  Full-corpus re-run not done this segment.
+
 | set | SAME | DIFF | SKIP | total |
 |---|---|---|---|---|
-| cases | 141 | 38 | 3 | 182 |
+| cases | 166 | 13 | 3 | 182 |
 | tests | 13 | 42 | 4 | 59 |
-| combined | 154 | 80 | 7 | 241 |
+| combined | 179 | 55 | 7 | 241 |
 
-Honest rate: SAME / (total - env-SKIP) = 154/236 = **65.3%**
+Honest rate: SAME / (total - env-SKIP) = 179/236 = **75.8%**
 (env-SKIP = 3 sculta-kind cases + test_cad_inspect + test_fuzz_retry;
 feature-SKIP test_live/test_walk stay in the denominator).
-Cases alone 141/179 = 78.8%; tests alone 13/57 = 22.8% (file-level).
+Cases alone 166/179 = 92.7%; tests alone 13/57 = 22.8% (file-level).
 This replaces the earlier ~70% whole-copy estimate for the bench
 surface; it is not a whole-tree percentage (tools/docs/proofs still
 missing per docs/BOB_UPSTREAM.md).
 
-## DIFF cases (38)
+## DIFF cases (13)
 
-- `102_gear.pipe` — crash: line 5 col 5: gear: unknown keyword 'm' (valid: teeth module h pressure_angle bore rot z0 at)
-- `107_thread.pipe` — crash: line 3 col 5: thread: takes 0 positional arguments, got 4; name the others
-- `111_warped_quad_split.pipe` — crash: line 6 col 66: bezier: unknown keyword 'segs' (valid: pts n)
-- `113_sculta_keyword_aliases.pipe` — crash: line 3 col 5: thread: bad arguments (see `bob spec`)
-- `114_lone_part_is_result.pipe` — crash: line 5: expected part
 - `130_group_nested.pipe` — centre at 6,-0,1 (Z up)
 - `131_group_inst.pipe` — crate_1 is under the scene
 - `132_group_prefix.pipe` — leaf2_0 is under the scene
 - `133_group_pivot_inherit.pipe` — centre at 3,1,0.5 (Z up)
-- `134_group_no_part.pipe` — exit 0: {"ok":true,"elapsed_ms":1,"parts":{"a":{"faces":6,"watertight":true,"volume":1,"bbox_min":[-0.5,-0.5,-0.5],"bbox_max":[0.5,0.5,0.5]}}}
-- `162_nurbs.pipe` — crash: line 6 col 10: nurbs: takes 2 positional arguments, got 3; name the others
-- `164_inset_faces.pipe` — crash: line 6 col 30: inset: takes 2 positional arguments, got 3; name the others
 - `179_cuts_corner_of_two_faces.pipe` — wt b: watertight=False nm=1 b=0
 - `180_cuts_leave_tiny_triangle.pipe` — wt p: watertight=False nm=0 b=14
 - `181_cuts_short_edge_of_four_faces.pipe` — wt p: watertight=False nm=0 b=4; wt q: watertight=False nm=0 b=8
 - `21_segs_out_of_range.pipe` — crash: exit -6: 
 - `23_sphere_torus_rings.pipe` — wt d: watertight=False nm=8 b=0
-- `24_tube_mitre.pipe` — crash: line 4 col 5: tube: unknown keyword 'closed' (valid: pts r rot z0 at segs)
 - `31_inspect_bad_obj.pipe` — exit 2: Fatal error: exception Invalid_argument("index out of bounds")
-- `44_render_unknown_view.pipe` — exit 0: {"ok":true,"elapsed_ms":1,"parts":{"a":{"faces":6,"watertight":true,"volume":1,"bbox_min":[-0.5,-0.5,-0.5],"bbox_max":[0.5,0.5,0.5]}}}
-- `45_render_unknown_tonemap.pipe` — exit 0: {"ok":true,"elapsed_ms":1,"parts":{"a":{"faces":6,"watertight":true,"volume":1,"bbox_min":[-0.5,-0.5,-0.5],"bbox_max":[0.5,0.5,0.5]}}}
-- `46_render_huge_spp.pipe` — exit 0: hatch/workspace/ocbl-submit/bench/bob133_corpus/upstream/bench/cases/46_render_huge_spp.pipe.png"],"render":"render 8x8 spp=1 bounces=6 tris=12 lights=3 threads=1 bvh=0.0ms trace=0.3ms denoise=0.1ms"}
 - `47_render_alpha_passthrough.pipe` — luma 0..180 want 240..255
 - `48_render_alpha_zero_emit.pipe` — luma 255..255 want 0..0
 - `49_render_alpha_light_mis.pipe` — luma 249..255 want 150..180
-- `54_expr_deep_parens.pipe` — exit 0: {"ok":true,"elapsed_ms":1,"parts":{}}
-- `55_expr_deep_chain.pipe` — exit 0: {"ok":true,"elapsed_ms":1,"parts":{}}
-- `70_sculta_sweep.pipe` — crash: line 5 col 5: sweep: unknown keyword 'scale_end' (valid: profile path rot z0 at closed scale twist segs)
-- `71_sculta_loft.pipe` — crash: line 5 col 5: loft: unknown keyword 't' (valid: rings rot z0 at closed segs)
-- `72_sculta_sheet.pipe` — crash: line 3 col 5: sheet: takes 0 positional arguments, got 1; name the others
-- `76_positional_segs.pipe` — crash: line 3 col 5: sphere: bad arguments (see `bob spec`)
-- `78_extrude_crossing.pipe` — exit 0: {"ok":true,"elapsed_ms":1,"parts":{"a":{"faces":6,"watertight":true,"volume":0,"bbox_min":[0,0,0],"bbox_max":[1,1,1]}}}
-- `79_revolve_closed_ring.pipe` — crash: line 3 col 5: revolve: bad arguments (see `bob spec`)
-- `81_unknown_name.pipe` — exit 0: {"ok":true,"elapsed_ms":1,"parts":{"body":{"faces":6,"watertight":true,"volume":1,"bbox_min":[-0.5,-0.5,-0.5],"bbox_max":[0.5,0.5,0.5]}}}
-- `89_inst_bad_scale.pipe` — exit 0: ,1,1.5]},"p_1":{"faces":6,"watertight":true,"volume":6,"bbox_min":[1.5,-1,-1.5],"bbox_max":[2.5,1,1.5]},"p_2":{"faces":6,"watertight":true,"volume":6,"bbox_min":[3.5,-1,-1.5],"bbox_max":[4.5,1,1.5]}}}
-- `90_deform.pipe` — crash: line 6 col 20: deform: takes 1 positional arguments, got 2; name the others
-- `95_revolve_closed.pipe` — crash: line 3 col 5: revolve: bad arguments (see `bob spec`)
-- `97_sheet_closed.pipe` — crash: line 4 col 5: sheet: takes 0 positional arguments, got 1; name the others
 
 ## SKIP cases (3)
 
@@ -125,10 +106,12 @@ missing per docs/BOB_UPSTREAM.md).
 - `test_live.py` — feature: tools/live live-preview not copied yet
 - `test_walk.py` — feature: tools/metal not copied yet
 
+102_gear.pipe, 107_thread.pipe, 111_warped_quad_split.pipe, 113_sculta_keyword_aliases.pipe, 114_lone_part_is_result.pipe, 134_group_no_part.pipe, 162_nurbs.pipe, 164_inset_faces.pipe, 24_tube_mitre.pipe, 44_render_unknown_view.pipe, 45_render_unknown_tonemap.pipe, 46_render_huge_spp.pipe, 54_expr_deep_parens.pipe, 55_expr_deep_chain.pipe, 70_sculta_sweep.pipe, 71_sculta_loft.pipe, 72_sculta_sheet.pipe, 76_positional_segs.pipe, 78_extrude_crossing.pipe, 79_revolve_closed_ring.pipe, 81_unknown_name.pipe, 89_inst_bad_scale.pipe, 90_deform.pipe, 95_revolve_closed.pipe, 97_sheet_closed.pipe
+
 ## SAME tests (13)
 
 test_check_glb.py, test_contact.py, test_dense_cuts.py, test_empty_glb.py, test_flush_cut.py, test_gear_bore.py, test_glb_instances.py, test_glb_material_dedupe.py, test_shaders.py, test_shell_points.py, test_stick.py, test_vertex_colors.py, test_visibility.py
 
-## SAME cases (141)
+## SAME cases (166)
 
 00_identical_boxes.pipe, 01_identical_cyl_chain.pipe, 02_touch_face.pipe, 03_touch_edge.pipe, 04_touch_vertex.pipe, 05_inside.pipe, 06_inside_tangent.pipe, 07_coplanar_tops.pipe, 08_sliver_1e-6.pipe, 09_cone_apex_on_face.pipe, 100_deform_curve.pipe, 101_load_missing.pipe, 103_gear_three_teeth.pipe, 104_gear_fraction_teeth.pipe, 105_gear_bore_too_big.pipe, 106_gear_pressure_angle.pipe, 108_thread_bad_radii.pipe, 109_thread_short.pipe, 10_coaxial_cyl_segs.pipe, 110_thread_fraction_segs.pipe, 112_shell_slanted_open.pipe, 115_mat_faces_warns.pipe, 116_bevel_batch_turned.pipe, 117_inst_then_mat.pipe, 118_realism_options.pipe, 119_bevel_horizontal.pipe, 11_cyl_half_seg_rot.pipe, 11_sliver_union_1e-3.pipe, 120_bevel_bad_selector.pipe, 121_bevel_bad_edges_type.pipe, 122_loft_repeated_point.pipe, 123_tube_u_turn.pipe, 124_bevel_plate_holes.pipe, 125_bevel_sharp_cylinder.pipe, 129_bevel_revolve.pipe, 12_tiny_scale.pipe, 135_join.pipe, 136_join_bad.pipe, 13_large_scale.pipe, 140_add_shell_crash.pipe, 141_bevel_cut_rot_crash.pipe, 142_bevel_mirror_crash.pipe, 143_cut_shell_crash.pipe, 144_add_shell_watertight.pipe, 145_mirror_radial_shell_watertight.pipe, 146_coaxial_cut_watertight.pipe, 147_bisect.pipe, 148_bisect_zero_normal.pipe, 149_bisect_tangent.pipe, 14_bevel_cyl12_rot.pipe, 150_sharp_wavy_prism.pipe, 151_many_craters.pipe, 152_small_prism_hole.pipe, 153_thin_prism_rim.pipe, 155_short_fill.pipe, 156_remesh.pipe, 157_remesh_negative.pipe, 158_remesh_empty.pipe, 159_bevel_scale.pipe, 15_bevel_array_rim.pipe, 160_sharp_prism_rims.pipe, 161_bevel_tilted_scale.pipe, 162_text3d_turkish.pipe, 163_nurbs_weight_count.pipe, 164_nurbs_zero_weight.pipe, 165_inset_collapse.pipe, 165_nurbs_one_point.pipe, 166_inset_depth.pipe, 167_inset_selector.pipe, 16_sphere_rings2.pipe, 170_sharp_any_direction.pipe, 171_sharp_plate_holes.pipe, 172_cut_hole_grid.pipe, 173_bisect_thin_slices.pipe, 173_sliver_union_1e-3_translated.pipe, 175_holes_in_line.pipe, 176_shell_radial_closed.pipe, 177_shell_self_crossing.pipe, 178_cut_flush_ring.pipe, 179_loft_overlap.pipe, 17_mirror_diamond_edge.pipe, 18_cone_array_vertex.pipe, 19_shell_then_cut.pipe, 20_nested_comprehension.pipe, 22_counts_out_of_range.pipe, 25_mm_scale_weld.pipe, 26_bevel_slanted_vertical.pipe, 27_bevel_concave_untouched.pipe, 28_radial_axis_x.pipe, 29_extrude2d_reversed_z.pipe, 30_bevel_width_clamp.pipe, 32_hdri_huge_header.pipe, 33_far_from_origin.pipe, 34_render_huge_size.pipe, 35_shader_far_scale.pipe, 36_tjunction_spike.pipe, 38_missing_texture.pipe, 39_anim_zero_frames.pipe, 40_anim_negative_frames.pipe, 41_anim_huge_frames.pipe, 42_anim_y4m_length.pipe, 43_revolve_smooth_normals.pipe, 49_quarter_turn_exact.pipe, 50_near_miss_warns.pipe, 51_near_miss_quiet.pipe, 52_bevel_intersect_rot.pipe, 53_intersect_bevel_sphere.pipe, 56_shell_thin_face_union.pipe, 57_bevel_fill_slit_translate.pipe, 60_sweep_loft_booleans.pipe, 61_mirrored_bent_tube.pipe, 62_complex_office_chair.pipe, 63_complex_acoustic_guitar.pipe, 64_complex_teapot.pipe, 65_complex_gear_train.pipe, 66_complex_bicycle.pipe, 67_complex_table_lamp.pipe, 68_complex_sneaker.pipe, 69_complex_v8_engine.pipe, 73_bevel_star_prism.pipe, 74_bevel_star_all.pipe, 75_unknown_kwarg.pipe, 77_revolve_bowtie.pipe, 80_bad_axis.pipe, 82_discarded_part.pipe, 83_default_uses_param.pipe, 84_json_control_chars.pipe, 85_bare_words_loft_segs.pipe, 86_issue34_bevel_vertical_box.pipe, 87_issue34_cut_cyl.pipe, 88_inst.pipe, 91_deform_bad_mode.pipe, 92_text3d.pipe, 93_text3d_bad_char.pipe, 94_bevel_all_prism.pipe, 96_revolve_crossing.pipe, 98_bevel_holes.pipe, 99_bevel_rim_wide.pipe, edge_cells.pipe, grid_order.pipe, spaced_tools.pipe
