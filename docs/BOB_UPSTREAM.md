@@ -210,7 +210,7 @@ heap/kernel formal proofs (.antt), skills/bob.
 | tools/blender/bob_import.py | — | missing: Blender importer addon |
 | tools/fbx/* (bob-fbx) | src/fbx.ml (own) | partial: fur blend-shape follow missing |
 | tools/gpu, metal, optix, native, strip, reel, text, bob_cad.py, install.sh/ps1 | — | missing: GPU/Metal/OptiX renderers, native host, binary stripper, reel, installers |
-| bench/cases (~190) + test_*.py (~70) + fuzz.py/tokens.py | bench/ own probes + bob132_* oracle | partial: upstream case corpus not imported as differential set |
+| bench/cases (182) + test_*.py (59) + fuzz.py/tokens.py | bench/bob133_corpus (imported 2026-12-29, sha-verified) + own probes | differential set live: cases 141 SAME/38 DIFF/3 SKIP, tests 13/42/4, combined 154/236 = 65.3% excl env-SKIP; fuzz.py/tokens.py harness not imported |
 | examples 42 .pipe | examples 21 + bench pipes | partial: 23 SAME / 19 DIFF at 1.3.2 oracle |
 | docs (FAQ/FBX/3d-printing/STEP) + README | README + docs/ own | partial |
 | heap/ + kernel/ .antt proofs | — | missing: formal heap/kernel proofs (structure only; no runtime semantics) |
@@ -232,8 +232,9 @@ heap/kernel formal proofs (.antt), skills/bob.
 
 1. ~~glb tools: glb_uv + glb_shapes + glb_merge + glb_atlas~~
    done 2026-12-29 (verbatim MIT copy, probe 22/22).
-2. bench corpus import: cases + test_*.py as differential set
-   against oracle, name-set accounting (unblocks honest %).
+2. ~~bench corpus import~~ done 2026-12-29: bench/bob133_corpus,
+   182 cases + 59 tests, name-set accounting in RESULT.md there;
+   honest bench-surface rate 154/236 = 65.3% (see below).
 3. Density residuals: 19 DIFF examples by family
    (remesh/smooth, bevel_fill_short, plate thread_edges).
 4. Anim/rig export completion: channels, skin/bind, thinning,
@@ -245,3 +246,34 @@ heap/kernel formal proofs (.antt), skills/bob.
 9. --fast parity; SSS/hair spatial; buildings shader speed.
 10. GPU/Metal/OptiX/native/strip/reel/installers; release
     packaging; heap/kernel proofs; skills/bob; docs sync.
+
+## Bench corpus differential (2026-12-29, follow-up 2)
+
+Imported upstream v1.3.3 bench/cases (182 .pipe) + bench/test_*.py
+(59) + check_glb/fixtures into bench/bob133_corpus/upstream, every
+blob sha1 verified against the GitHub API tree (per-file fetch, no
+clone; examples/buildings.pipe likewise into examples/).  Our
+run_corpus.py runs our bob against the corpus expectations
+('# check:' headers in no-Sculta mode; test assertions as-is,
+BOB=ours); no upstream binary/harness run.  Full name sets:
+bench/bob133_corpus/RESULT.md + results.tsv.
+
+- cases: 141 SAME / 38 DIFF / 3 SKIP (sculta-kind, no Sculta).
+- tests: 13 SAME / 42 DIFF / 4 SKIP (2 env: OCP, fuzz harness;
+  2 feature: tools/live, tools/metal not copied).
+- Combined honest rate 154/236 = 65.3% excluding env-SKIP
+  (feature-SKIP in denominator); cases 78.8%, tests 22.8%
+  file-level.  This is the measured bench-surface rate, replacing
+  the ~70% estimate for that surface; whole-tree copy is lower
+  (tools/docs/proofs gaps above).
+- DIFF families: Sculta-alias/positional argument forms rejected
+  (gear m=, thread positional, sweep scale_end, loft t=, sheet
+  positional, revolve/sphere positional segs, bezier segs=, tube
+  closed=, nurbs/inset/deform positional); silent accepts that must
+  error (unknown view/tonemap, huge spp clamped, deep parens/chain,
+  unknown name, inst bad scale, extrude crossing, group_no_part);
+  group GLB node tree/centre (130-133); watertight failures
+  (179/180/181 cuts, 23 sphere_torus_rings); alpha render luma
+  (47/48/49); crashes (21_segs_out_of_range exit -6,
+  31_inspect_bad_obj exception); test_batch timeout 240s.
+  These feed follow-up 3 (density/argument/error families).
