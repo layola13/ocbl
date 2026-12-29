@@ -9,6 +9,9 @@ type opts = {
   mutable format : string;
   mutable renders : string list;
   mutable scene : bool;
+  (* upstream 1.3.3 --merge: --scene, but a GLB is one mesh
+     with one material, colours in a small picture *)
+  mutable merge : bool;
   mutable visibility : bool;
   mutable spp : int;
   mutable size : int * int;
@@ -39,6 +42,7 @@ type opts = {
 
 let default_opts () = {
   json = false; outs = []; format = ""; renders = []; scene = false;
+  merge = false;
   visibility = false; spp = 0; size = (0, 0); script = "-";
   quiet = false; frames = 0; fps = 0; full = false; preview = false; fast = false; wire = ""; wire_hidden = true; wire_step = 1; res = 0;
   strict = true; scripts = []; sets = []; variants = [];
@@ -98,6 +102,7 @@ let parse_opts args =
               | _ -> Error "--wire-step needs a number >= 1"))
     | ("--quiet" | "-q") :: r -> o.quiet <- true; go r
     | "--scene" :: r -> o.scene <- true; go r
+    | "--merge" :: r -> o.scene <- true; o.merge <- true; go r
     | "--visibility" :: r -> o.visibility <- true; go r
     | "--strict" :: r -> o.strict <- true; go r
     | "--no-strict" :: r -> o.strict <- false; go r

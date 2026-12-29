@@ -1448,6 +1448,343 @@ let glb_with_uv parts =
 let glb_simple parts =
   glb (List.map (fun (n, m) -> (n, m, default_material)) parts)
 
+(* ---- upstream 1.3.3 src/merge.rt + export.rt whole ---- *)
+
+(* upstream export::level: a byte, as sRGB if linear light *)
+let level_byte x light =
+  let v = (if light then srgb x else x) *. 255. +. 0.5 in
+  if not (Float.is_finite v) || v <= 0. then 0
+  else if v >= 255. then 255 else int_of_float v
+
+(* --merge: eligible parts (why = "") become one mesh with one
+   material; their looks (mean colour, clearcoat/roughness/
+   metallic, emissive*strength) are 4x4 squares in small
+   pictures (0 colours, 1 clearcoat/rough/metal, 2 emissive)
+   and every corner points at its square's middle. A part
+   that can't be shown as it is (why <> "") stays on its own
+   and is named in the returned told list, in part order.
+   The merged mesh stands where the first eligible part was.
+   Pictures/textures order as upstream: pic 1 first (the
+   clearcoat texture names index 0), then emissive 2 when
+   any merged part glows, then base colour 0. *)
+let glb_merged parts =
+  let told = ref [] in
+  let looks = ref [] in
+  let light = ref 0. and coat = ref 0. in
+  let soup_pos = ref [] and soup_nrm = ref [] in
+  let soup_idx = ref [] and soup_uv = ref [] in
+  let npos = ref 0 in
+  List.iter (fun (name, (m : Mesh.mesh), mt, why) ->
+    if why <> "" then told := (name, why) :: !told
+    else begin
+      let look = (mean_color mt,
+                  v3 mt.clearcoat mt.roughness mt.metallic,
+                  mul mt.emissive mt.emission_strength) in
+      light := max !light
+        (max (let (_, _, e) = look in e.x)
+           (max (let (_, _, e) = look in e.y)
+              (let (_, _, e) = look in e.z)));
+      coat := max !coat mt.clearcoat;
+      let k =
+        let rec find i = function
+          | [] -> looks := !looks @ [look]; i
+          | l :: _ when l = look -> i
+          | _ :: tl -> find (i + 1) tl in
+        find 0 !looks in
+      let sh = shade m in
+      Array.iter (fun p -> soup_pos := p :: !soup_pos) sh.pos;
+      Array.iter (fun p -> soup_nrm := p :: !soup_nrm) sh.nrm;
+      Array.iter (fun i -> soup_idx := (i + !npos) :: !soup_idx)
+        sh.idx;
+      for _ = 1 to Array.length sh.idx do
+        soup_uv := float_of_int k :: !soup_uv
+      done;
+      npos := !npos + Array.length sh.pos
+    end) parts;
+  let looks = Array.of_list !looks in
+  let side = ref 1 in
+  while !side * !side < Array.length looks do side := !side * 2 done;
+  let side = !side in
+  let soup =
+    { pos = Array.of_list (List.rev !soup_pos);
+      nrm = Array.of_list (List.rev !soup_nrm);
+      idx = Array.of_list (List.rev !soup_idx);
+      uv = Array.of_list (List.rev_map (fun k ->
+        let n = float_of_int side in
+        let y = floor (k /. n) in
+        v3 ((k -. y *. n +. 0.5) /. n) (1. -. (y +. 0.5) /. n) 1.)
+        !soup_uv);
+      fan = [||] } in
+  let merged_png k =
+    let w = side * 4 in
+    let share =
+      if k > 1 then
+        if !light = 0. then 1. /. 0. else 1. /. !light
+      else 1. in
+    let px = Bytes.make (w * w * 3) '\000' in
+    for y = 0 to w - 1 do
+      for x = 0 to w - 1 do
+        let i = (y / 4) * side + x / 4 in
+        let c =
+          if i < Array.length looks then
+            let (a, b, e) = looks.(i) in
+            mul (match k with 0 -> a | 1 -> b | _ -> e) share
+          else zero in
+        let o = (y * w + x) * 3 in
+        Bytes.set px o (Char.chr (level_byte c.x (k <> 1)));
+        Bytes.set px (o + 1) (Char.chr (level_byte c.y (k <> 1)));
+        Bytes.set px (o + 2) (Char.chr (level_byte c.z (k <> 1)))
+      done
+    done;
+    png_ref w w 3 (Bytes.to_string px) in
+  let has_merged =
+    List.exists (fun (_, _, _, why) -> why = "") parts in
+  let pics =
+    if Array.length soup.idx = 0 then []
+    else [1] @ (if !light > 0. then [2] else []) @ [0] in
+  let pic_index id =
+    let rec go i = function
+      | [] -> 0 | x :: _ when x = id -> i | _ :: tl -> go (i+1) tl in
+    go 0 pics in
+  let merged_mat =
+    let ext = Buffer.create 128 in
+    if !light <> 1. && !light > 0. then
+      Printf.bprintf ext
+        "\"KHR_materials_emissive_strength\":{\"emissiveStrength\":%s}"
+        (fmt !light);
+    if !coat > 0. then begin
+      if Buffer.length ext > 0 then Buffer.add_char ext ',';
+      Printf.bprintf ext
+        "\"KHR_materials_clearcoat\":{\"clearcoatTexture\":{\"index\":0},\"clearcoatFactor\":1,\"clearcoatRoughnessFactor\":0.05}"
+    end;
+    Printf.sprintf
+      "{\"name\":\"merged\"%s,\"pbrMetallicRoughness\":{\
+       \"baseColorTexture\":{\"index\":%d,\"texCoord\":0},\
+       \"metallicRoughnessTexture\":{\"index\":%d,\"texCoord\":0},\
+       \"baseColorFactor\":[1,1,1,1],\"metallicFactor\":1,\
+       \"roughnessFactor\":1},\"emissiveFactor\":[%s,%s,%s]%s}"
+      (if !light > 0. then
+         Printf.sprintf ",\"emissiveTexture\":{\"index\":%d,\"texCoord\":0}"
+           (pic_index 2) else "")
+      (pic_index 0) (pic_index 1)
+      (fmt (if !light > 0. then 1. else 0.))
+      (fmt (if !light > 0. then 1. else 0.))
+      (fmt (if !light > 0. then 1. else 0.))
+      (if Buffer.length ext > 0
+       then ",\"extensions\":{" ^ Buffer.contents ext ^ "}" else "") in
+  let own_mat mt =
+    let base = mean_color mt in
+    let ext = Buffer.create 128 in
+    let add s =
+      if Buffer.length ext > 0 then Buffer.add_char ext ',';
+      Buffer.add_string ext s in
+    if mt.emission_strength <> 1.
+       && max mt.emissive.x (max mt.emissive.y mt.emissive.z) > 0.
+    then add (Printf.sprintf
+      "\"KHR_materials_emissive_strength\":{\"emissiveStrength\":%s}"
+      (fmt mt.emission_strength));
+    if mt.transmission > 0. then
+      add (Printf.sprintf
+        "\"KHR_materials_transmission\":{\"transmissionFactor\":%s},\"KHR_materials_ior\":{\"ior\":%s}"
+        (fmt mt.transmission) (fmt mt.ior));
+    if mt.clearcoat > 0. then
+      add (Printf.sprintf
+        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":%s,\"clearcoatRoughnessFactor\":0.05}"
+        (fmt mt.clearcoat));
+    if mt.sheen > 0. then
+      add (Printf.sprintf
+        "\"KHR_materials_sheen\":{\"sheenColorFactor\":[%s,%s,%s],\"sheenRoughnessFactor\":0.5}"
+        (fmt (mt.color.x *. mt.sheen)) (fmt (mt.color.y *. mt.sheen))
+        (fmt (mt.color.z *. mt.sheen)));
+    Printf.sprintf
+      "{\"name\":%s,\"pbrMetallicRoughness\":{\"baseColorFactor\":[%s,%s,%s,%s],\"metallicFactor\":%s,\"roughnessFactor\":%s},\"emissiveFactor\":[%s,%s,%s]%s%s}"
+      (json_escape mt.name)
+      (fmt (normalized_factor base.x)) (fmt (normalized_factor base.y))
+      (fmt (normalized_factor base.z)) (fmt (normalized_factor mt.alpha))
+      (fmt (normalized_factor mt.metallic))
+      (fmt (normalized_factor mt.roughness))
+      (fmt (max 0. (min 1. mt.emissive.x)))
+      (fmt (max 0. (min 1. mt.emissive.y)))
+      (fmt (max 0. (min 1. mt.emissive.z)))
+      (if normalized_factor mt.alpha < 1.
+       then ",\"alphaMode\":\"BLEND\"" else "")
+      (if Buffer.length ext > 0
+       then ",\"extensions\":{" ^ Buffer.contents ext ^ "}" else "") in
+  (* entries in part order; merged at first eligible part *)
+  let entries = ref [] and done_merged = ref false in
+  List.iter (fun (name, (m : Mesh.mesh), mt, why) ->
+    if why = "" then begin
+      if not !done_merged then begin
+        done_merged := true;
+        entries := ("merged", soup, merged_mat) :: !entries
+      end
+    end else
+      entries := (name, shade m, own_mat mt) :: !entries) parts;
+  let entries = List.rev !entries in
+  let bin = Buffer.create 8192 in
+  let meshes = Buffer.create 512 and accessors = Buffer.create 512 in
+  let views = Buffer.create 512 and materials = Buffer.create 512 in
+  let nodes = Buffer.create 512 and node_ids = Buffer.create 128 in
+  let mat_keys = ref [] and n_acc = ref 0 and n_view = ref 0 in
+  let sep buf = if Buffer.length buf > 0 then Buffer.add_char buf ',' in
+  let table off len count comp extra typ =
+    sep views;
+    Printf.bprintf views
+      "{\"buffer\":0,\"byteOffset\":%d,\"byteLength\":%d%s}"
+      off len extra;
+    sep accessors;
+    Printf.bprintf accessors
+      "{\"bufferView\":%d,\"componentType\":%s,\"count\":%d%s}"
+      !n_view comp count typ;
+    incr n_view in
+  let mesh_count = ref 0 in
+  List.iteri (fun pi (name, sh0, mat) ->
+    sep nodes;
+    Printf.bprintf nodes "{\"name\":%s" (json_escape name);
+    sep node_ids; Printf.bprintf node_ids "%d" pi;
+    let sh = weld sh0 in
+    if Array.length sh.idx = 0 then Buffer.add_char nodes '}'
+    else begin
+      Printf.bprintf nodes ",\"mesh\":%d}" !mesh_count;
+      incr mesh_count;
+      let lo = ref (v3 1e300 1e300 1e300)
+      and hi = ref (v3 (-1e300) (-1e300) (-1e300)) in
+      Array.iter (fun p ->
+        let q = yup p in lo := vmin !lo q; hi := vmax !hi q) sh.pos;
+      let off_p = Buffer.length bin in
+      Array.iter (fun p ->
+        let q = yup p in
+        push_f32 bin q.x; push_f32 bin q.y; push_f32 bin q.z) sh.pos;
+      let len_p = Buffer.length bin - off_p in
+      let off_n = Buffer.length bin in
+      Array.iter (fun p ->
+        let q = yup p in
+        push_f32 bin q.x; push_f32 bin q.y; push_f32 bin q.z) sh.nrm;
+      let len_n = Buffer.length bin - off_n in
+      let off_i = Buffer.length bin in
+      let short = Array.length sh.pos <= 65535 in
+      Array.iter (fun i ->
+        if short then push_u16 bin (min i 65535)
+        else push_u32 bin i) sh.idx;
+      let len_i = Buffer.length bin - off_i in
+      while Buffer.length bin mod 4 <> 0 do
+        Buffer.add_char bin '\000' done;
+      let has_uv = Array.length sh.uv = Array.length sh.pos
+                   && Array.length sh.uv > 0 in
+      let off_u = Buffer.length bin in
+      if has_uv then
+        Array.iter (fun t ->
+          push_f32 bin t.x; push_f32 bin (1. -. t.y)) sh.uv;
+      let len_u = Buffer.length bin - off_u in
+      table off_p len_p (Array.length sh.pos) "5126"
+        ",\"target\":34962"
+        (Printf.sprintf
+           ",\"type\":\"VEC3\",\"min\":[%s,%s,%s],\"max\":[%s,%s,%s]"
+           (fmt !lo.x) (fmt !lo.y) (fmt !lo.z)
+           (fmt !hi.x) (fmt !hi.y) (fmt !hi.z));
+      table off_n len_n (Array.length sh.nrm) "5126"
+        ",\"target\":34962" ",\"type\":\"VEC3\"";
+      table off_i len_i (Array.length sh.idx)
+        (if short then "5123" else "5125") ",\"target\":34963"
+        ",\"type\":\"SCALAR\"";
+      if has_uv then
+        table off_u len_u (Array.length sh.uv)
+          "5126,\"type\":\"VEC2\"" ",\"target\":34962" "";
+      let mat_i =
+        let rec find i = function
+          | [] -> None
+          | k :: _ when k = mat -> Some i
+          | _ :: tl -> find (i + 1) tl in
+        match find 0 (List.rev !mat_keys) with
+        | Some i -> i
+        | None ->
+          sep materials; Buffer.add_string materials mat;
+          mat_keys := mat :: !mat_keys;
+          List.length !mat_keys - 1 in
+      sep meshes;
+      Printf.bprintf meshes
+        "{\"name\":%s,\"primitives\":[{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d%s},\"indices\":%d,\"material\":%d}]}"
+        (json_escape name) !n_acc (!n_acc + 1)
+        (if has_uv
+         then Printf.sprintf ",\"TEXCOORD_0\":%d" (!n_acc + 3) else "")
+        (!n_acc + 2) mat_i;
+      n_acc := !n_acc + 3 + (if has_uv then 1 else 0)
+    end) entries;
+  (* pictures after geometry, as upstream pictures() *)
+  let images = Buffer.create 256 and textures = Buffer.create 128 in
+  List.iteri (fun i id ->
+    while Buffer.length bin mod 4 <> 0 do
+      Buffer.add_char bin '\000' done;
+    let at = Buffer.length bin in
+    Buffer.add_string bin (merged_png id);
+    sep views;
+    Printf.bprintf views
+      "{\"buffer\":0,\"byteOffset\":%d,\"byteLength\":%d}"
+      at (Buffer.length bin - at);
+    sep images;
+    Printf.bprintf images
+      "{\"mimeType\":\"image/png\",\"bufferView\":%d}" !n_view;
+    incr n_view;
+    sep textures;
+    Printf.bprintf textures "{\"source\":%d}" i) pics;
+  let bin_s = Buffer.contents bin in
+  let ext_used =
+    (if !light > 0. && !light <> 1.
+     then ["KHR_materials_emissive_strength"] else [])
+    @ (if !coat > 0. then ["KHR_materials_clearcoat"] else [])
+    @ List.filter (fun e ->
+        List.exists (fun (_, _, mat) ->
+          let rec has i =
+            i + String.length e <= String.length mat
+            && (String.sub mat i (String.length e) = e || has (i+1)) in
+          has 0) entries)
+        ["KHR_materials_transmission"; "KHR_materials_ior";
+         "KHR_materials_sheen"] in
+  let json = Buffer.create 2048 in
+  Buffer.add_string json
+    "{\"asset\":{\"version\":\"2.0\",\"generator\":\"bob\"},";
+  if ext_used <> [] then
+    Printf.bprintf json "\"extensionsUsed\":[%s],"
+      (String.concat "," (List.map json_escape ext_used));
+  Buffer.add_string json "\"scene\":0,\"scenes\":[{";
+  if Buffer.length node_ids > 0 then
+    Printf.bprintf json "\"nodes\":[%s]" (Buffer.contents node_ids);
+  Buffer.add_string json "}]";
+  if Buffer.length nodes > 0 then
+    Printf.bprintf json ",\"nodes\":[%s]" (Buffer.contents nodes);
+  if Buffer.length meshes > 0 then
+    Printf.bprintf json
+      ",\"meshes\":[%s],\"materials\":[%s],\"accessors\":[%s],\"bufferViews\":[%s]"
+      (Buffer.contents meshes) (Buffer.contents materials)
+      (Buffer.contents accessors) (Buffer.contents views);
+  if pics <> [] then
+    Printf.bprintf json ",\"images\":[%s],\"textures\":[%s]"
+      (Buffer.contents images) (Buffer.contents textures);
+  if String.length bin_s > 0 then
+    Printf.bprintf json ",\"buffers\":[{\"byteLength\":%d}]"
+      (String.length bin_s);
+  Buffer.add_char json '}';
+  let json_s = Buffer.contents json in
+  let pad4 s ch =
+    let r = String.length s mod 4 in
+    if r = 0 then s else s ^ String.make (4 - r) ch in
+  let json_s = pad4 json_s ' ' and bin_s = pad4 bin_s '\000' in
+  let out = Buffer.create (String.length json_s + String.length bin_s + 28) in
+  Buffer.add_string out "glTF";
+  push_u32 out 2;
+  push_u32 out (12 + 8 + String.length json_s
+                + (if bin_s = "" then 0 else 8 + String.length bin_s));
+  push_u32 out (String.length json_s);
+  Buffer.add_string out "JSON";
+  Buffer.add_string out json_s;
+  if bin_s <> "" then begin
+    push_u32 out (String.length bin_s);
+    Buffer.add_string out "BIN\000";
+    Buffer.add_string out bin_s
+  end;
+  ignore has_merged;
+  (Buffer.contents out, List.rev !told)
+
 (* ---- glTF animation channels: upstream export.rt curve() ----
 
    Verbatim copy of the key reduction in upstream curve()

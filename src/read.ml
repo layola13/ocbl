@@ -18,6 +18,11 @@ type part = {
      mesh.faces, v up (glTF v flipped on load); [] none *)
   uv : (float * float) list list;
   color : v3;
+  (* upstream 1.3.3 COLOR_0 shades: 2..64 colour splits of
+     this part for load(parts=true), name_colorN in order;
+     [] when one colour, more than 64, or no vertex colours.
+     Each shade's color is material colour * its colour. *)
+  shades : part list;
   alpha : float;
   metallic : float;
   roughness : float;
@@ -108,7 +113,8 @@ let add_part (a : acc) p =
   end
 
 let plain_part name mesh =
-  { name; mesh; uv = []; color = v3 0.8 0.8 0.8; alpha = 1.;
+  { name; mesh; uv = []; color = v3 0.8 0.8 0.8; shades = [];
+    alpha = 1.;
     metallic = 0.; roughness = 0.5; emissive = zero }
 
 let mesh_of (loaded : loaded) name =
@@ -278,7 +284,8 @@ let keys =
      "roughnessFactor"; "emissiveStrength"; "transmissionFactor";
      "ior"; "clearcoatFactor"; "POSITION"; "indices"; "mode";
      "translation"; "rotation"; "scale"; "matrix"; "primitives";
-     "material"; "scene"; "mesh"; "attributes"; "children" |]
+     "material"; "scene"; "mesh"; "attributes"; "children";
+     "TEXCOORD_0"; "COLOR_0"; "type" |]
 
 let key_index w =
   let rec go i = if i >= Array.length keys then -1
@@ -507,7 +514,11 @@ let gltf j files bin (a : acc) =
     let size = if t >= 0 && t < 8 then sizes.(t) else 1 in
     let count = whole acc_o "count" in
     let step0 = whole view "byteStride" in
-    let step = if step0 = 0 then size * n else step0 in
+    (* upstream 1.3.3: a colour may have an alpha, stepped over *)
+    let width =
+      if json_text j (json_get j acc_o (key_index "type")) = "VEC4"
+      then 4 else n in
+    let step = if step0 = 0 then size * width else step0 in
     let start = whole view "byteOffset" + whole acc_o "byteOffset" in
     let normalized =
       json_text j (json_get j acc_o (key_index "normalized")) = "true" in
@@ -517,7 +528,7 @@ let gltf j files bin (a : acc) =
                       lsr (1 - (t land 1)))
       else 1. in
     if t > 6 || t < 0 || count > String.length data
-       || start + step * max 0 (count - 1) + size * n
+       || start + step * max 0 (count - 1) + size * width
           > String.length data
     then []
     else
@@ -561,6 +572,10 @@ let gltf j files bin (a : acc) =
       (json_int j (json_get j prim (key_index "attributes"))
          (key_index "TEXCOORD_0")) 2 in
     let tex = Array.of_list tex in
+    (* upstream 1.3.3: vertex colours COLOR_0 *)
+    let colors = Array.of_list (values
+      (json_int j (json_get j prim (key_index "attributes"))
+         (key_index "COLOR_0")) 3) in
     let have_tex = Array.length tex = Array.length verts
                    && Array.length tex > 0 in
     let faces = ref [] and uvs = ref [] in
@@ -582,7 +597,9 @@ let gltf j files bin (a : acc) =
     done;
     ({ Mesh.verts; faces = List.rev !faces },
      Array.length verts > 0 && Array.length ids > 0,
-     if have_tex then List.rev !uvs else []) in
+     (if have_tex then List.rev !uvs else []),
+     (if Array.length colors = Array.length verts
+      then colors else [||])) in
   let place o =
     let t, _ = json_nums j o (key_index "translation") 0. in
     let qv, qw = json_nums j o (key_index "rotation") 0. in
@@ -602,16 +619,93 @@ let gltf j files bin (a : acc) =
       end
     done;
     m in
+  (* upstream 1.3.3 read::shading: area-weighted mean of the
+     clamped triangle-average vertex colours; triangles split
+     into 2..64 colours (255 steps in sqrt light) become
+     shades, more or one colour leaves none. Shade meshes
+     are triangle soup in part coordinates, uv corners kept. *)
+  let shading name colors (m : Mesh.mesh) uv base =
+    let clamp01 x =
+      if not (Float.is_finite x) then 0.
+      else max 0. (min 1. x) in
+    let level x =
+      let v = sqrt (max 0. x) *. 255. +. 0.5 in
+      if not (Float.is_finite v) || v <= 0. then 0
+      else if v >= 255. then 255 else int_of_float v in
+    let sum = ref zero and area = ref 0. in
+    let groups = ref [] in
+    List.iteri (fun fi f ->
+      match f with
+      | [i0; i1; i2] ->
+        let at arr i =
+          if i >= 0 && i < Array.length arr then arr.(i) else zero in
+        let v0 = at colors i0 and v1 = at colors i1
+        and v2 = at colors i2 in
+        let v = v3 (clamp01 ((v0.x +. v1.x +. v2.x) /. 3.))
+                   (clamp01 ((v0.y +. v1.y +. v2.y) /. 3.))
+                   (clamp01 ((v0.z +. v1.z +. v2.z) /. 3.)) in
+        let p0 = at m.Mesh.verts i0 and p1 = at m.Mesh.verts i1
+        and p2 = at m.Mesh.verts i2 in
+        let size = max (len (cross (sub p1 p0) (sub p2 p0))) 1e-300 in
+        sum := add !sum (mul v size);
+        area := !area +. size;
+        let key = (level v.x, level v.y, level v.z) in
+        let fuv = match List.nth_opt uv fi with
+          | Some u -> u | None -> [] in
+        (match List.find_opt (fun (k, _, _, _) -> k = key) !groups with
+         | Some _ ->
+           groups := List.map (fun (k, c, tris, uvs) ->
+             if k = key
+             then (k, c, (p0, p1, p2) :: tris,
+                   if fuv = [] then uvs else fuv :: uvs)
+             else (k, c, tris, uvs)) !groups
+         | None ->
+           groups := !groups @ [(key, v, [(p0, p1, p2)],
+                                 if fuv = [] then [] else [fuv])])
+      | _ -> ()) m.Mesh.faces;
+    let mean = if !area > 0. then mul !sum (1. /. !area) else zero in
+    let shades =
+      if List.length !groups < 2 || List.length !groups > 64
+      then []
+      else List.mapi (fun gi (_, v, tris, uvs) ->
+        let tris = List.rev tris in
+        let verts = Array.of_list
+          (List.concat_map (fun (a, b, c) -> [a; b; c]) tris) in
+        let faces = List.mapi (fun ti _ ->
+          [ti * 3; ti * 3 + 1; ti * 3 + 2]) tris in
+        { (plain_part (Printf.sprintf "%s_color%d" name (gi + 1))
+             { Mesh.verts; faces }) with
+          uv = List.rev uvs;
+          color = v3 (base.x *. v.x) (base.y *. v.y) (base.z *. v.z) })
+        !groups in
+    (mean, shades) in
   let mesh_parts k name at =
     let name = if name = "" then json_name j k (key_index "name")
                else name in
     List.iter (fun prim ->
       if not a.bad then begin
-        let m, ok, uv = primitive prim at in
+        let m, ok, uv, colors = primitive prim at in
         a.bad <- a.bad || not ok;
         if not a.bad then begin
           let mk = item 4 (json_int j prim (key_index "material")) in
-          add_part a (material mk { (plain_part name m) with uv })
+          let p = material mk { (plain_part name m) with uv } in
+          let p =
+            if Array.length colors = 0 || m.Mesh.faces = [] then p
+            else begin
+              (* colours are times the material colour, white
+                 without one (upstream) *)
+              let base = if mk = no then v3 1. 1. 1. else p.color in
+              let (mean, shades) = shading name colors m uv base in
+              { p with
+                color = v3 (base.x *. mean.x) (base.y *. mean.y)
+                           (base.z *. mean.z);
+                shades = List.map (fun sh ->
+                  { sh with alpha = p.alpha;
+                            metallic = p.metallic;
+                            roughness = p.roughness;
+                            emissive = p.emissive }) shades }
+            end in
+          add_part a p
         end
       end) (json_list j k (key_index "primitives")) in
   let scene = item 5 (int_of_float (json_real j 0 (key_index "scene") 0.)) in

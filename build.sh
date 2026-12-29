@@ -347,19 +347,19 @@ int main(int argc, char **argv) {
   clock_gettime(CLOCK_MONOTONIC, &bob_t0);
   if (argc == 1) {
     emit("bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\n"
-         "bob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\n"
+         "bob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--merge] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\n"
          "bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
          "");
     return 0;
   }
   if (!strcmp(argv[1], "version") || !strcmp(argv[1], "--version")) {
-    emit("bob 1.3.2\n"
+    emit("bob 1.3.3\n"
          "https://github.com/Bndrwe/bob\n");
     return 0;
   }
   if (!strcmp(argv[1], "--help") || !strcmp(argv[1], "help")) {
     emit("bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\n"
-         "bob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\n"
+         "bob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--merge] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\n"
          "bob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
          "");
     return 0;

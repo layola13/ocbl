@@ -754,10 +754,11 @@ let decode_hdr data =
       let count = ref 0 in
       let bad = ref false in
       while !count < w * h && not !bad do
-        if !i > len then bad := true
+        if !i + 4 > len then bad := true
         else begin
           let j = ref 0 in
-          if g !i <> 2 || g (!i+1) <> 2 || g (!i+2) > 127 then begin
+          if g !i <> 2 || g (!i+1) <> 2 || g (!i+2) > 127
+             || (g (!i+2) lsl 8 lor g (!i+3)) <> w then begin
             let x = ref 0 in
             while !x < w && not !bad do
               if !i + 4 > len
@@ -772,16 +773,27 @@ let decode_hdr data =
             done;
             j := Array.length sl
           end else i := !i + 4;
-          while !j < Array.length sl && !i <= len do
-            let c = g !i in incr i;
-            let run = c > 128 in
-            let n = ref (if run then c - 128 else c) in
-            while !n > 0 && !j < Array.length sl do
-              sl.(!j) <- g !i;
-              if not run then incr i;
-              incr j; decr n
-            done;
-            if run then incr i
+          while !j < Array.length sl && not !bad do
+            if !i >= len then bad := true
+            else begin
+              let c = g !i in incr i;
+              let run = c > 128 in
+              let n = if run then c - 128 else c in
+              (* upstream 1.3.3: a packet fits in one channel;
+                 code 128 is a literal of 128 bytes *)
+              if n = 0 || !j mod w + n > w
+                 || !i + (if run then 1 else n) > len
+              then bad := true
+              else begin
+                let left = ref n in
+                while !left > 0 do
+                  sl.(!j) <- g !i;
+                  if not run then incr i;
+                  incr j; decr left
+                done;
+                if run then incr i
+              end
+            end
           done;
           for x = 0 to w - 1 do
             let e = sl.(w * 3 + x) in
@@ -7487,8 +7499,13 @@ and call name (args, kwargs) : value =
         let k = Export.unit_mm from /. Export.unit_mm to_ in
         (* scene.parts is newest-first; insert in reverse so
            report order is file order, as upstream *)
+        (* upstream 1.3.3: a part split by vertex colours
+           enters as its name_colorN shades instead *)
+        let expanded = List.concat_map (fun (rp : Read.part) ->
+          if rp.Read.shades = [] then [rp] else rp.Read.shades)
+          loaded.Read.parts in
         List.iteri (fun ri (rp : Read.part) ->
-          let pi = List.length loaded.Read.parts - 1 - ri in
+          let pi = List.length expanded - 1 - ri in
           let m = Mesh.cleanup (turn rp.Read.mesh) in
           let m = if k = 1. then m else
             { m with Mesh.verts = Array.map (fun q ->
@@ -7511,7 +7528,7 @@ and call name (args, kwargs) : value =
                 :: scene.parts;
               Hashtbl.replace parts_name_set rp.Read.name ();
               scene.placements <- None :: scene.placements
-          | _ -> ()) (List.rev loaded.Read.parts);
+          | _ -> ()) (List.rev expanded);
         scene.unit <- to_;
         VNone
       end else begin
@@ -15087,6 +15104,68 @@ let export_mesh path fmt =
   let oc = open_out_bin path in
   output_string oc data; close_out oc;
   tri_count
+
+(* upstream 1.3.3 --merge: scene GLB as one mesh with one
+   material (Export.glb_merged, merge.rt). Eligibility in
+   upstream order: fur (own or the coat part after it),
+   moving (bound skin here), see-through, sheen, textured.
+   Returns the warning naming parts left on their own, ""
+   when none. Lights/camera/animation nodes are not in
+   this writer (residual vs export_glb_anim). *)
+let export_glb_merged path =
+  let mesh_of_part p =
+    match p.mesh with
+    | Some m -> m
+    | None ->
+        let tris = part_tris p in
+        let verts = Hashtbl.create 8192 in
+        let vlist = ref [] in
+        let vid (x,y,z) =
+          match Hashtbl.find_opt verts (x,y,z) with
+          | Some i -> i
+          | None ->
+              let i = Hashtbl.length verts in
+              Hashtbl.replace verts (x,y,z) i;
+              vlist := Math.v3 x y z :: !vlist; i in
+        let faces = List.map (fun (a,b,c) -> [vid a; vid b; vid c]) tris in
+        { Mesh.verts = Array.of_list (List.rev !vlist); faces } in
+  let named =
+    let live = List.filter (fun (name, _) ->
+      not (String.length name > 0 && name.[0] = '_')) scene.parts in
+    if live = [] then scene.parts else live in
+  let arr = Array.of_list named in
+  let furry i =
+    i < Array.length arr
+    && (let (_, p) = arr.(i) in p.fur <> None || p.coat) in
+  let parts = List.mapi (fun i (name, p) ->
+    let why =
+      if furry i || furry (i + 1) then "fur"
+      else if p.skin <> [] || p.skin_bind <> None then "moving"
+      else if p.alpha < 1. || p.transmission > 0. then "see-through"
+      else if p.sheen > 0. then "sheen"
+      else if List.exists (fun t -> t <> None) p.tex_paths
+      then "textured"
+      else "" in
+    let (r,g,b) = p.color in
+    let (er,eg,eb) = p.emissive in
+    (name, mesh_of_part p,
+     { Export.name = p.mat_name; color = Math.v3 r g b;
+       alpha = p.alpha; metallic = p.metal; roughness = p.rough;
+       emissive = Math.v3 er eg eb;
+       emission_strength = p.emit_str;
+       transmission = p.transmission; ior = p.ior;
+       clearcoat = p.clearcoat; sheen = p.sheen;
+       shader = p.shader;
+       color2 = (let (r2,g2,b2) = p.color2 in Math.v3 r2 g2 b2);
+       shader_scale = p.shader_scale },
+     why)) named in
+  let (data, told) = Export.glb_merged parts in
+  let oc = open_out_bin path in
+  output_string oc data; close_out oc;
+  if told = [] then ""
+  else "--merge left these parts on their own: "
+       ^ String.concat ", "
+           (List.map (fun (n, w) -> n ^ " (" ^ w ^ ")") told)
 
 (* GLB with animation clips: per-part mesh at frame 0, node
    translation keyframes from part centroid motion sampled by

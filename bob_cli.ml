@@ -547,6 +547,11 @@ let run_job (o : Cli.opts) (job : Cli.job) =
                       (List.exists
                          (fun o -> ends_with_ci o ".glb")
                          job.Cli.outs))
+       else if fmt = "glb" && o.Cli.merge
+       then begin
+         let w = Blender_common.export_glb_merged out in
+         if w <> "" then warnings := !warnings @ [w]
+       end
        else if fmt = "glb"
        then ignore (Blender_common.export_glb_anim out src)
        else ignore (Blender_common.export_mesh out fmt)
@@ -873,13 +878,15 @@ let scale_mesh (m : Mesh.mesh) s =
 
 let run_convert rest =
   (* convert IN OUT... [--from U] [--to U], plus eval options. *)
-  let from = ref "" and to_ = ref "" in
+  let from = ref "" and to_ = ref "" and merge = ref false in
   let positional = ref [] in
   let rec go = function
     | [] -> ()
     | "--from" :: v :: r -> from := v; go r
     | "--to" :: v :: r -> to_ := v; go r
     | "--json" :: r -> go r
+    | "--merge" :: r -> merge := true; go r
+    | "--scene" :: r -> go r
     | a :: r -> positional := !positional @ [a]; go r in
   go rest;
   match !positional with
@@ -956,7 +963,11 @@ let run_convert rest =
                                  out "" []
                                  (fun _ _ -> Error "--shape")
                                  false)
-                     else
+                     else if !merge then begin
+                       let w = Blender_common.export_glb_merged out in
+                       if w <> "" then
+                         Printf.eprintf "warning: %s\n%!" w
+                     end else
                        ignore (Blender_common.export_glb_anim
                                  out "")
                    end else
@@ -1136,10 +1147,10 @@ let () =
      Blender_common.ensure_stack ());
   match args with
   | "version" :: _ | "--version" :: _ ->
-      print_endline "bob 1.3.2";
+      print_endline "bob 1.3.3";
       print_endline "https://github.com/Bndrwe/bob"
   | "--help" :: _ | "help" :: _ | [] ->
-      print_string "bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\nbob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\nbob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob gate --spec ref.txt [--ref ref.ppm] [--stage all] [--overlay out.ppm] model.pipe   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
+      print_string "bob: 3D modeling and path tracing from a script; `bob spec` gives the language.\nbob eval [--json|--full] [--strict|--no-strict] [--out f.TYPE]... [--draw f.svg] [--format TYPE] [--render f.png|.gif|.y4m] [--fast] [--wire[=wire|overlay|solid]|--overlay|--xray] [--wire-step N] [--res 140|240|360|480|640|720|1080|1280] [--preview] [--scene] [--merge] [--spp N] [--size WxH] [--frames N] [--fps F] [--set name=value]... [script|-]\nbob eval [options] [--out-dir DIR] [--ext TYPE|png]... [--variant \"a=1;b=2\"]... a.pipe b.pipe ...   bob render --out f.png|.gif|.y4m [options] script   bob gate --spec ref.txt [--ref ref.ppm] [--stage all] [--overlay out.ppm] model.pipe   bob inspect [--json] FILE   bob convert IN OUT... [--from U] [--to U]   bob spec [topic]   bob version   TYPE: glb|stl|obj|3mf|step|usdz|usda|ply|off|amf|dae|x3d|wrl|svg\n"
   | "spec" :: rest ->
       let topic = match rest with t :: _ -> t | [] -> "" in
       let out = spec_of_topic topic in
