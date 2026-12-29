@@ -5655,177 +5655,12 @@ and section_of_part (p : part) z =
     done;
     (abs_float (!area *. 0.5), !loops)
 and gap_fast (a : Mesh.mesh) (b : Mesh.mesh) =
-  (* upstream gauge gap(): -1e-6 where the parts share room, else the
-     least surface distance. Same result as Gauge.gap without a boolean
-     intersect per call: containment/crossing tests for overlap, then
-     vertex-tri + edge-edge distance with bbox pruning. *)
-  let tris (m : Mesh.mesh) =
-    let acc = ref [] in
-    List.iter (fun f -> match f with
-      | i0 :: rest ->
-          let rec fan = function
-            | i1 :: (i2 :: _ as tl) ->
-                acc := (m.Mesh.verts.(i0), m.Mesh.verts.(i1),
-                        m.Mesh.verts.(i2)) :: !acc; fan tl
-            | _ -> () in
-          fan rest
-      | [] -> ()) m.Mesh.faces;
-    Array.of_list !acc in
-  let ta = tris a and tb = tris b in
-  let open Math in
-  let tbbox (p,q,r) =
-    (v3 (min p.x (min q.x r.x)) (min p.y (min q.y r.y))
-        (min p.z (min q.z r.z)),
-     v3 (max p.x (max q.x r.x)) (max p.y (max q.y r.y))
-        (max p.z (max q.z r.z))) in
-  let ba = Array.map tbbox ta and bb = Array.map tbbox tb in
-  let box_dist (l1,h1) (l2,h2) =
-    let d u v w = max 0. (max (u -. w) (v -. w)) in
-    let dx = max 0. (max (l1.x -. h2.x) (l2.x -. h1.x)) in
-    let dy = max 0. (max (l1.y -. h2.y) (l2.y -. h1.y)) in
-    let dz = max 0. (max (l1.z -. h2.z) (l2.z -. h1.z)) in
-    ignore d; sqrt (dx*.dx +. dy*.dy +. dz*.dz) in
-  let pt_box_dist p (l,h) =
-    let dx = max 0. (max (l.x -. p.x) (p.x -. h.x)) in
-    let dy = max 0. (max (l.y -. p.y) (p.y -. h.y)) in
-    let dz = max 0. (max (l.z -. p.z) (p.z -. h.z)) in
-    sqrt (dx*.dx +. dy*.dy +. dz*.dz) in
-  let best = ref 1e300 in
-  let verts_pass (m : Mesh.mesh) tt bt =
-    Array.iter (fun v ->
-      Array.iteri (fun i (x,y,z) ->
-        if pt_box_dist v bt.(i) < !best then
-          best := min !best (Gauge.point_tri_dist v x y z)) tt)
-      m.Mesh.verts in
-  verts_pass a tb bb;
-  verts_pass b ta ba;
-  Array.iteri (fun i t ->
-    Array.iteri (fun j u ->
-      if box_dist ba.(i) bb.(j) < !best then
-        best := min !best (Gauge.rims t u)) tb) ta;
-  (* overlap: a vertex strictly inside the other, or an edge properly
-     crossing a face *)
-  let inside p tt =
-    (* ray parity in several directions; a ray through an edge or vertex
-       can miscount, so require every direction to agree odd *)
-    let inside_dir dir =
-      let count = ref 0 in
-      Array.iter (fun (x,y,z) ->
-        let e1 = sub y x and e2 = sub z x in
-        let pv = cross dir e2 in
-        let det = dot e1 pv in
-        if abs_float det > 1e-12 then begin
-          let inv = 1. /. det in
-          let tv = sub p x in
-          let u = dot tv pv *. inv in
-          if u >= 0. && u <= 1. then begin
-            let qv = cross tv e1 in
-            let v = dot dir qv *. inv in
-            if v >= 0. && u +. v <= 1. then begin
-              let t = dot e2 qv *. inv in
-              if t > 1e-9 then incr count
-            end
-          end
-        end) tt;
-      !count mod 2 = 1 in
-    let dirs =
-      [v3 1. 0.31 0.17; v3 0.23 1. 0.41; v3 0.53 0.19 1.;
-       v3 1. 0.77 0.33; v3 (-0.41) 0.29 1.] in
-    let odd = List.length (List.filter inside_dir dirs) in
-    odd * 2 > List.length dirs in
-  let vertex_inside (m : Mesh.mesh) tt bt =
-    (* With best > 0 overlap can only be containment, so one vertex off
-       the other surface decides; partial overlap crosses (best = 0) and
-       is caught by edges_cross below. *)
-    let nv = Array.length m.Mesh.verts in
-    let stride = max 1 (nv / 512) in
-    let found = ref false in
-    let i = ref 0 in
-    while not !found && !i < nv do
-      let v = m.Mesh.verts.(!i) in
-      let dmin = ref 1e300 in
-      Array.iteri (fun j (x,y,z) ->
-        if pt_box_dist v bt.(j) < !dmin then
-          dmin := min !dmin (Gauge.point_tri_dist v x y z)) tt;
-      if !dmin > 1e-7 && inside v tt then found := true;
-      i := !i + stride
-    done;
-    !found in
-  let seg_cross p q (x,y,z) =
-    let dir = sub q p in
-    let e1 = sub y x and e2 = sub z x in
-    let pv = cross dir e2 in
-    let det = dot e1 pv in
-    if abs_float det < 1e-12 then false
-    else begin
-      let inv = 1. /. det in
-      let tv = sub p x in
-      let u = dot tv pv *. inv in
-      if u < 1e-9 || u > 1. -. 1e-9 then false
-      else begin
-        let qv = cross tv e1 in
-        let v = dot dir qv *. inv in
-        if v < 1e-9 || u +. v > 1. -. 1e-9 then false
-        else begin
-          let t = dot e2 qv *. inv in
-          t > 1e-7 && t < 1. -. 1e-7
-        end
-      end
-    end in
-  let edges_cross (m : Mesh.mesh) tt bt =
-    let found = ref false in
-    List.iter (fun f ->
-      let idx = Array.of_list f in
-      let n = Array.length idx in
-      for i = 0 to n - 1 do
-        if not !found then begin
-          let p = m.Mesh.verts.(idx.(i)) in
-          let q = m.Mesh.verts.(idx.((i+1) mod n)) in
-          let eb = tbbox (p,q,p) in
-          Array.iteri (fun j t ->
-            if not !found && box_dist eb bt.(j) < 1e-9
-               && seg_cross p q t then found := true) tt
-        end
-      done) m.Mesh.faces;
-    !found in
-  let samples_inside (m : Mesh.mesh) tm tt bt =
-    (* surface points of m strictly inside the other solid mean
-       shared room even when no vertex is inside and no edge
-       properly crosses a face (face-aligned boxes, rotated
-       boxes whose edges pierce faces): sample the centroid and
-       triangle centroids pulled a quarter toward it *)
-    let n = Array.length m.Mesh.verts in
-    if n = 0 then false
-    else begin
-      let cen = Array.fold_left (fun acc v -> add acc v) zero
-                  m.Mesh.verts in
-      let cen = mul cen (1. /. float_of_int n) in
-      let stride = max 1 (Array.length tm / 128) in
-      let pts = ref [cen] in
-      Array.iteri (fun i (x,y,z) ->
-        if i mod stride = 0 then begin
-          let c = mul (add x (add y z)) (1. /. 3.) in
-          pts := add c (mul (sub cen c) 0.25) :: !pts
-        end) tm;
-      List.exists (fun p ->
-        let dmin = ref 1e300 in
-        Array.iteri (fun j (x,y,z) ->
-          if pt_box_dist p bt.(j) < !dmin then
-            dmin := min !dmin (Gauge.point_tri_dist p x y z)) tt;
-        !dmin > 1e-7 && inside p tt) !pts
-    end in
-  let (alo, ahi) = Mesh.bbox a and (blo, bhi) = Mesh.bbox b in
-  let boxes_meet =
-    alo.x <= bhi.x && blo.x <= ahi.x
-    && alo.y <= bhi.y && blo.y <= ahi.y
-    && alo.z <= bhi.z && blo.z <= ahi.z in
-  if vertex_inside a tb bb || vertex_inside b ta ba
-     || (boxes_meet && (edges_cross a tb bb || edges_cross b ta ba))
-     || (boxes_meet
-         && (samples_inside a ta tb bb
-             || samples_inside b tb ta ba))
-  then -1e-6
-  else !best
+  (* upstream gauge.rt gap(): -1e-6 where the parts share
+     room (boolean intersect volume), else the least surface
+     distance.  A heuristic containment test false-positives
+     on concave parts: a pin inside its clearance hole read
+     as overlap (examples/sketch_hinge). *)
+  Gauge.gap a b
 and gap_on_way_fast (a : Mesh.mesh) (b : Mesh.mesh) end_ steps more to_ =
   let more = if end_ < 0. then -.more else more in
   let best = ref (1e300, 0.) in
@@ -9410,9 +9245,19 @@ and call name (args, kwargs) : value =
              (pos_str !call_at) (Num.f64_to_string x))
        | _ -> ());
       (match kw kwargs "size" VNone with
-       | VVec (w,h,_) -> scene.render_size <- (int_of_float w, int_of_float h);
+       | VVec (w,h,_) ->
+           (* upstream to_usize saturates; a huge size then
+              fails the prepare check, not the allocator *)
+           let sat x =
+             if not (Float.is_finite x) || x > 1e9 then 1000000001
+             else if x < 0. then 0 else int_of_float x in
+           scene.render_size <- (sat w, sat h);
            scene.size_set <- true
-       | VNum w -> scene.render_size <- (int_of_float w, int_of_float w);
+       | VNum w ->
+           let sat x =
+             if not (Float.is_finite x) || x > 1e9 then 1000000001
+             else if x < 0. then 0 else int_of_float x in
+           scene.render_size <- (sat w, sat w);
            scene.size_set <- true
        | _ -> ());
       (match kw kwargs "res" VNone with
@@ -18693,6 +18538,7 @@ let ensure_stack () =
 
 let eval_script ?render_to ?(render_tos = []) ?export_to
     ?(cli_frames = 0) ?(cli_fps = 0) ?(scene_all = false)
+    ?(cli_preview = false) ?(cli_size = (0, 0)) ?(cli_spp = 0)
     ?(strict = true) ?on_frame script =
   ensure_stack ();
   render_all := scene_all;
@@ -18710,6 +18556,18 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
     env_set "frames" (VNum (float_of_int cli_frames));
   if cli_fps > 0 then
     env_set "fps" (VNum (float_of_int cli_fps));
+  (* upstream cli.rt eval_at, after the script runs: the
+     command line size wins; else --preview scales the
+     script size to 400 wide at its aspect, spp capped at
+     8 unless --spp was given *)
+  let apply_cli_render () =
+    if fst cli_size > 0 then scene.render_size <- cli_size
+    else if cli_preview && fst scene.render_size > 400 then begin
+      let (w, h) = scene.render_size in
+      scene.render_size <- (400, max 1 (h * 400 / w))
+    end;
+    if cli_spp > 0 then scene.spp <- cli_spp
+    else if cli_preview then scene.spp <- min scene.spp 8 in
   let t0 = Unix.gettimeofday () in
   (try run_script script
    with Failure msg ->
@@ -18752,6 +18610,7 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
      warnings, log, used/last and the export selection are
      frame 0's, only the render statistics are the last
      frame's (upstream eval_with) *)
+  apply_cli_render ();
   let snap = (scene.parts, scene.warn, scene.log, scene.used,
               scene.last, scene.clips, scene.frames, scene.fps,
               scene.groups, scene.unit, scene.rlights,
@@ -18781,6 +18640,15 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
     match paths with
     | [] -> None
     | first :: _ ->
+        (* upstream cli.rt prepare_frame: refuse a picture too
+           big to hold, with upstream's words *)
+        let (rw, rh) = scene.render_size in
+        if Int64.mul (Int64.of_int rw) (Int64.of_int rh)
+             > 33554432L then
+          failwith
+            "render: size is at most 8192x4096 pixels in all";
+        if scene.spp > 65536 then
+          failwith "render: spp is at most 65536";
         (* upstream cli.rt eval_with + render_frame/write_frame:
            n frames, held film bbox sampled over the film,
            shutter moments per frame (script re-run per moment,
@@ -18804,6 +18672,12 @@ let eval_script ?render_to ?(render_tos = []) ?export_to
                else msg in
              failwith (Printf.sprintf "frame %d: %s"
                          (int_of_float at) msg));
+          apply_cli_render ();
+          let (rw, rh) = scene.render_size in
+          if Int64.mul (Int64.of_int rw) (Int64.of_int rh)
+               > 33554432L then
+            failwith
+              "render: size is at most 8192x4096 pixels in all";
           scene.gain <- gain in
         (* upstream Held: filled by the prescan or the first
            rendered frame; a film may then have empty frames,

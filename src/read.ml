@@ -1452,8 +1452,35 @@ let load_bytes ?(path = "") data =
       add_part a (plain_part "part" m)
     | _ -> obj data a
   end;
-  { path; parts = List.rev a.parts; unit = a.unit;
-    bad = a.bad; why = a.why }
+  (* upstream cli.rt load_file: a file of one mesh (stl, obj,
+     ply, off) has it by the name of the file -- OBJ o/g
+     groups are not parts, the whole file is one part named
+     by its stem *)
+  let single =
+    List.exists ends [".stl"; ".obj"; ".ply"; ".off"]
+    || not (ends ".3mf" || ends ".glb" || ends ".gltf"
+            || starts "PK\003\004" || starts "glTF") in
+  let parts = List.rev a.parts in
+  let parts =
+    if not single || parts = [] then parts
+    else begin
+      let stem =
+        let b = Filename.basename path in
+        match String.rindex_opt b '.' with
+        | Some i when i > 0 -> String.sub b 0 i
+        | _ -> if b = "" then "part" else b in
+      let mesh = List.fold_left (fun acc (p : part) ->
+        Mesh.append acc p.mesh) Mesh.empty parts in
+      let uv =
+        if List.exists (fun (p : part) -> p.uv <> []) parts
+        then List.concat_map (fun (p : part) ->
+          if p.uv <> [] then p.uv
+          else List.map (fun _ -> []) p.mesh.Mesh.faces) parts
+        else [] in
+      [ { (List.hd parts) with name = stem; mesh; uv;
+          shades = [] } ]
+    end in
+  { path; parts; unit = a.unit; bad = a.bad; why = a.why }
 
 let load_file path =
   let ic = open_in_bin path in

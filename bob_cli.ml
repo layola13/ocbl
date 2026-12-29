@@ -403,8 +403,10 @@ let run_job (o : Cli.opts) (job : Cli.job) =
   | Ok src ->
   (* CLI render settings win over the script's own render(). *)
   let render_args = ref [] in
-  if o.Cli.preview then
-    render_args := "size=(400,400)" :: "spp=8" :: !render_args;
+  (* --preview is applied after eval (upstream cli.rt
+     eval_at), not as an appended render(): --size wins,
+     else the script size scales to 400 wide at its aspect
+     and spp is capped at 8. *)
   if o.Cli.fast then
     render_args := "fast=true" :: !render_args;
   if o.Cli.wire <> "" then
@@ -447,6 +449,8 @@ let run_job (o : Cli.opts) (job : Cli.job) =
              job.Cli.renders then begin
           let (res, _) = capture_stderr (fun () ->
             Blender_common.eval_script
+              ~cli_preview:o.Cli.preview ~cli_size:o.Cli.size
+              ~cli_spp:o.Cli.spp
               ~cli_frames:o.Cli.frames ~cli_fps:o.Cli.fps
               ~scene_all:o.Cli.scene ~strict:o.Cli.strict src) in
           match res with
@@ -478,6 +482,8 @@ let run_job (o : Cli.opts) (job : Cli.job) =
   Render.reset_thread_count ();
   let (result, captured) = capture_stderr (fun () ->
     Blender_common.eval_script ~render_tos:first_renders
+      ~cli_preview:o.Cli.preview ~cli_size:o.Cli.size
+      ~cli_spp:o.Cli.spp
       ~cli_frames:o.Cli.frames ~cli_fps:o.Cli.fps
       ~scene_all:o.Cli.scene ~strict:o.Cli.strict ~on_frame src) in
   match result with
@@ -663,6 +669,8 @@ let run_job (o : Cli.opts) (job : Cli.job) =
     Render.reset_thread_count ();
     let (res, captured2) = capture_stderr (fun () ->
       Blender_common.eval_script ~render_tos:job.Cli.renders
+        ~cli_preview:o.Cli.preview ~cli_size:o.Cli.size
+        ~cli_spp:o.Cli.spp
         ~cli_frames:o.Cli.frames ~cli_fps:o.Cli.fps
         ~scene_all:o.Cli.scene ~strict:o.Cli.strict ~on_frame src) in
     match res with

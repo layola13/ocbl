@@ -62,11 +62,16 @@ Bob is MIT; copied Python/text files are verbatim upstream.
 
 ## Remaining, in dependency order
 
-1. Our-bob gaps exposed by copied tools: --preview honours
-   --size/aspect (fixes MCP preview + live render), huge
-   render size loud error with upstream text, live_preview
-   faces count, sketch_hinge clearance. (OCaml; coordinate
-   with segments C/D file ownership.)
+1. ~~Our-bob gaps exposed by copied tools~~ done segment F:
+   --preview honours --size/aspect (upstream cli.rt eval_at:
+   --size wins, else script size scales to 400 wide, spp
+   capped at 8), huge render size loud error "render: size
+   is at most 8192x4096 pixels in all" (prepare_frame),
+   live_preview faces (single-mesh formats are one part
+   named by file stem, OBJ o/g ignored), sketch_hinge
+   clearance 0.199 (gap = upstream boolean-intersect
+   volume, not a containment heuristic). test_mcp 0
+   failed; test_live 1 env-network fail + 1 skip left.
 2. Examples full 42 name list + remaining .pipe fetch +
    19 density DIFF families (needs GitHub tree API quota or
    another listing source; per-file raw fetch works).
