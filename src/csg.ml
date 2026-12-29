@@ -4114,6 +4114,208 @@ let boolean_checked (a : Mesh.mesh) (b : Mesh.mesh) op =
     end
   end
 
+let tri_pts (m : Mesh.mesh) =
+  let vs, ts = Mesh.tri_mesh m in
+  Array.of_list (List.map (fun (a, b, c) ->
+    (vs.(a), vs.(b), vs.(c))) ts)
+
+(* uniform grid over triangle boxes; oversized boxes go to a
+   always-checked list *)
+type tri_grid = {
+  tg_tris : (v3 * v3 * v3) array;
+  tg_lo : v3; tg_cell : float;
+  tg_tbl : (int * int * int, int list) Hashtbl.t;
+  tg_big : int list;
+  tg_stamp : int array; tg_cur : int ref;
+}
+
+let tri_grid_new tris =
+  let n = Array.length tris in
+  let lo = ref zero and hi = ref zero in
+  Array.iteri (fun i (a, b, c) ->
+    let tlo = vmin a (vmin b c) and thi = vmax a (vmax b c) in
+    if i = 0 then (lo := tlo; hi := thi)
+    else (lo := vmin !lo tlo; hi := vmax !hi thi)) tris;
+  let span = sub !hi !lo in
+  let extent = max span.x (max span.y span.z) in
+  let div = max 1 (min 64 (int_of_float
+    (Float.cbrt (float (max 1 n))) * 2)) in
+  let cell = if extent > 0. then extent /. float div else 1. in
+  let tbl = Hashtbl.create 1024 and big = ref [] in
+  let idx v0 v1 =
+    (int_of_float (floor ((v0 -. v1) /. cell))) in
+  Array.iteri (fun i (a, b, c) ->
+    let tlo = vmin a (vmin b c) and thi = vmax a (vmax b c) in
+    let x0 = idx tlo.x !lo.x and x1 = idx thi.x !lo.x in
+    let y0 = idx tlo.y !lo.y and y1 = idx thi.y !lo.y in
+    let z0 = idx tlo.z !lo.z and z1 = idx thi.z !lo.z in
+    if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 512
+    then big := i :: !big
+    else
+      for x = x0 to x1 do for y = y0 to y1 do for z = z0 to z1 do
+        let k = (x, y, z) in
+        Hashtbl.replace tbl k
+          (i :: (try Hashtbl.find tbl k with Not_found -> []))
+      done done done) tris;
+  { tg_tris = tris; tg_lo = !lo; tg_cell = cell; tg_tbl = tbl;
+    tg_big = !big; tg_stamp = Array.make n 0; tg_cur = ref 0 }
+
+let tri_grid_query g lo hi f =
+  incr g.tg_cur;
+  let cur = !(g.tg_cur) in
+  let visit i =
+    if g.tg_stamp.(i) <> cur then begin
+      g.tg_stamp.(i) <- cur; f i
+    end in
+  List.iter visit g.tg_big;
+  let idx v0 v1 = int_of_float (floor ((v0 -. v1) /. g.tg_cell)) in
+  let x0 = idx lo.x g.tg_lo.x and x1 = idx hi.x g.tg_lo.x in
+  let y0 = idx lo.y g.tg_lo.y and y1 = idx hi.y g.tg_lo.y in
+  let z0 = idx lo.z g.tg_lo.z and z1 = idx hi.z g.tg_lo.z in
+  if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 8192 then
+    Array.iteri (fun i _ -> visit i) g.tg_tris
+  else
+    for x = x0 to x1 do for y = y0 to y1 do for z = z0 to z1 do
+      match Hashtbl.find_opt g.tg_tbl (x, y, z) with
+      | Some lst -> List.iter visit lst
+      | None -> ()
+    done done done
+
+(* upstream pierced: a transverse crossing of a mesh edge with
+   a triangle; shared endpoints/coplanar edges are not *)
+let pierced (m : Mesh.mesh) =
+  let tris = tri_pts m in
+  let g = tri_grid_new tris in
+  let hit = ref false in
+  Array.iter (fun (a, b, c) ->
+    if not !hit then
+      List.iter (fun (p, q) ->
+        if not !hit then begin
+          let d = sub q p in
+          tri_grid_query g (vmin p q) (vmax p q) (fun id ->
+            if not !hit then begin
+              let (x, y, z) = tris.(id) in
+              let n = cross (sub y x) (sub z x) in
+              let denom = dot d n in
+              if abs_float denom > 1e-10 *. len d *. len n then begin
+                let t = dot (sub x p) n /. denom in
+                if t > 1e-9 && t < 1. -. 1e-9
+                   && Mesh.point_in_tri (add p (mul d t)) x y z n
+                then hit := true
+              end
+            end)
+        end) [ (a, b); (b, c); (c, a) ]) tris;
+  !hit
+
+(* upstream RayGrid::wound: more of the surface goes around
+   the point the right way than inside out (signed laps > 0),
+   not ray parity -- a piece inside a twice-wound fold is
+   parity-inside but not solid, and keeping it left shell
+   walls self-crossing (WT=NO). Laps over the grid's
+   triangles; the cell pruning upstream does not change the
+   count for points in the mesh box. *)
+let ray_wound ray p0 =
+  let oy, oz = ray.rg_off in
+  let py = p0.y +. oy and pz = p0.z +. oz in
+  let laps = ref 0 in
+  (* only the (y,z) cell's triangles can cover (py,pz), as in
+     ray_inside; scanning all made untangle quadratic *)
+  let ky = (py -. ray.rg_lo.y) /. ray.rg_cy in
+  let y = if ky < 0. then 0
+    else if ky >= float ray.rg_ny then ray.rg_ny - 1
+    else int_of_float ky in
+  let kz = (pz -. ray.rg_lo.z) /. ray.rg_cz in
+  let z = if kz < 0. then 0
+    else if kz >= float ray.rg_nz then ray.rg_nz - 1
+    else int_of_float kz in
+  let cell = z * ray.rg_ny + y in
+  for k = ray.rg_start.(cell) to ray.rg_start.(cell + 1) - 1 do
+    let t = ray.rg_idx.(k) in
+    let a = ray.rg_vs.(ray.rg_tidx.(3 * t)) in
+    let b = ray.rg_vs.(ray.rg_tidx.(3 * t + 1)) in
+    let c = ray.rg_vs.(ray.rg_tidx.(3 * t + 2)) in
+    let d1 = (py -. b.y) *. (a.z -. b.z)
+             -. (a.y -. b.y) *. (pz -. b.z) in
+    let d2 = (py -. c.y) *. (b.z -. c.z)
+             -. (b.y -. c.y) *. (pz -. c.z) in
+    if d1 *. d2 >= 0. then begin
+      let d3 = (py -. a.y) *. (c.z -. a.z)
+               -. (c.y -. a.y) *. (pz -. a.z) in
+      let neg = d1 < 0. || d2 < 0. || d3 < 0. in
+      let pos = d1 > 0. || d2 > 0. || d3 > 0. in
+      if not (neg && pos) then begin
+        let n = cross (sub b a) (sub c a) in
+        if abs_float n.x >= 1e-300 then begin
+          let x = a.x -. (n.y *. (py -. a.y)
+                          +. n.z *. (pz -. a.z)) /. n.x in
+          if x > p0.x then
+            laps := !laps + (if n.x > 0. then 1 else -1)
+        end
+      end
+    end
+  done;
+  !laps > 0
+
+(* upstream untangle: cut faces where they cross, keep pieces
+   with solid behind and none in front (wound, above). *)
+let untangle (m : Mesh.mesh) =
+  let lo, hi = Mesh.bbox m in
+  let size = max (len (sub hi lo)) 1e-12 in
+  let eps = 1e-9 *. size in
+  let seps = 1e-7 *. min 1. size in
+  let vs, ts = Mesh.tri_mesh m in
+  let t = { Mesh.verts = vs;
+            faces = List.map (fun (a, b, c) -> [a; b; c]) ts } in
+  let ps = Array.of_list (to_polys t) in
+  let ray = ray_grid_new t lo hi in
+  (* candidate crossing polys by box grid over poly boxes *)
+  let boxes = Array.map (fun p -> p.bx) ps in
+  let tris = Array.map (fun p ->
+    match p.v with a :: b :: c :: _ -> (a, b, c)
+    | _ -> (zero, zero, zero)) ps in
+  let g = tri_grid_new tris in
+  let out = ref [] in
+  Array.iteri (fun i p ->
+    let (plo, phi) = boxes.(i) in
+    let pad = v3 eps eps eps in
+    let crossing = ref [] in
+    tri_grid_query g (sub plo pad) (add phi pad) (fun j ->
+      if j <> i && may_cross p ps.(j) eps
+      then crossing := ps.(j) :: !crossing);
+    List.iter (fun f ->
+      let c = centroid_poly f in
+      let d = mul f.n (eps *. 10.) in
+      if ray_wound ray (sub c d)
+         && not (ray_wound ray (add c d))
+      then out := f :: !out)
+      (split_local p !crossing eps seps)) ps;
+  from_polys (merge_fragments !out ps)
+
+
+
+(* upstream drop_dust: pieces and bubbles under a millionth of
+   the signed volume go (offset thread grooves leave some) *)
+let drop_dust (m : Mesh.mesh) =
+  let vs, ts = Mesh.tri_mesh m in
+  let parent = Array.init (Array.length vs) (fun i -> i) in
+  let rec find i =
+    if parent.(i) = i then i
+    else (parent.(i) <- find parent.(i); parent.(i)) in
+  List.iter (fun (a, b, c) ->
+    parent.(find a) <- find b; parent.(find a) <- find c) ts;
+  let size = Array.make (Array.length vs) 0. in
+  let o = fst (Mesh.bbox m) in
+  let all = ref 0. in
+  List.iter (fun (a, b, c) ->
+    let v = dot (sub vs.(a) o)
+              (cross (sub vs.(b) o) (sub vs.(c) o)) in
+    size.(find a) <- size.(find a) +. v;
+    all := !all +. v) ts;
+  { m with Mesh.faces = List.filter (fun f ->
+      match f with
+      | v :: _ -> abs_float size.(find v) >= 1e-6 *. !all
+      | [] -> false) m.Mesh.faces }
+
 (* upstream boolean_try: relative-tolerance retry, then the
    tool nudged by 1e-5 of its size, before leaving a hole *)
 let rec boolean_try (a : Mesh.mesh) (b : Mesh.mesh) op retry =

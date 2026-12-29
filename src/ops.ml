@@ -1544,99 +1544,13 @@ let bevel (m : Mesh.mesh) sel w segs =
    shell_mesh/bisect_mesh/remesh_mesh keep their labelled
    approximations until wired to these. ---- *)
 
-let tri_pts (m : Mesh.mesh) =
-  let vs, ts = Mesh.tri_mesh m in
-  Array.of_list (List.map (fun (a, b, c) ->
-    (vs.(a), vs.(b), vs.(c))) ts)
-
-(* uniform grid over triangle boxes; oversized boxes go to a
-   always-checked list *)
-type tri_grid = {
-  tg_tris : (v3 * v3 * v3) array;
-  tg_lo : v3; tg_cell : float;
-  tg_tbl : (int * int * int, int list) Hashtbl.t;
-  tg_big : int list;
-  tg_stamp : int array; tg_cur : int ref;
-}
-
-let tri_grid_new tris =
-  let n = Array.length tris in
-  let lo = ref zero and hi = ref zero in
-  Array.iteri (fun i (a, b, c) ->
-    let tlo = vmin a (vmin b c) and thi = vmax a (vmax b c) in
-    if i = 0 then (lo := tlo; hi := thi)
-    else (lo := vmin !lo tlo; hi := vmax !hi thi)) tris;
-  let span = sub !hi !lo in
-  let extent = max span.x (max span.y span.z) in
-  let div = max 1 (min 64 (int_of_float
-    (Float.cbrt (float (max 1 n))) * 2)) in
-  let cell = if extent > 0. then extent /. float div else 1. in
-  let tbl = Hashtbl.create 1024 and big = ref [] in
-  let idx v0 v1 =
-    (int_of_float (floor ((v0 -. v1) /. cell))) in
-  Array.iteri (fun i (a, b, c) ->
-    let tlo = vmin a (vmin b c) and thi = vmax a (vmax b c) in
-    let x0 = idx tlo.x !lo.x and x1 = idx thi.x !lo.x in
-    let y0 = idx tlo.y !lo.y and y1 = idx thi.y !lo.y in
-    let z0 = idx tlo.z !lo.z and z1 = idx thi.z !lo.z in
-    if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 512
-    then big := i :: !big
-    else
-      for x = x0 to x1 do for y = y0 to y1 do for z = z0 to z1 do
-        let k = (x, y, z) in
-        Hashtbl.replace tbl k
-          (i :: (try Hashtbl.find tbl k with Not_found -> []))
-      done done done) tris;
-  { tg_tris = tris; tg_lo = !lo; tg_cell = cell; tg_tbl = tbl;
-    tg_big = !big; tg_stamp = Array.make n 0; tg_cur = ref 0 }
-
-let tri_grid_query g lo hi f =
-  incr g.tg_cur;
-  let cur = !(g.tg_cur) in
-  let visit i =
-    if g.tg_stamp.(i) <> cur then begin
-      g.tg_stamp.(i) <- cur; f i
-    end in
-  List.iter visit g.tg_big;
-  let idx v0 v1 = int_of_float (floor ((v0 -. v1) /. g.tg_cell)) in
-  let x0 = idx lo.x g.tg_lo.x and x1 = idx hi.x g.tg_lo.x in
-  let y0 = idx lo.y g.tg_lo.y and y1 = idx hi.y g.tg_lo.y in
-  let z0 = idx lo.z g.tg_lo.z and z1 = idx hi.z g.tg_lo.z in
-  if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 8192 then
-    Array.iteri (fun i _ -> visit i) g.tg_tris
-  else
-    for x = x0 to x1 do for y = y0 to y1 do for z = z0 to z1 do
-      match Hashtbl.find_opt g.tg_tbl (x, y, z) with
-      | Some lst -> List.iter visit lst
-      | None -> ()
-    done done done
-
-(* upstream pierced: a transverse crossing of a mesh edge with
-   a triangle; shared endpoints/coplanar edges are not *)
-let pierced (m : Mesh.mesh) =
-  let tris = tri_pts m in
-  let g = tri_grid_new tris in
-  let hit = ref false in
-  Array.iter (fun (a, b, c) ->
-    if not !hit then
-      List.iter (fun (p, q) ->
-        if not !hit then begin
-          let d = sub q p in
-          tri_grid_query g (vmin p q) (vmax p q) (fun id ->
-            if not !hit then begin
-              let (x, y, z) = tris.(id) in
-              let n = cross (sub y x) (sub z x) in
-              let denom = dot d n in
-              if abs_float denom > 1e-10 *. len d *. len n then begin
-                let t = dot (sub x p) n /. denom in
-                if t > 1e-9 && t < 1. -. 1e-9
-                   && Mesh.point_in_tri (add p (mul d t)) x y z n
-                then hit := true
-              end
-            end)
-        end) [ (a, b); (b, c); (c, a) ]) tris;
-  !hit
-
+let tri_pts = Csg.tri_pts
+type tri_grid = Csg.tri_grid
+let tri_grid_new = Csg.tri_grid_new
+let tri_grid_query = Csg.tri_grid_query
+let pierced = Csg.pierced
+let ray_wound = Csg.ray_wound
+let untangle = Csg.untangle
 (* upstream no_wall helpers: visit / only_on *)
 let only_on ps (m : Mesh.mesh) eps =
   if ps = [] then []
@@ -1778,7 +1692,7 @@ let solve3 a r =
   let det = a.(0).(0) *. (a.(1).(1) *. a.(2).(2) -. a.(1).(2) *. a.(2).(1))
     -. a.(0).(1) *. (a.(1).(0) *. a.(2).(2) -. a.(1).(2) *. a.(2).(0))
     +. a.(0).(2) *. (a.(1).(0) *. a.(2).(1) -. a.(1).(1) *. a.(2).(0)) in
-  if abs_float det < 1e-18 then None
+  if abs_float det < 1e-12 then None
   else
     let dx = r.(0) *. (a.(1).(1) *. a.(2).(2) -. a.(1).(2) *. a.(2).(1))
       -. a.(0).(1) *. (r.(1) *. a.(2).(2) -. a.(1).(2) *. r.(2))
@@ -1830,34 +1744,35 @@ let offset_raw (m : Mesh.mesh) t top tol =
   for i = 0 to n - 1 do
     let p = m.Mesh.verts.(i) and ns = vn.(i) in
     if ns <> [] then begin
-      let avg = norm (List.fold_left add zero ns) in
-      let reg = 1e-10 in
-      let a = Array.make_matrix 3 3 0. and r = Array.make 3 0. in
-      let guess = sub p (mul avg t) in
-      List.iter (fun q ->
-        let d = if q.z > 0.999 && abs_float (p.z -. top) < tol
-                then dot q p +. t else dot q p -. t in
-        let qa = [| q.x; q.y; q.z |] in
+      let avg = List.fold_left add zero ns in
+      let far = 4. *. t *. t
+                *. float (List.length ns * List.length ns)
+                /. max (len2 avg) 0.01 in
+      let guess = sub p (mul (norm avg) t) in
+      let reg = ref 1e-10 and done_ = ref false in
+      while not !done_ do
+        let a = Array.make_matrix 3 3 0. and r = Array.make 3 0. in
+        List.iter (fun q ->
+          let d = if q.z > 0.999 && abs_float (p.z -. top) < tol
+                  then dot q p +. t else dot q p -. t in
+          let qa = [| q.x; q.y; q.z |] in
+          for u = 0 to 2 do
+            for v = 0 to 2 do
+              a.(u).(v) <- a.(u).(v) +. qa.(u) *. qa.(v)
+            done;
+            r.(u) <- r.(u) +. qa.(u) *. d
+          done) ns;
+        let ga = [| guess.x; guess.y; guess.z |] in
         for u = 0 to 2 do
-          for v = 0 to 2 do
-            a.(u).(v) <- a.(u).(v) +. qa.(u) *. qa.(v)
-          done;
-          r.(u) <- r.(u) +. qa.(u) *. d
-        done) ns;
-      let ga = [| guess.x; guess.y; guess.z |] in
-      for u = 0 to 2 do
-        a.(u).(u) <- a.(u).(u) +. reg;
-        r.(u) <- r.(u) +. reg *. ga.(u)
-      done;
-      out_verts.(i) <- (match solve3 a r with
-                        | Some q ->
-                            let d = sub q p in
-                            let lim = 4. *. abs_float t in
-                            let l = len d in
-                            if l > lim && l > 0. then
-                              add p (mul d (lim /. l))
-                            else q
-                        | None -> guess)
+          a.(u).(u) <- a.(u).(u) +. !reg;
+          r.(u) <- r.(u) +. !reg *. ga.(u)
+        done;
+        let x = match solve3 a r with Some q -> q | None -> guess in
+        out_verts.(i) <- x;
+        if !reg > 0.1 || len2 (sub x p) <= far
+        then done_ := true
+        else reg := !reg *. 100.
+      done
     end
   done;
   let adj = Array.make n [] in

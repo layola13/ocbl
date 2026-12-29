@@ -63,9 +63,14 @@ let bends root n bent =
   out
 
 (* upstream shade with crease angle in degrees; smooth=0 means auto *)
-let shade ?(crease = 30.) ?(smooth = 0.) ?(uv = []) ?(even = true) (m : Mesh.mesh) =
+let shade ?(crease = 30.) ?(smooth = 0.) ?(uv = []) ?(even = false) (m : Mesh.mesh) =
+  (* upstream shade(): a part with neither UVs nor a bind is
+     triangulated evenly (lean + Flats settling), not fanned *)
   let vs, tidx =
-    if even && uv = [] then Mesh.even_idx m else Mesh.tri_idx m in
+    if even && uv = [] then
+      let (vs, ts) = Mesh.even_mesh m in
+      (vs, Array.of_list (List.concat_map (fun (a, b, c) -> [a; b; c]) ts))
+    else Mesh.tri_idx m in
   let nt = Array.length tidx / 3 in
   let ts = Array.init nt (fun i ->
     (tidx.(3 * i), tidx.(3 * i + 1), tidx.(3 * i + 2))) in

@@ -696,6 +696,39 @@ let revolve profile segs phase =
   end
 
 let make_cyl r h segs = revolve [ (r, -.h *. 0.5); (r, h *. 0.5) ] segs 0.
+(* mesh.rt make_thread: shaft 0..h, rings+1 rings of segs
+   points, radius trapezoid over pitch, faded at both ends,
+   quads split on the shorter diagonal, flat caps *)
+let make_thread r0 r1 pitch h segs rings =
+  let clamp x = max 0. (min 1. x) in
+  let verts = Array.init ((rings + 1) * segs) (fun idx ->
+    let i = idx / segs and j = idx mod segs in
+    let z = float i /. float rings *. h in
+    let fade = clamp (min z (h -. z) /. (pitch *. 0.35)) in
+    let f = float j /. float segs in
+    let a = 2. *. Float.pi *. f in
+    let ph0 = z /. pitch -. f in
+    let ph = ph0 -. floor ph0 in
+    let w = clamp (min (ph -. 0.12) (0.88 -. ph) /. 0.32) in
+    let r = r0 +. (r1 -. r0) *. w *. fade in
+    v3 (r *. cos a) (r *. sin a) z) in
+  let faces = ref [] in
+  for i = 0 to rings - 1 do
+    for j = 0 to segs - 1 do
+      let a = i * segs and b = (i + 1) * segs in
+      let k = (j + 1) mod segs in
+      let q = [| a + j; a + k; b + k; b + j |] in
+      let d02 = len2 (sub verts.(q.(0)) verts.(q.(2))) in
+      let d13 = len2 (sub verts.(q.(1)) verts.(q.(3))) in
+      let s = if d02 <= d13 then 0 else 1 in
+      faces := [q.(s); q.(s+1); q.(s+2)]
+               :: [q.(s); q.(s+2); q.((s+3) mod 4)] :: !faces
+    done
+  done;
+  let top = rings * segs in
+  let lo = List.init segs (fun j -> segs - 1 - j) in
+  let hi = List.init segs (fun j -> top + j) in
+  { verts; faces = List.rev !faces @ [lo; hi] }
 let make_cone r0 r1 h segs =
   revolve [ (r0, -.h *. 0.5); (r1, h *. 0.5) ] segs 0.
 
@@ -2585,3 +2618,279 @@ let even_idx m =
   let face_idx, face_offsets = flat_faces m in
   let used = even_triangles verts corners face_idx face_offsets in
   verts, (if used = Array.length corners then corners else Array.sub corners 0 used)
+(* ---- even_mesh (mesh.rt): lean triangulate + Flats settling ---- *)
+
+let tri_normal a b c = cross (sub b a) (sub c a)
+
+let angle_at c a b =
+  let a = sub a c and b = sub b c in
+  (dot a b, len (cross a b))
+
+type flats = {
+  fvs : v3 array;
+  fof : int array;   (* corner each half-edge starts at, -1 none *)
+  ftwin : int array;
+  fup : v3 array;
+}
+
+let next_h h = if h mod 3 = 2 then h - 2 else h + 1
+
+let flats_at m h = m.fvs.(m.fof.(h))
+
+let flats_wide m h p =
+  let a = next_h h in
+  tri_normal p (flats_at m a) (flats_at m (next_h a))
+
+let flats_level m h g =
+  dot m.fup.(h / 3) m.fup.(g / 3) > 1. -. 1e-11
+
+let flats_join m x y =
+  if x >= 0 then m.ftwin.(x) <- y;
+  if y >= 0 then m.ftwin.(y) <- x
+
+let flats_link m =
+  let n = Array.length m.fof in
+  let cap = ref 1 in
+  while !cap < 2 * n do cap := !cap * 2 done;
+  let tab = Array.make !cap (-1) in
+  let mask = !cap - 1 in
+  for h = 0 to n - 1 do
+    let a = m.fof.(h) and b = m.fof.(next_h h) in
+    List.iter (fun (a, b, back) ->
+      let key = Int64.mul
+          (Int64.logor (Int64.shift_left (Int64.of_int a) 32)
+             (Int64.of_int b)) 0x9E3779B97F4A7C15L in
+      let i = ref (Int64.to_int
+                     (Int64.shift_right_logical key 32) land mask) in
+      let g = ref tab.(!i) in
+      while !g >= 0
+            && (m.fof.(!g) <> a || m.fof.(next_h !g) <> b) do
+        i := (!i + 1) land mask;
+        g := tab.(!i)
+      done;
+      if not back then tab.(!i) <- h
+      else if !g >= 0 && a <> b && m.ftwin.(!g) < 0 then
+        flats_join m !g h)
+      [(a, b, false); (b, a, true)]
+  done
+
+let flats_fan m g =
+  let out = ref [] in
+  let h = ref g in
+  let ok = ref false in
+  while !h >= 0 && not !ok do
+    out := !h :: !out;
+    h := m.ftwin.(next_h (next_h !h));
+    if !h = g then ok := true
+  done;
+  if !ok then Some (List.rev !out) else None
+
+let flats_drop m fan =
+  let p = flats_at m (List.hd fan) in
+  let ends = [| p; p |] in
+  let n = ref 0 in
+  List.iter (fun h ->
+    if not (flats_level m h m.ftwin.(h)) then begin
+      ends.(!n mod 2) <- flats_at m (next_h h);
+      incr n
+    end) fan;
+  let (x, y) = angle_at p ends.(0) ends.(1) in
+  if List.length fan >= 3
+     && not (!n > 0 && (!n <> 2 || y > -1e-7 *. x)) then begin
+    let done_ = ref false in
+    List.iter (fun h ->
+      if not !done_ then begin
+        let g = m.ftwin.(h) in
+        let w = flats_at m (next_h h) in
+        if (!n = 0 || not (flats_level m h g))
+           && List.for_all (fun f ->
+                f = h || f = next_h g
+                || dot (norm (flats_wide m f w)) m.fup.(f / 3) > 0.5)
+                fan
+        then begin
+          let to_ = m.fof.(next_h h) in
+          List.iter (fun f -> m.fof.(f) <- to_) fan;
+          List.iter (fun h ->
+            let a = next_h h and b = next_h (next_h h) in
+            flats_join m m.ftwin.(a) m.ftwin.(b);
+            List.iter (fun h -> m.fof.(h) <- -1) [h; a; b])
+            [h; g];
+          done_ := true
+        end
+      end) fan
+  end
+
+let flats_turn m h todo =
+  let g = m.ftwin.(h) in
+  if g >= 0 && m.fof.(h) >= 0 then begin
+    let p = m.fup.(h / 3) and q = m.fup.(g / 3) in
+    if flats_level m h g || p = zero || q = zero then begin
+      let h1 = next_h h and g1 = next_h g in
+      let h2 = next_h h1 and g2 = next_h g1 in
+      let a = flats_at m h and b = flats_at m g in
+      let c = flats_at m h2 and d = flats_at m g2 in
+      let mm = if p = zero then q else p in
+      let ((s, x), (t, y)) = (angle_at c a b, angle_at d a b) in
+      let s = s *. y and t = t *. x in
+      let e = 1e-6 *. (abs_float s +. abs_float t +. x *. y) in
+      if s +. t <= e then begin
+        let k = len (sub d c) in
+        if (s +. t < -.e || k < len (sub b a) *. (1. -. 1e-6))
+           && min (dot (flats_wide m h d) mm)
+                (dot (flats_wide m g c) mm) > 1e-9 *. k *. k
+        then begin
+          m.fup.(h / 3) <- mm;
+          m.fup.(g / 3) <- mm;
+          let x = m.ftwin.(g1) and y = m.ftwin.(h1) in
+          m.fof.(h1) <- m.fof.(g2);
+          m.fof.(g1) <- m.fof.(h2);
+          flats_join m h x;
+          flats_join m g y;
+          flats_join m h1 g1;
+          List.iter (fun h -> todo := h :: !todo) [h; h2; g; g2]
+        end
+      end
+    end
+  end
+
+let flats_settle m todo =
+  let left = ref (16 * Array.length m.fof) in
+  let rec go = function
+    | [] -> ()
+    | h :: rest ->
+        if !left > 0 then begin
+          decr left;
+          let todo = ref rest in
+          flats_turn m h todo;
+          go !todo
+        end in
+  go todo
+
+let even_tris vs ts near =
+  let out = ref [] in
+  let of_list = ref [] in
+  let up_list = ref [] in
+  let todo = ref [] in
+  let of_len = ref 0 in
+  List.iter (fun (a, b, c) ->
+    if near.(a) || near.(b) || near.(c) then begin
+      let (x, y) = angle_at vs.(a) vs.(b) vs.(c) in
+      let flat = y <= 1e-6 *. (abs_float x +. y) in
+      up_list := (if flat then zero
+                  else norm (tri_normal vs.(a) vs.(b) vs.(c)))
+                 :: !up_list;
+      List.iter (fun v ->
+        if flat then
+          todo := !of_len :: !todo;
+        incr of_len;
+        of_list := v :: !of_list) [a; b; c]
+    end else out := (a, b, c) :: !out) ts;
+  let of_arr = Array.of_list (List.rev !of_list) in
+  let m = { fvs = vs; fof = of_arr;
+            ftwin = Array.make (Array.length of_arr) (-1);
+            fup = Array.of_list (List.rev !up_list) } in
+  flats_link m;
+  (* todo half-edges were recorded against the growing list in
+     reverse; upstream pushes them in order, settle pops *)
+  flats_settle m !todo;
+  for h = 0 to Array.length of_arr - 1 do
+    let v = of_arr.(h) in
+    if v >= 0 && near.(v) then begin
+      near.(v) <- false;
+      match flats_fan m h with
+      | Some fan -> flats_drop m fan
+      | None -> ()
+    end
+  done;
+  let todo = ref [] in
+  for h = 0 to Array.length of_arr - 1 do
+    if h < m.ftwin.(h) then todo := h :: !todo
+  done;
+  flats_settle m !todo;
+  let rest = ref [] in
+  for i = 0 to Array.length of_arr / 3 - 1 do
+    if of_arr.(3 * i) >= 0 then
+      rest := (of_arr.(3 * i), of_arr.(3 * i + 1),
+               of_arr.(3 * i + 2)) :: !rest
+  done;
+  List.rev !out @ List.rev !rest
+
+let lean_triangulate (m : mesh) =
+  let ws = splits m in
+  let out = ref [] in
+  List.iteri (fun fi f ->
+    let w = ws.(fi) in
+    let k = List.length f in
+    if k < 3 then ()
+    else if k = 3 then
+      (match f with [a; b; c] -> out := (a, b, c) :: !out | _ -> ())
+    else if w = 1 || w = 2 || w = flat_split then begin
+      let (t1, t2) = quad_halves f
+          (if w = flat_split then 1 else w) in
+      out := t1 :: !out;
+      out := t2 :: !out
+    end else begin
+      let n = face_normal m f in
+      let (convex, _) = convexity_in m f n in
+      if convex then begin
+        (* halved again and again: as even as can be *)
+        let a = Array.of_list f in
+        let todo = ref [(0, k - 1)] in
+        while !todo <> [] do
+          let (i, j) = List.hd !todo in
+          todo := List.tl !todo;
+          let mid = (i + j) / 2 in
+          if mid > i then begin
+            out := (a.(i), a.(mid), a.(j)) :: !out;
+            todo := (i, mid) :: !todo;
+            todo := (mid, j) :: !todo
+          end
+        done
+      end else ear_clip m f out
+    end) m.faces;
+  (m.verts, List.rev !out)
+
+let even_mesh (m : mesh) =
+  let (vs, ts) = lean_triangulate m in
+  let near = Array.make (Array.length vs) false in
+  let i = ref 0 in
+  let any = ref false in
+  let before = ref None in
+  let fan = ref 0 in
+  let ts_arr = Array.of_list ts in
+  List.iter (fun f ->
+    let good = ref true in
+    for _ = 2 to List.length f - 1 do
+      (match (if !i < Array.length ts_arr
+              then Some ts_arr.(!i) else None), !good with
+       | Some (ta, tb, tc), true ->
+           let a = vs.(ta) and b = vs.(tb) and c = vs.(tc) in
+           let (_, y) = angle_at a b c in
+           let far = max (len2 (sub b a)) (len2 (sub c a)) in
+           let limit = ref
+               (if List.length f > 4 then 0.015
+                else if List.length f = 4 then 1e-6 else 0.) in
+           if List.length f = 3 then begin
+             match !before with
+             | Some (pa, pb, pc)
+               when pa = ta && pc = tb && y < far *. 0.02 ->
+                 let u = tri_normal a b c in
+                 let v = tri_normal a vs.(pb) vs.(pc) in
+                 if dot u v
+                    > (1. -. 1e-11) *. len u *. len v then begin
+                   incr fan;
+                   limit := (if !fan > 1 then 1. else 0.)
+                 end
+             | _ -> fan := 0
+           end;
+           if y < far *. !limit then begin
+             good := false;
+             any := true;
+             List.iter (fun v -> near.(v) <- true) f
+           end
+       | _ -> ());
+      before := (if !i < Array.length ts_arr
+                 then Some ts_arr.(!i) else None);
+      incr i
+    done) m.faces;
+  if !any then (vs, even_tris vs ts near) else (vs, ts)

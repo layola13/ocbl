@@ -106,3 +106,19 @@ test_fbx 5F, test_film 1F, test_first_try 1F.
 Name-set: cases 179/0/3, tests 49/6/4, combined SAME 228,
 rate 228/236 = 96.6% (env-SKIP excluded as before; F/G gains
 are outside the corpus denominator: test_mcp/test_live/examples42).
+
+## Segment C integration (2026-12-29)
+
+C be4a054 (even_faces/convex_bevel/first_try/decimate) cherry-picked
+onto 9a60498; 6 conflicts resolved by upstream v1.3.3 semantics:
+decimate nearer-source src (no blend/top4), even_mesh in Mesh with
+GLB even only without UV/bind (dot even_idx kernel kept), pipe-op
+part-first list union, csg boolean_in drop_unused wrapper kept.
+Rebuilt ./bob. Acceptance: 4 target tests OK (even_faces 7,
+convex_bevel 7, first_try 21, decimate 12/1 skip); cases full
+179 SAME/0 DIFF/3 SKIP (172_cut_hole_grid SAME on re-check);
+remaining DIFF: test_batch 1 failed, test_buildings 1F,
+test_fast 1F, test_fbx 5F, test_film 1F;
+tests/run_tests.sh TESTS_OK.
+Name-set: cases 179/0/3, tests 50/5/4, combined SAME 229,
+rate 229/236 = 97.0%.

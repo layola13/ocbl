@@ -100,3 +100,10 @@ Bob is MIT; copied Python/text files are verbatim upstream.
    parity (semantics mostly have; structure differs).
 10. Blender importer verification under real bpy; bob_cad
     under OCP; reel scenes fetch + ffmpeg run.
+
+## Segment C integration (2026-12-29)
+
+Segment C be4a054 integrated onto 9a60498 (conflicts resolved by
+upstream semantics, see bench RESULT). Bench name-set now
+229/236 = 97.0%; remaining DIFF 5: test_batch, test_buildings,
+test_fast, test_fbx, test_film (segment D).

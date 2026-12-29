@@ -2443,7 +2443,14 @@ let validate_args ~pipe name (args, kwargs) =
         failwith (Printf.sprintf "%s: %s" (pos_str !call_at) m)) fmt in
       let (eff_args, part_first) =
         if not pipe
-           && List.mem name ["array"; "bevel"; "fillet"; "smooth"; "flat";
+           && List.mem name ["bevel"; "fillet"; "smooth"; "flat";
+                             "array"; "radial"; "mirror"; "align";
+                             "on"; "align_z0"; "shell"; "solidify";
+                             "hollow"; "offset"; "subsurf";
+                             "subdivide"; "inset"; "unwrap";
+                             "decimate"; "lod"; "repair"; "bisect";
+                             "deform"; "wrinkle"; "fur"; "hair";
+                             "remesh"; "follow"; "shader";
                              "sculpt"; "carve"; "clay";
                              "heightmap"; "texture";
                              "gaussian"; "gaussian_save";
@@ -4597,7 +4604,7 @@ and solve3 a r =
   let det = a.(0).(0) *. (a.(1).(1) *. a.(2).(2) -. a.(1).(2) *. a.(2).(1))
     -. a.(0).(1) *. (a.(1).(0) *. a.(2).(2) -. a.(1).(2) *. a.(2).(0))
     +. a.(0).(2) *. (a.(1).(0) *. a.(2).(1) -. a.(1).(1) *. a.(2).(0)) in
-  if abs_float det < 1e-18 then None
+  if abs_float det < 1e-12 then None
   else
     let dx = r.(0) *. (a.(1).(1) *. a.(2).(2) -. a.(1).(2) *. a.(2).(1))
       -. a.(0).(1) *. (r.(1) *. a.(2).(2) -. a.(1).(2) *. r.(2))
@@ -4644,37 +4651,37 @@ and offset_raw (m : Mesh.mesh) t top tol =
   for i = 0 to n - 1 do
     let p = m.Mesh.verts.(i) and ns = vn.(i) in
     if ns <> [] then begin
-      let avg = Math.norm (List.fold_left Math.add Math.zero ns) in
-      let reg = 1e-10 in
-      let a = Array.make_matrix 3 3 0. and r = Array.make 3 0. in
-      let guess = Math.sub p (Math.mul avg t) in
-      List.iter (fun q ->
-        let d = if q.Math.z > 0.999 && abs_float (p.Math.z -. top) < tol
-                then Math.dot q p +. t else Math.dot q p -. t in
-        let qa = [| q.Math.x; q.Math.y; q.Math.z |] in
+      let avg = List.fold_left Math.add Math.zero ns in
+      (* upstream: regularized toward the average-normal offset,
+         reg x100 until the move is within far or reg > most *)
+      let far = 4. *. t *. t
+                *. float (List.length ns * List.length ns)
+                /. max (Math.len2 avg) 0.01 in
+      let guess = Math.sub p (Math.mul (Math.norm avg) t) in
+      let reg = ref 1e-10 and done_ = ref false in
+      while not !done_ do
+        let a = Array.make_matrix 3 3 0. and r = Array.make 3 0. in
+        List.iter (fun q ->
+          let d = if q.Math.z > 0.999 && abs_float (p.Math.z -. top) < tol
+                  then Math.dot q p +. t else Math.dot q p -. t in
+          let qa = [| q.Math.x; q.Math.y; q.Math.z |] in
+          for u = 0 to 2 do
+            for v = 0 to 2 do
+              a.(u).(v) <- a.(u).(v) +. qa.(u) *. qa.(v)
+            done;
+            r.(u) <- r.(u) +. qa.(u) *. d
+          done) ns;
+        let ga = [| guess.Math.x; guess.Math.y; guess.Math.z |] in
         for u = 0 to 2 do
-          for v = 0 to 2 do
-            a.(u).(v) <- a.(u).(v) +. qa.(u) *. qa.(v)
-          done;
-          r.(u) <- r.(u) +. qa.(u) *. d
-        done) ns;
-      let ga = [| guess.Math.x; guess.Math.y; guess.Math.z |] in
-      for u = 0 to 2 do
-        a.(u).(u) <- a.(u).(u) +. reg;
-        r.(u) <- r.(u) +. reg *. ga.(u)
-      done;
-      out_verts.(i) <- (match solve3 a r with
-                        | Some q ->
-                            (* normals nearly in one plane make
-                               the solve fly off; no vertex of an
-                               offset moves many times t *)
-                            let d = Math.sub q p in
-                            let lim = 4. *. abs_float t in
-                            let l = Math.len d in
-                            if l > lim && l > 0. then
-                              Math.add p (Math.mul d (lim /. l))
-                            else q
-                        | None -> guess)
+          a.(u).(u) <- a.(u).(u) +. !reg;
+          r.(u) <- r.(u) +. !reg *. ga.(u)
+        done;
+        let x = match solve3 a r with Some q -> q | None -> guess in
+        out_verts.(i) <- x;
+        if !reg > 0.1 || Math.len2 (Math.sub x p) <= far
+        then done_ := true
+        else reg := !reg *. 100.
+      done
     end
   done;
   let adj = Array.make n [] in
@@ -6433,6 +6440,14 @@ and call name (args, kwargs) : value =
   | "mat", [VPart _ as part] ->
       apply_pipe "mat" part ([], kwargs)
   | ("array" | "move" | "rot" | "scale" as op), (VPart _ as part) :: rest ->
+      apply_pipe op part (rest, kwargs)
+  | ("array" | "radial" | "mirror" | "align" | "on" | "align_z0"
+     | "shell" | "solidify" | "hollow" | "offset" | "subsurf"
+     | "subdivide" | "smooth" | "flat" | "inset" | "unwrap"
+     | "decimate" | "lod" | "repair" | "bisect" | "deform"
+     | "wrinkle" | "fur" | "hair" | "remesh" | "follow" | "shader"
+     as op), (VPart _ as part) :: rest ->
+      (* upstream: a pipe op called directly takes the part first *)
       apply_pipe op part (rest, kwargs)
   | ("mat" | "move" | "rot" | "scale" as op), [] ->
       failwith (Printf.sprintf
@@ -8322,26 +8337,21 @@ and call name (args, kwargs) : value =
           (pos_str !call_at) thread_name
           (Num.f64_to_string segs_f));
       let segs = max 12 (min 96 (int_of_float segs_f)) in
-      let rc = (r_minor +. r_major) /. 2. in
-      let rt = (r_major -. r_minor) /. 2. in
-      let total = int_of_float (turns *. float_of_int segs) in
-      let pts = List.init (total+1) (fun i ->
-        let a = 2.*.Float.pi*.float_of_int i /. float_of_int segs in
-        (rc*.cos a, rc*.sin a, pitch *. float_of_int i /. float_of_int segs)) in
-      let rec segsf = function
-        | a :: (b :: _ as rest) -> sd_segment a b rt :: segsf rest
-        | _ -> [] in
-      let fs = segsf pts in
-      let core = sd_cyl r_minor (pitch*.turns) in
+      let rings = max 8 (min 2048
+                    (int_of_float (ceil (turns *. 8.)))) in
+      let h = pitch *. turns in
+      let clamp x = max 0. (min 1. x) in
       shape (mk_mesh_part (fun pt ->
         let (x,y,z) = pt in
-        min (core (x,y,z-.pitch*.turns/.2.))
-          (List.fold_left (fun acc f -> min acc (f pt)) 1e9 fs))
-        (Mesh.append
-           (Mesh.translate (Mesh.make_cyl r_minor (pitch*.turns) segs)
-              (Math.v3 0. 0. (pitch*.turns/.2.)))
-           (Mesh.tube (List.map (fun (x,y,z) -> Math.v3 x y z) pts)
-              (List.map (fun _ -> rt) pts) 8)))
+        let rad = sqrt (x *. x +. y *. y) in
+        let f = atan2 y x /. (2. *. Float.pi) in
+        let ph0 = z /. pitch -. f in
+        let ph = ph0 -. floor ph0 in
+        let w = clamp (min (ph -. 0.12) (0.88 -. ph) /. 0.32) in
+        let fade = clamp (min z (h -. z) /. (pitch *. 0.35)) in
+        let r = r_minor +. (r_major -. r_minor) *. w *. fade in
+        max (rad -. r) (max (-. z) (z -. h)))
+        (Mesh.make_thread r_minor r_major pitch h segs rings))
   | "scatter", [VPart p; VNum count] ->
       let seed = kwnum kwargs "seed" 0. in
       let sel = match kw kwargs "faces" VNone with
@@ -8898,6 +8908,20 @@ and call name (args, kwargs) : value =
                      ls @ List.map (fun l ->
                        if Flat.area2 l > 0. then List.rev l else l) holes
                  | None -> failwith "extrude2d: bad hole") in
+      (* a point given twice (or the first repeated at the end)
+         is one corner, not a degenerate wall *)
+      let ls = List.map (fun l ->
+        let rec dd = function
+          | a :: (b :: _ as rest) when a = b -> dd rest
+          | a :: rest -> a :: dd rest
+          | [] -> [] in
+        match dd l with
+        | first :: _ as l' ->
+            (match List.rev l' with
+             | last :: rest when last = first && rest <> [] ->
+                 List.rev rest
+             | _ -> l')
+        | [] -> []) ls in
       (* orient by nesting depth: even depth CCW (outer), odd CW
          (hole), whatever winding the script wrote *)
       let ls = List.mapi (fun i l ->
@@ -9458,7 +9482,7 @@ and apply_pipe op v (args, kwargs) : value =
        && List.mem op ["move"; "rot"; "scale"; "mirror"; "array";
                        "radial"; "deform"; "sculpt"; "carve"; "clay";
                        "bevel"; "fillet"; "cut"; "add"; "intersect";
-                       "decimate"; "remesh"; "bisect"; "inset";
+                       "remesh"; "bisect"; "inset";
                        "offset"; "shell"; "solidify"; "subsurf"] ->
        note_warn "changed after bind(), so the GLB has it as a still; bind last"
    | _ -> ());
@@ -10385,7 +10409,7 @@ and apply_pipe op v (args, kwargs) : value =
              | Some b -> { m with Mesh.verts =
                              Array.map (fun r -> r.Rig.p) b.Rig.rest }
              | None -> m in
-           let (m_rest, stuck, lost, from, blend_from) =
+           let (m_rest, stuck, lost, from, src) =
              Decimate.decimate m_in ratio faces in
            if stuck then
              note_warn
@@ -10398,7 +10422,9 @@ and apply_pipe op v (args, kwargs) : value =
             | Some b ->
                 let posed = { m_rest with Mesh.verts =
                                 Array.copy m_rest.Mesh.verts } in
-                let bind = Rig.rebind posed b from in
+                (* upstream: weights are the nearer end's, copied
+                   whole, never blended (decimate from) *)
+                let bind = Rig.rebind posed b src in
                 let rest_soup = match p.uv with
                   | Some uvs -> Mesh.uv_soup_of_corners m_in
                                   (Array.of_list uvs)
@@ -10423,39 +10449,14 @@ and apply_pipe op v (args, kwargs) : value =
                             List.fold_left (fun acc (i, k) ->
                               Math.add acc
                                 (Math.mul m.Mesh.verts.(i) k))
-                              Math.zero blend) blend_from }
+                              Math.zero blend) from }
                   | None -> m_rest in
                 let skin_bind = match bound with
                   | Some b ->
                       Some { b with Rig.rest =
-                        Array.mapi (fun vi blend ->
-                          let acc = Hashtbl.create 8 in
-                          List.iter (fun (i, k) ->
-                            let sh = b.Rig.rest.(i).Rig.s in
-                            Array.iteri (fun j bone ->
-                              let wgt = sh.Rig.w.(j) *. k in
-                              if wgt > 0. then
-                                Hashtbl.replace acc bone
-                                  (wgt +. (match Hashtbl.find_opt acc bone
-                                           with Some x -> x | None -> 0.)))
-                              sh.Rig.b) blend;
-                          let shares = Hashtbl.fold
-                            (fun bone wgt l -> (bone, wgt) :: l) acc [] in
-                          let shares = List.sort
-                            (fun (_, a) (_, c) -> compare c a) shares in
-                          let top = List.filteri (fun i _ -> i < 4) shares in
-                          let tot = List.fold_left
-                            (fun a (_, wgt) -> a +. wgt) 0. top in
-                          let ba = Array.make 4 0 and wa = Array.make 4 0. in
-                          List.iteri (fun j (bone, wgt) ->
-                            ba.(j) <- bone;
-                            wa.(j) <- if tot > 0. then wgt /. tot else 0.)
-                            top;
-                          let (dom, _) = match blend with
-                            | (i, _) :: _ -> (i, 0.) | [] -> (0, 0.) in
-                          { b.Rig.rest.(dom) with
-                            Rig.p = m_rest.Mesh.verts.(vi);
-                            Rig.s = { Rig.b = ba; Rig.w = wa } }) blend_from }
+                        Array.mapi (fun vi i ->
+                          { b.Rig.rest.(i) with
+                            Rig.p = m_rest.Mesh.verts.(vi) }) src }
                   | None -> p.skin_bind in
                 let uv = match p.uv with
                   | Some l when List.length l
@@ -10466,7 +10467,7 @@ and apply_pipe op v (args, kwargs) : value =
                                  List.fold_left (fun (x, y) (i, k) ->
                                    let (u, v) = a.(i) in
                                    (x +. u *. k, y +. v *. k))
-                                   (0., 0.) blend) blend_from))
+                                   (0., 0.) blend) from))
                   | other -> other in
                 VPart { p with lod; mesh = Some m'; skin_bind; uv })
        | None -> v)
