@@ -1728,7 +1728,7 @@ let turned (m : Mesh.mesh) (o : Mesh.mesh) tol =
     !bad /. !all
   end
 
-let offset_raw (m : Mesh.mesh) t top tol =
+let offset_raw (m : Mesh.mesh) t top tol most =
   let n = Array.length m.Mesh.verts in
   let vn = Array.make n [] in
   List.iter (fun f ->
@@ -1769,7 +1769,7 @@ let offset_raw (m : Mesh.mesh) t top tol =
         done;
         let x = match solve3 a r with Some q -> q | None -> guess in
         out_verts.(i) <- x;
-        if !reg > 0.1 || len2 (sub x p) <= far
+        if !reg > most || len2 (sub x p) <= far
         then done_ := true
         else reg := !reg *. 100.
       done
@@ -1828,7 +1828,7 @@ let offset_raw (m : Mesh.mesh) t top tol =
   { m with Mesh.verts = out_verts }
 
 let offset_inward (m : Mesh.mesh) t =
-  let out = offset_raw m t 0. (-1.) in
+  let out = offset_raw m t 0. (-1.) 0.1 in
   let (lo, hi) = Mesh.bbox out in
   let tol = 1e-6 *. max 1. (len (sub hi lo)) in
   let ok = turned m out tol < 0.02 in
@@ -1888,15 +1888,19 @@ let shell (m0 : Mesh.mesh) t open_top =
   match convex_planes m with
   | Some planes ->
     let inner = erode_convex m planes t open_top in
-    if inner.Mesh.faces = [] then None
-    else Some (Csg.boolean m inner Csg.Subtract)
+      if inner.Mesh.faces = [] then None
+    else if open_top || t < 1e-4 *. len (sub (snd (Mesh.bbox m)) (fst (Mesh.bbox m)))
+    then Some (Csg.boolean m inner Csg.Subtract)
+    else Some (Mesh.append m
+                 { inner with Mesh.faces =
+                     List.map List.rev inner.Mesh.faces })
   | None ->
     let (lo, hi) = Mesh.bbox m in
     let diag = len (sub hi lo) in
     let tol = 1e-6 *. max diag 1. in
     let inner = offset_raw m t hi.z
-        (if open_top then tol else -1.) in
-    if turned m inner tol > 0.02 then None
+        (if open_top then tol else -1.) 1e-9 in
+    if turned m inner tol > 0. then None
     else begin
       let below = ref 1e300 in
       let verts = Array.copy inner.Mesh.verts in
@@ -1921,7 +1925,7 @@ let shell (m0 : Mesh.mesh) t open_top =
               List.map List.rev inner.Mesh.faces } in
       let out =
         if List.length m.Mesh.faces > 3000 then direct ()
-        else Csg.boolean m inner Csg.Subtract in
+        else Csg.boolean_try m inner Csg.Subtract true in
       if no_wall m inner out !below (1e-6 *. diag)
       then None
       else begin
