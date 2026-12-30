@@ -1735,6 +1735,135 @@ let thicken g a b wrap =
 (* lang.rt sheet primitive *)
 let sheet rows t wrap_u = thicken rows (t *. 0.5) (t *. 0.5) wrap_u
 
+(* upstream 1.4 thicken thin branch (a+b=0): one layer of
+   quads, no back or rim faces, no orient; UVs (c/nu, r/l)
+   per face corner, the wrap closing quad reaching u=1.
+   Returns the mesh and its UV soup (6 v3 per triangle, as
+   uv::face lays it: fan triangles of each quad). Verts are
+   the grid points once (upstream adds front+back copies and
+   cli::close welds them to the same set). *)
+let sheet_thin rows wrap =
+  let g = Array.of_list (List.map Array.of_list rows) in
+  let rows_n = Array.length g in
+  let cols = if rows_n > 0 then Array.length g.(0) else 0 in
+  if rows_n < 2 || cols < 2 || (wrap && cols < 3)
+     || Array.exists (fun r -> Array.length r <> cols) g
+  then (empty, [||])
+  else begin
+    let nu = if wrap then cols else cols - 1 in
+    let l = rows_n - 1 in
+    let verts = Array.make (rows_n * cols) zero in
+    Array.iteri (fun r row ->
+      Array.iteri (fun c p -> verts.(r * cols + c) <- p) row) g;
+    let faces = ref [] and soup = ref [] in
+    for c = 0 to nu - 1 do
+      let cn = (c + 1) mod cols in
+      for r = 0 to l - 1 do
+        let f = [r * cols + c; r * cols + cn;
+                 (r + 1) * cols + cn; (r + 1) * cols + c] in
+        faces := f :: !faces;
+        let uv cc rr = v3 (float cc /. float nu)
+                          (float rr /. float l) 1. in
+        let corners = [(List.nth f 0, uv c r);
+                       (List.nth f 1, uv (c + 1) r);
+                       (List.nth f 2, uv (c + 1) (r + 1));
+                       (List.nth f 3, uv c (r + 1))] in
+        (* fan triangles (0,1,2) (0,2,3), soup order *)
+        List.iter (fun tri ->
+          List.iter (fun (i, _) -> soup := verts.(i) :: !soup) tri;
+          List.iter (fun (_, q) -> soup := q :: !soup) tri)
+          [[List.nth corners 0; List.nth corners 1;
+            List.nth corners 2];
+           [List.nth corners 0; List.nth corners 2;
+            List.nth corners 3]]
+      done
+    done;
+    let m = { verts; faces = List.rev !faces } in
+    let (lo, hi) = bbox m in
+    (weld_up m (1e-6 *. len (sub hi lo)),
+     Array.of_list (List.rev !soup))
+  end
+
+(* upstream 1.4 plane t=0: thicken of the 2x2 corner grid *)
+let plane_thin sx sy =
+  sheet_thin [[v3 (-.sx *. 0.5) (-.sy *. 0.5) 0.;
+               v3 (sx *. 0.5) (-.sy *. 0.5) 0.];
+              [v3 (-.sx *. 0.5) (sy *. 0.5) 0.;
+               v3 (sx *. 0.5) (sy *. 0.5) 0.]] false
+
+(* upstream 1.4 mesh_prim finish: drop unused verts, then
+   cli::close welds corners in one place (1e-6 * bbox
+   diagonal). UVs are per input vertex; the soup is taken
+   on the welded mesh by nearest original point, so seam
+   duplicates keep their own UV where they survive. *)
+let indexed verts faces uvs =
+  let used = Array.make (Array.length verts) false in
+  List.iter (List.iter (fun i ->
+    if i >= 0 && i < Array.length verts then used.(i) <- true))
+    faces;
+  let remap = Array.make (Array.length verts) (-1) in
+  let kept = ref [] in
+  Array.iteri (fun i p ->
+    if used.(i) then begin
+      remap.(i) <- List.length !kept; kept := p :: !kept
+    end) verts;
+  let verts = Array.of_list (List.rev !kept) in
+  let faces = List.map (List.map (fun i -> remap.(i))) faces in
+  let m = { verts; faces } in
+  let (lo, hi) = bbox m in
+  let m = weld_up m (1e-6 *. len (sub hi lo)) in
+  let soup = match uvs with
+    | None -> [||]
+    | Some vt ->
+      (* per welded vertex, the UV of the first kept input
+         vertex in the same place *)
+      let kept_idx = ref [] in
+      Array.iteri (fun i _ ->
+        if used.(i) then kept_idx := i :: !kept_idx)
+        (Array.make (Array.length remap) ());
+      let kept_idx = Array.of_list (List.rev !kept_idx) in
+      let uv_of p =
+        let best = ref (0., 0.) and bd = ref infinity in
+        Array.iteri (fun k q ->
+          let d = len (sub q p) in
+          if d < !bd then begin
+            bd := d; best := vt.(kept_idx.(k))
+          end) verts;
+        if !bd <= 1e-9 then !best
+        else begin
+          (* centroid-fan centre: upstream interpolates the
+             face UVs, i.e. their average at the centroid *)
+          let found = ref None in
+          List.iter (fun f ->
+            if !found = None && f <> [] then begin
+              let c = List.fold_left (fun acc i ->
+                add acc m.verts.(i)) zero f in
+              let c = mul c (1. /. float_of_int (List.length f)) in
+              if len (sub c p) <= 1e-9 then begin
+                let (su, sv) = List.fold_left (fun (su, sv) i ->
+                  let q = m.verts.(i) in
+                  let bk = ref 0 and bd2 = ref infinity in
+                  Array.iteri (fun k q2 ->
+                    let d = len (sub q2 q) in
+                    if d < !bd2 then begin bd2 := d; bk := k end)
+                    verts;
+                  let (u, v) = vt.(kept_idx.(!bk)) in
+                  (su +. u, sv +. v)) (0., 0.) f in
+                let n = float_of_int (List.length f) in
+                found := Some (su /. n, sv /. n)
+              end
+            end) m.faces;
+          match !found with Some uv -> uv | None -> !best
+        end in
+      let vs, tidx = tri_idx m in
+      let nt = Array.length tidx / 3 in
+      Array.init (nt * 6) (fun i ->
+        let ti = i / 6 and k = i mod 6 in
+        if k < 3 then vs.(tidx.(ti * 3 + k))
+        else let (u, v) = uv_of vs.(tidx.(ti * 3 + (k - 3))) in
+             v3 u v 1.) in
+  (m, soup)
+
 (* upstream loft_ring: CCW (keeping the first point), points
    added along the longest edges up to n, corners stay *)
 let loft_ring p n =

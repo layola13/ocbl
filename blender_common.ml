@@ -89,7 +89,11 @@ type part = { sdf : sdf; color : vec (* linear, as upstream Material.color *);
               mesh : Mesh.mesh option;
               (* OCBl gaussian appearance layer bound to this
                  part's mesh (src/gaussian.ml); None = plain part *)
-              gauss : Gaussian.t option }
+              gauss : Gaussian.t option;
+              (* upstream 1.4 Material.thin: one-layer part
+                 (plane/sheet t=0, mesh()), doubleSided in GLB
+                 while open *)
+              thin : bool }
 
 (* upstream lang.rt GlbPlacement: one inst() copy kept for a
    scene GLB -- the shared source part, its inst-call group and
@@ -121,7 +125,7 @@ let default_ground_part : part =
     tex_paths = [None;None;None;None;None]; tex_scale = 1.;
     use_uv = true; pivot = (0.,0.,0.); pivot_mode = ""; uv = None; uv_soup = None;
     lod = 1.; smooth_angle = 0.; inst_src = None; mesh = Some Mesh.empty;
-    gauss = None }
+    gauss = None; thin = false }
 
 let sd_box (hx,hy,hz) (x,y,z) =
   let dx = abs_float x -. hx and dy = abs_float y -. hy and dz = abs_float z -. hz in
@@ -1122,7 +1126,7 @@ let explain_suffix () =
    pair counting as one edit. *)
 let spec_names = lazy (
   String.split_on_char ' '
-    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add smooth_cut smooth_intersect unwrap deform noise scatter repair vcolor tangents decal_anchor intent solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face mpfb_face mpfb_rig mpfb_catalog mpfb_validate save_character load_character")
+    "shape op f range sin radians rand clamp spline box cyl cone sphere icosphere torus pipe polygon plane extrude2d revolve tube arc_tube sweep add cut intersect mirror array radial move rot scale align on align_z0 bevel fillet shell offset subsurf smooth flat units del rect2d fillet2d cut2d circle2d mat light camera render photo color fur bind building sun world snow rain fog wind ground terrain cos lerp ease keys follow skeleton print pose reach cycle clips decimate jiggle bone remesh join ellipse2d slot2d regpoly2d chamfer2d offset2d union2d intersect2d loft sheet gear thread text3d load resample bezier nurbs inst group pivot inset bisect smooth_add smooth_cut smooth_intersect unwrap deform noise scatter repair vcolor tangents decal_anchor intent flip mesh solidify volume bbox section clearance grounded connected size_x section_loops section_area swing_clear slide_clear clay sculpt carve isphere ibox icapsule iellipsoid smin smax csg_fit multiview mv_score mv_align fit_params face mpfb_face mpfb_rig mpfb_catalog mpfb_validate save_character load_character")
 let known_names = lazy (
   Lazy.force spec_names @ String.split_on_char ' '
     "abs acos asin atan atan2 bbox chamfer2d check connected ease ellipse2d exp flick float floor keys len light linspace log max min noise offset2d photo pivot pow range rect2d regpoly2d round scale scatter section section_area section_loops size_x size_y size_z slot2d sqrt str subdivide sum tan union2d volume zip")
@@ -1910,6 +1914,20 @@ let rec arith op a b : value =
         | '*' -> Csg.Intersect
         | _ -> failwith "cannot apply operator to meshes" in
       let p = match p.mesh, q.mesh with
+        | Some m, Some qm when op = '+' && (p.thin || q.thin) ->
+          let base = Array.length m.Mesh.verts in
+          let r = { Mesh.verts = Array.append m.Mesh.verts qm.Mesh.verts;
+                    Mesh.faces = m.Mesh.faces @ List.map
+                      (List.map (fun i -> i + base)) qm.Mesh.faces } in
+          let soup = match soup_of_part p, soup_of_part q with
+            | Some a, Some b -> Some (Array.append a b)
+            | Some a, None -> Some a
+            | None, Some b -> Some b
+            | None, None -> None in
+          { p with mesh = Some r; thin = p.thin || q.thin;
+                   uv = None;
+                   uv_soup = (match soup with
+                     | Some s0 -> Some (r, s0) | None -> None) }
         | Some m, Some qm ->
           let (r, soup) = Csg.boolean_uv (m, soup_of_part p)
                             (qm, soup_of_part q) cop in
@@ -2051,7 +2069,9 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("torus", [n "R"; n "r"; n "segs"], shape_kw @ ["axis"; "segs"; "rings"; "segments"; "major"; "minor"; "radius"]);
     ("pipe", [n "ro"; n "ri"; n "h"; n "segs"], shape_kw @ ["axis"; "segs"; "d"; "diameter"; "ro"; "ri"; "h"; "r"; "segments"]);
     ("polygon", [n "n"; n "r"; n "h"], shape_kw @ ["axis"; "segs"; "d"; "diameter"]);
-    ("plane", [n "sx"; n "sy"], shape_kw);
+    ("plane", [n "sx"; n "sy"], shape_kw @ ["t"]);
+    ("mesh", [a "vertices"; a "faces"; a "uvs"], shape_kw @ ["vertices"; "faces"; "uvs"]);
+    ("flip", [], []);
     ("extrude2d", [a "profile"; n "z0"; n "z1"], shape_kw @ ["holes"; "h"]);
     ("revolve", [a "profile"; n "segs"], shape_kw @ ["segs"; "segments"; "smooth"]);
     ("tube", [a "pts"; a "r"], shape_kw @ ["r"; "segs"; "segments"; "closed"; "cap"; "scales"; "radius"; "d"; "diameter"; "scale"; "scale_end"; "taper"]);
@@ -3307,11 +3327,40 @@ and mk_part sdf = VPart { sdf; color=(0.8,0.8,0.8); mat_name="default";
                           tpos=(0.,0.,0.); trot=(0.,0.,0.); tscale=(1.,1.,1.);
                           axes=((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)); skin=[]; skin_bind=None;
                           tex=None; tex_paths=[None;None;None;None;None];
-                          tex_scale=1.; use_uv=true; pivot=(0.,0.,0.); pivot_mode=""; uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None }
+                          tex_scale=1.; use_uv=true; pivot=(0.,0.,0.); pivot_mode=""; uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None; thin=false }
 
 and mk_mesh_part sdf mesh =
   match mk_part sdf with
   | VPart p -> VPart { p with mesh = Some mesh }
+  | v -> v
+(* upstream 1.4 one-layer part: thin flag + UV soup on the mesh *)
+and mk_thin_part sdf (mesh, soup) =
+  match mk_part sdf with
+  | VPart p ->
+    let uv_list =
+      if Array.length soup = 0 then None
+      else begin
+        let vs, tidx = Mesh.tri_idx mesh in
+        let nt = Array.length tidx / 3 in
+        if Array.length soup <> nt * 6 then None
+        else begin
+          let ok = ref true in
+          for ti = 0 to nt - 1 do
+            for k = 0 to 2 do
+              if soup.(ti * 6 + k) <> vs.(tidx.(ti * 3 + k))
+              then ok := false
+            done
+          done;
+          if not !ok then None
+          else Some (List.init (nt * 3) (fun i ->
+            let q = soup.(i / 3 * 6 + 3 + i mod 3) in
+            (q.Math.x, q.Math.y)))
+        end
+      end in
+    let p = { p with mesh = Some mesh; uv = uv_list;
+                     uv_soup = (if Array.length soup > 0
+                                then Some (mesh, soup) else None) } in
+    VPart { p with thin = true }
   | v -> v
 (* ---- clay sculpting + knife carving (src/sculpt.ml) ----
    Any part enters clay mode by voxelising its mesh into an
@@ -4579,6 +4628,21 @@ and union_all parts =
 (* union_all with UV soups (Csg.union_all_uv: all_apart refuses
    UV parts, pairwise unions uv_with) *)
 and union_all_uv parts = Csg.union_all_uv parts
+(* upstream 1.4: copies of an open (thin) part stay whole:
+   concatenated, never boolean-unioned *)
+and join_copies_uv parts =
+  let verts = ref [] and faces = ref [] and soup = ref [] in
+  List.iter (fun ((m : Mesh.mesh), s0) ->
+    let base = List.length !verts in
+    verts := !verts @ Array.to_list m.Mesh.verts;
+    faces := !faces @ List.map (List.map (fun i -> i + base)) m.Mesh.faces;
+    match s0 with
+    | Some s1 -> soup := !soup @ Array.to_list s1
+    | None -> ()) parts;
+  ({ Mesh.verts = Array.of_list !verts; Mesh.faces = !faces },
+   if !soup = [] then None else Some (Array.of_list !soup))
+and copies_uv p parts =
+  if p.thin then join_copies_uv parts else union_all_uv parts
 and mesh_axis_comp p = function
   | 0 -> p.Math.x | 1 -> p.Math.y | _ -> p.Math.z
 and mesh_put_axis p a x =
@@ -5513,6 +5577,31 @@ and shape_transform kwargs (v : value) : value =
       VPart { p with tpos = (ox+.dx, oy+.dy, oz+.dz);
                      mesh = mesh_move p off;
                      sdf = sd_move off p.sdf }
+  | VList offs when p.thin ->
+      (* upstream 1.4: copies of an open part stay whole *)
+      let p = match p.mesh with
+        | None -> p
+        | Some m ->
+          let verts = ref [] and faces = ref [] and soup = ref [] in
+          List.iter (fun (dx,dy,dz) ->
+            let tm = Mesh.translate m (Math.v3 dx dy dz) in
+            let base = List.length !verts in
+            verts := !verts @ Array.to_list tm.Mesh.verts;
+            faces := !faces @ List.map
+              (List.map (fun i -> i + base)) tm.Mesh.faces;
+            (match soup_of_part p with
+             | Some s0 -> soup := !soup @ Array.to_list
+                 (Mesh.uv_soup_xform m s0 tm)
+             | None -> ())) offs;
+          let r = { Mesh.verts = Array.of_list !verts;
+                    Mesh.faces = !faces } in
+          if !soup = [] then { p with mesh = Some r }
+          else part_with_mesh_soup p r
+                 (Some (Array.of_list !soup)) in
+      VPart { p with
+        sdf =
+        List.fold_left (fun acc off -> sd_union acc (sd_move off p.sdf))
+          (fun _ -> 1e9) offs }
   | VList offs ->
       let p = match p.mesh with
         | None -> p
@@ -6451,7 +6540,7 @@ and call name (args, kwargs) : value =
   | ("array" | "radial" | "mirror" | "align" | "on" | "align_z0"
      | "shell" | "solidify" | "hollow" | "offset" | "subsurf"
      | "subdivide" | "smooth" | "flat" | "inset" | "unwrap"
-     | "decimate" | "lod" | "repair" | "bisect" | "deform"
+     | "decimate" | "lod" | "repair" | "bisect" | "deform" | "flip"
      | "wrinkle" | "fur" | "hair" | "remesh" | "follow" | "shader"
      as op), (VPart _ as part) :: rest ->
       (* upstream: a pipe op called directly takes the part first *)
@@ -8480,8 +8569,10 @@ and call name (args, kwargs) : value =
       call "torus" ([VNum (kwnum kwargs "R" 1.);
                      VNum (kwnum kwargs "r" 0.25)], kwargs)
   | "plane", [] ->
-      call "plane" ([VNum (kwnum kwargs "sx" 1.);
-                     VNum (kwnum kwargs "sy" 1.)], kwargs)
+      let sx = kwnum kwargs "sx" 1. in
+      call "plane" ([VNum sx; VNum (kwnum kwargs "sy" sx)], kwargs)
+  | "plane", [a] ->
+      call "plane" ([a; a], kwargs)
   | "box", [a;b;c] ->
       let v = mk_mesh_part (sd_box (num a/.2., num b/.2., num c/.2.))
                 (Mesh.make_box (num a) (num b) (num c)) in
@@ -8530,8 +8621,12 @@ and call name (args, kwargs) : value =
                 (Mesh.make_torus (num big) (num small) segs rings))
   | "plane", [a;b] ->
       let t = kwnum kwargs "t" 0.001 in
-      shape (mk_mesh_part (sd_box (num a/.2., num b/.2., t/.2.))
-                (Mesh.make_box (num a) (num b) t))
+      if t = 0. && Float.is_finite (num a *. num b) then
+        shape (mk_thin_part (fun (_, _, z) -> z)
+                 (Mesh.plane_thin (num a) (num b)))
+      else
+        shape (mk_mesh_part (sd_box (num a/.2., num b/.2., t/.2.))
+                  (Mesh.make_box (num a) (num b) t))
   | "polygon", [n;r;h] ->
       shape (mk_mesh_part (sd_polygon_prism (count_clamp (num n) 3. 4096.) (num r) (num h))
                 (Mesh.make_polygon (count_clamp (num n) 3. 4096.) (num r) (num h)))
@@ -8564,19 +8659,80 @@ and call name (args, kwargs) : value =
       let wrap = match kw kwargs "wrap_u"
                        (kw kwargs "closed" VNone) with
         | VNum x -> x <> 0. | _ -> false in
-      let mesh =
-        match List.find_map (fun (r0, t0, w0, m) ->
-          if r0 == rows && t0 = t && w0 = wrap then Some m
-          else None) !sheet_cache with
-        | Some m -> m
-        | None ->
-          let m = Mesh.sheet
-            (List.map (List.map (fun (x,y,z) -> Math.v3 x y z))
-               rows) t wrap in
-          if List.length !sheet_cache < 256 then
-            sheet_cache := (rows, t, wrap, m) :: !sheet_cache;
-          m in
-      shape (mk_mesh_part (sd_segments_indexed !segs) mesh)
+      let grid = List.map (List.map (fun (x,y,z) -> Math.v3 x y z)) rows in
+      if t = 0. then begin
+        let (mesh, soup) = Mesh.sheet_thin grid wrap in
+        if mesh.Mesh.faces = []
+           || not (Float.is_finite (Mesh.area mesh)) then
+          failwith (pos_str !call_at
+            ^ ": sheet: needs 2 or more rows of as many finite (x,y,z) points (2 or more, 3 with wrap_u) and t from 0 on");
+        shape (mk_thin_part (sd_segments_indexed !segs) (mesh, soup))
+      end else begin
+        if not (t > 1e-6) then
+          failwith (pos_str !call_at
+            ^ ": sheet: needs 2 or more rows of as many finite (x,y,z) points (2 or more, 3 with wrap_u) and t from 0 on");
+        let mesh =
+          match List.find_map (fun (r0, t0, w0, m) ->
+            if r0 == rows && t0 = t && w0 = wrap then Some m
+            else None) !sheet_cache with
+          | Some m -> m
+          | None ->
+            let m = Mesh.sheet grid t wrap in
+            if List.length !sheet_cache < 256 then
+              sheet_cache := (rows, t, wrap, m) :: !sheet_cache;
+            m in
+        shape (mk_mesh_part (sd_segments_indexed !segs) mesh)
+      end
+  | "mesh", mesh_args ->
+      (* upstream 1.4 mesh(vertices, faces, uvs=): polygons by
+         corner numbers from 0, a (u,v) for each vertex *)
+      let arg k name = match List.nth_opt mesh_args k with
+        | Some v -> v | None -> kw kwargs name VNone in
+      let fail_mesh name i what =
+        failwith (Printf.sprintf "%s: mesh: %s[%d] must be %s"
+                    (pos_str !call_at) name i what) in
+      let verts = match arg 0 "vertices" with
+        | VList pts when pts <> [] ->
+          List.mapi (fun i (x, y, z) ->
+            if not (Float.is_finite (x*.x +. y*.y +. z*.z)) then
+              fail_mesh "vertices" i "a finite (x,y,z)";
+            Math.v3 x y z) pts
+        | _ -> fail_mesh "vertices" 0 "a finite (x,y,z)" in
+      let nv = List.length verts in
+      let face_of i v =
+        let nums = match v with
+          | VItems xs -> List.map (function
+              | VNum x -> x | _ -> nan) xs
+          | VVec (x, y, z) -> [x; y; z]
+          | _ -> [] in
+        let idx = List.filter_map (fun x ->
+          if x >= 0. && x < float nv && x = floor x
+          then Some (int_of_float x) else None) nums in
+        if List.length idx < 3 || List.length idx <> List.length nums
+        then fail_mesh "faces" i
+               "3 or more vertices by number from 0";
+        idx in
+      let faces = match arg 1 "faces" with
+        | VItems fs when fs <> [] -> List.mapi face_of fs
+        | VList pts when pts <> [] ->
+          List.mapi (fun i (x, y, z) -> face_of i (VVec (x, y, z))) pts
+        | VList _ -> fail_mesh "faces" 0
+                       "3 or more vertices by number from 0"
+        | _ -> fail_mesh "faces" 0
+                 "3 or more vertices by number from 0" in
+      let uvs = match arg 2 "uvs" with
+        | VNone -> None
+        | VList pts ->
+          if List.length pts <> nv then
+            fail_mesh "uvs" (min (List.length pts) nv)
+              "a (u,v) for each vertex";
+          Some (Array.of_list (List.mapi (fun i (x, y, _) ->
+            if not (Float.is_finite (x*.x +. y*.y)) then
+              fail_mesh "uvs" i "a (u,v) for each vertex";
+            (x, y)) pts))
+        | _ -> fail_mesh "uvs" 0 "a (u,v) for each vertex" in
+      shape (mk_thin_part (fun _ -> 1e9)
+               (Mesh.indexed (Array.of_list verts) faces uvs))
   | "plant", _ ->
       (* Procedural plant: recursive branch skeleton (one merged
          tube mesh) + ONE leaf geometry instanced hundreds of
@@ -9562,7 +9718,7 @@ and apply_pipe op v (args, kwargs) : value =
                  tpos=(0.,0.,0.); trot=(0.,0.,0.); tscale=(1.,1.,1.);
                  axes=((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)); skin=[]; skin_bind=None;
                  tex=None; tex_paths=[None;None;None;None;None]; tex_scale=1.;
-                 use_uv=true; pivot=(0.,0.,0.); pivot_mode=""; uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None } in
+                 use_uv=true; pivot=(0.,0.,0.); pivot_mode=""; uv=None; uv_soup=None; lod=1.; smooth_angle=0.; inst_src=None; mesh=Some Mesh.empty; gauss=None; thin=false } in
     apply_pipe op (VPart base) (args, kwargs)
   else if loops_of_value v <> None then
     (* 2D sketch pipe via Flat (fillet/chamfer/offset/booleans) *)
@@ -9745,7 +9901,26 @@ and apply_pipe op v (args, kwargs) : value =
       let sdf = List.fold_left (fun acc q ->
         List.fold_left (fun acc off -> sd_union acc (sd_move off q.sdf))
           acc (ats_of ())) p.sdf qs in
-      step_part Csg.Union qs sdf
+      if p.thin || List.exists (fun q -> q.thin) qs then
+        (* upstream 1.4: open parts join whole, no boolean *)
+        let parts = (match p.mesh with
+          | Some m -> [(m, soup_of_part p)] | None -> [])
+          @ List.concat_map (fun q ->
+              match q.mesh with
+              | Some qm -> List.map (fun (dx,dy,dz) ->
+                  let tm = Mesh.translate qm (Math.v3 dx dy dz) in
+                  (tm, (match soup_of_part q with
+                        | Some s0 -> Some (Mesh.uv_soup_xform qm s0 tm)
+                        | None -> None))) (ats_of ())
+              | None -> []) qs in
+        let (r, soup) = join_copies_uv parts in
+        VPart { p with mesh = Some r; sdf;
+                       thin = p.thin
+                              || List.exists (fun q -> q.thin) qs;
+                       uv = None;
+                       uv_soup = (match soup with
+                         | Some s0 -> Some (r, s0) | None -> None) }
+      else step_part Csg.Union qs sdf
   | ("inter" | "intersect"), (_ :: _ as tools) ->
       (* upstream intersect: owed steps settle first (part_of
          above), then boolean_in against union_all of every
@@ -10553,7 +10728,7 @@ and apply_pipe op v (args, kwargs) : value =
                     (q.Math.z *. (let (_,_,c) = sgn in c)))) in
           (match soup_of_part p with
            | Some soup ->
-             let (r, soup) = union_all_uv
+             let (r, soup) = copies_uv p
                [(m, Some soup);
                 (mm, Some (Mesh.uv_soup_xform m soup mm))] in
              part_with_mesh_soup p r soup
@@ -10563,7 +10738,11 @@ and apply_pipe op v (args, kwargs) : value =
                  !mirror_cache with
                | Some r -> r
                | None ->
-                 let r = union_all [m; mm] in
+                 let r = if p.thin then
+                   let j = fst (join_copies_uv [(m, None); (mm, None)]) in
+                   let (lo, hi) = Mesh.bbox j in
+                   Mesh.weld_up j (1e-6 *. Math.len (Math.sub hi lo))
+                 else union_all [m; mm] in
                  if List.length !mirror_cache < 256 then
                    mirror_cache := (m, axis, r) :: !mirror_cache;
                  r in
@@ -10588,7 +10767,7 @@ and apply_pipe op v (args, kwargs) : value =
       let f = p.sdf in
       let p = match p.mesh with
         | Some m ->
-          let (r, soup) = union_all_uv (List.init n (fun i ->
+          let (r, soup) = copies_uv p (List.init n (fun i ->
             let tm = Mesh.translate m
               (Math.v3 (dx*.float_of_int i) (dy*.float_of_int i)
                  (dz*.float_of_int i)) in
@@ -10619,7 +10798,7 @@ and apply_pipe op v (args, kwargs) : value =
       let off = if axis = "x" then (0.,r,0.) else (r,0.,0.) in
       let p = match p.mesh with
         | Some m ->
-          let (r, soup) = union_all_uv
+          let (r, soup) = copies_uv p
             (List.init (int_of_float n) (fun i ->
             let a = 2.*.Float.pi*.float_of_int i/.n in
             let ca = scos a and sa = ssin a in
@@ -10866,6 +11045,13 @@ and apply_pipe op v (args, kwargs) : value =
       note_warn (op ^ " is left out of this part");
       v
   | "intent", _ -> v
+  | "flip", _ ->
+      (* upstream 1.4 flip(): Mesh::invert, faces turned over *)
+      (match p.mesh with
+       | Some m -> VPart { p with uv = None; mesh = Some
+                     { m with Mesh.faces =
+                         List.map List.rev m.Mesh.faces } }
+       | None -> v)
   | "offset", _ ->
       let t = match args with
         | [VNum t] -> t | _ -> kwnum kwargs "t" 0.1 in
@@ -16138,7 +16324,7 @@ let coat_tubes name p rest_mesh hair looks bind =
               tex = None;
               tex_paths = [None; None; None; None; None];
               skin = []; skin_bind; smooth_angle = 180.;
-              inst_src = None; uv = None; uv_soup = None; gauss = None }))
+              inst_src = None; uv = None; uv_soup = None; gauss = None; thin = false }))
     looks) in
   (parts, !total)
 let coats chosen =
@@ -16816,7 +17002,8 @@ let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
               use_uv = true; pivot = (0.,0.,0.); pivot_mode = "";
               uv = Some uv_list; uv_soup = None;
               smooth_angle = 0.; inst_src = None;
-              mesh = Some { Mesh.verts = pos; faces } } in
+              mesh = Some { Mesh.verts = pos; faces };
+              thin = List.exists (fun (_, q, _) -> q.thin) eligible } in
           let placed = ref false in
           List.filter_map (fun ((name,_,_) as e) ->
             if List.exists (fun (n,_,_) -> n = name) eligible then
@@ -17285,7 +17472,11 @@ let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
        | Some t -> Printf.sprintf
            ",\"normalTexture\":{\"index\":%d,\"scale\":%s}" t
            (jf (if p.bump <> 0. then p.bump else 1.)))
-      (if nf p.alpha < 1. then ",\"alphaMode\":\"BLEND\"" else "")
+      ((if nf p.alpha < 1. then ",\"alphaMode\":\"BLEND\"" else "")
+      ^ (if p.thin && (match p.mesh with
+            | Some m -> (Mesh.report m).Mesh.boundary > 0
+            | None -> false)
+         then ",\"doubleSided\":true" else ""))
       extensions extras in
   (* upstream export.rt glb() part loop: one mesh per inst()
      group (later copies are matrix nodes on the first mesh),
@@ -17470,7 +17661,7 @@ let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
     let ntris = Array.length (snd (Mesh.tri_idx m)) / 3 in
     total_tris := !total_tris + ntris;
     let uv = match sp.skin_bind, sp.uv with
-      | Some _, Some uvs when sp.use_uv
+      | _, Some uvs when sp.use_uv
           && List.length uvs = 3 * ntris -> uvs
       | _ -> (match (if sp.use_uv then soup_of_part sp else None) with
         | Some soup ->
