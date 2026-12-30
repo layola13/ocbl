@@ -34,7 +34,7 @@ exactly; an incomplete copy is reported incomplete.
 
 | # | upstream face | ocbl at 8035cd5 | verdict |
 |---|---|---|---|
-| 1 | `drop(parts, speed=, spin=, bounce=0.2, friction=0.5, density=1000\|mass=, gravity=9.81, floor=)`: parts fall/hit/bounce/stack/roll; still = at rest, film from t=0, animated GLB; inst copies by name; `src/fall.rt` whole solver | missing (`unknown function 'drop'`) | **需抄, next segment**: whole fall.rt port; not started, not approximated |
+| 1 | `drop(parts, speed=, spin=, bounce=0.2, friction=0.5, density=1000\|mass=, gravity=9.81, floor=)`: parts fall/hit/bounce/stack/roll; still = at rest, film from t=0, animated GLB; inst copies by name; `src/fall.rt` whole solver | missing (`unknown function 'drop'`) | **抄段 I.2** (below): whole fall.rt port |
 | 2 | GLB/glTF PNG+JPEG textures load (base colour, roughness, normal, glow/emissive), several materials via `load(parts=true)` | GLB vertex colours only; pictures dropped | **需抄**: read.rt dress/texture faces + jpeg.rt |
 | 3 | `texture="f.jpg"` JPEG everywhere (baseline+progressive), sRGB | texture= PNG/HDR only | **需抄**: jpeg.rt whole decoder |
 | 4 | PNG alpha cuts holes (leaves/fence/lace), also light/shadows, fast sift | alpha not cut | **需抄**: render + draw.rt sift/there() |
@@ -55,7 +55,7 @@ exactly; an incomplete copy is reported incomplete.
 | 19 | spec.txt wording: drop/mesh/sheet t=0/texture jpg/load pictures lines; many lines shortened (size round) | spec at 1.3.3 + ocbl extras | **抄本段** for the semantic lines; wording-only shortenings not chased line by line |
 | 20 | Size round: binary 1,249,792 -> 1,232,658 B, inlining/closure/list rewrites, strip pack.rt | own OCaml binary | n/a (no semantic delta) |
 | 21 | Kernel/proofs (Lib.antt, Invariants) | n/a | n/a |
-| 22 | Examples dominoes/falling_apples/wrecking_ball | missing | with drop() |
+| 22 | Examples dominoes/falling_apples/wrecking_ball | missing | **抄段 I.2** with drop() |
 
 Segment H reds carried: fast RMS 19.233 (gate <16) and
 batch timeout. Upstream 1.4 touches draw.rt (ortho clip +
@@ -126,3 +126,66 @@ PNG alpha holes; (3) film still-part reuse; (4) batch
 linked-output guard + fast orthographic clipping (with
 the segment H reds re-measured only after the whole
 faces land).
+
+## This segment (I.2): drop() physics, whole fall.rt
+
+Copied whole from upstream `src/fall.rt` (1000 lines) into
+`src/fall.ml`, function by function, constants included:
+convex-hull corners (<=200, 1000-direction selection), ball
+as one point with thick skin, still parts as triangle bodies,
+Gilbert apart iterations, face outlines clipped
+Sutherland-Hodgman, slept-pair touch reuse, impulse carrying,
+press passes (bounce/friction/spring), six parts of five
+passes per step, work cap MOST=2,000,000, path kept per step.
+Integration copied from `lang.rt drop()/fall()`: drop() only
+records names + four vectors, last line naming a part wins,
+inst copies by name, shown parts only, still = at rest
+(30 s cap), film from t=0, world kept across frame reruns
+for the clip (here keyed by script digest + clip), pivot at
+the body middle (mode 1), GLB placement transform
+premultiplied, log `drop: at rest/still moving after X.XX s`,
+upstream error wording. Animated GLB: pivot parts get
+absolute pivot translation + axes-relative rotation channels
+(upstream movers; curve drops still ones).
+
+Representation only differs: upstream lanes are f32x4 with
+points packed eight to a row; here lanes are f64 arrays.
+The still-triangle grid query is the ascending box-overlap
+scan its sorted/deduped result equals. No missing-assets
+state exists here, so that upstream skip has no counterpart.
+GLB scale channel for movers is not written (2 of upstream's
+3 channels per falling part; translation/rotation exact).
+
+## Segment I.2 readings (2026-12-30, targeted only)
+
+- Upstream `bench/test_physics.py` against ocbl
+  (`BOB=ocbl/bob FUZZ=0:40`): **16/16 OK** in 33 s,
+  including free fall/bounce, perfect bounce, slide, slope
+  24-32 deg, rolling, many-triangle floor, momentum, free
+  spin angular momentum, 10-stack in m and mm, bowl,
+  thin-and-fast, same-bytes GLB (repeat/threads=1/batch),
+  wrong input, piles, carrier, 40 random scenes.
+- Own differential probe `bench/bob14_drop/probe.py`
+  (ocbl vs official 1.4, still bbox/log + errors):
+  ball/pipe/slide/stack/thin-fast/spin/last-wins/still-
+  stands bbox worst <= 0.0056, log identical; mm stack
+  worst 0.15 mm; 8/8 errors upstream wording (unknown-kw
+  valid list order differs). Chaotic piles diverge as
+  f32-vs-f64 chaos, both plausible: bowl apple worst
+  0.129 (46/50 vs 45/50 apples in bowl), slope-29 rest
+  6.77 s vs 6.88 s, carrier top worst 0.033.
+- Examples: film GLB frame-0 bbox identical, log identical
+  (falling_apples rest 2.28 s vs 2.27 s); channels
+  106/100/402 vs upstream 159/150/603 (no scale channel).
+  Still-rest: dominoes worst 0.0125 (4.66 vs 4.51 s),
+  apples/wrecking chaotic as above (wrecking rest
+  23.70 vs 23.79 s). Speed ~4-6x slower than official
+  (wrecking film GLB 10.5 s vs 1.7 s).
+- Bench stays **232/236** (not re-measured; daytime, no
+  full suite). Fast RMS 19.233 and batch timeout remain
+  red and untouched.
+
+Next segment order: (1) `jpeg.rt` decoder + GLB/glTF
+texture loading (faces 2-3) + PNG alpha holes (face 4);
+(2) film still-part reuse (face 8); (3) batch
+linked-output guard + fast orthographic clipping.

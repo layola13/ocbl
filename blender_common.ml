@@ -1560,7 +1560,7 @@ let is_measurement name =
   | Some (n, b) when n == name || n = name -> b
   | _ ->
       let b = List.mem name
-        ["volume"; "bbox"; "section"; "clearance"; "print";
+        ["volume"; "bbox"; "section"; "clearance"; "print"; "drop";
          "assert"; "scatter"; "grounded"; "connected";
          "swing_clear"; "slide_clear"; "section_loops";
          "section_area"; "size_x"; "size_y"; "size_z"] in
@@ -1848,6 +1848,190 @@ let part_of = function
 let kw args k d = match List.assoc_opt k args with Some v -> v | None -> d
 let kwnum args k d = num (kw args k (VNum d))
 
+(* upstream lang.rt drop()/fall() + fall.rt: drop() only notes
+   the names of what falls, each with four vectors (speed m/s,
+   spin deg/s, (bounce, friction, gravity), (density, mass,
+   floor)); the world is worked out at the end of the script
+   and kept across frame reruns for the clip, as upstream
+   Interp::reset keeps world. Here the cache is keyed by the
+   script digest too, so a fresh script never reuses another
+   script's world. *)
+let drop_names : string list ref = ref []
+let drop_ways : Fall.four list ref = ref []
+let drop_world : (string * int * Fall.tumble) option ref = ref None
+
+let drop_vec kwargs name =
+  match kw kwargs name VNone with
+  | VNone -> (0., 0., 0.)
+  | VVec v -> v
+  | VItems [VNum x; VNum y; VNum z] -> (x, y, z)
+  | _ -> failwith (Printf.sprintf
+           "%s: drop: argument '%s' must be (x, y, z)"
+           (pos_str !call_at) name)
+
+let record_drop args kwargs =
+  let (sx, sy, sz) = drop_vec kwargs "speed" in
+  let (rx, ry, rz) = drop_vec kwargs "spin" in
+  let bounce = kwnum kwargs "bounce" 0.2 in
+  let friction = kwnum kwargs "friction" 0.5 in
+  let gravity = kwnum kwargs "gravity" 9.81 in
+  let density = kwnum kwargs "density" 1000. in
+  let mass = kwnum kwargs "mass" 0. in
+  let floor = kwnum kwargs "floor" 0. in
+  if not (bounce <= 1.
+          && min (min bounce friction) (min gravity mass) >= 0.
+          && density > 0.) then
+    failwith (Printf.sprintf
+      "%s: drop: takes bounce= 0 to 1, friction=, gravity= and mass= from 0 and density= above 0"
+      (pos_str !call_at));
+  let v = match args with
+    | x :: _ -> x
+    | [] -> kw kwargs "parts" VNone in
+  let items = match v with VItems l -> l | x -> [x] in
+  List.iter (fun x ->
+    let name = match x with
+      | VPart p ->
+          (* A part that has no name yet is the one that this
+             statement makes. *)
+          (match List.find_opt (fun (_, q) ->
+             q.mesh <> None && q.mesh == p.mesh) scene.parts with
+           | Some (n, _) -> n
+           | None ->
+               (match List.rev !done_stmts with
+                | (n, _) :: _ -> n | [] -> ""))
+      | VStr n -> n
+      | _ -> "" in
+    drop_names := !drop_names @ [name];
+    drop_ways := !drop_ways @
+      [[| Fall.wide (Math.v3 sx sy sz);
+          Fall.wide (Math.v3 rx ry rz);
+          Fall.wide (Math.v3 bounce friction gravity);
+          Fall.wide (Math.v3 density mass floor) |]]) items;
+  v
+
+(* upstream Mesh::turn: the mesh, the pattern axes and the
+   pivot take the turn; the sdf takes its inverse. *)
+let turn_part (p : part) (m : float array) : part =
+  let point (x, y, z) =
+    (m.(0) *. x +. m.(1) *. y +. m.(2) *. z +. m.(3),
+     m.(4) *. x +. m.(5) *. y +. m.(6) *. z +. m.(7),
+     m.(8) *. x +. m.(9) *. y +. m.(10) *. z +. m.(11)) in
+  let vector (x, y, z) =
+    (m.(0) *. x +. m.(1) *. y +. m.(2) *. z,
+     m.(4) *. x +. m.(5) *. y +. m.(6) *. z,
+     m.(8) *. x +. m.(9) *. y +. m.(10) *. z) in
+  let (a0, a1, a2) = p.axes in
+  let f = p.sdf in
+  let p = { p with
+    axes = (vector a0, vector a1, vector a2);
+    pivot = (if p.pivot_mode = "" then p.pivot else point p.pivot);
+    inst_src = None;
+    sdf = (fun (x, y, z) ->
+      let (x, y, z) = (x -. m.(3), y -. m.(7), z -. m.(11)) in
+      f (m.(0) *. x +. m.(4) *. y +. m.(8) *. z,
+         m.(1) *. x +. m.(5) *. y +. m.(9) *. z,
+         m.(2) *. x +. m.(6) *. y +. m.(10) *. z)) } in
+  match p.mesh with
+  | None -> p
+  | Some mesh ->
+      let tm = { mesh with Mesh.verts =
+        Array.map (fun v ->
+          let (x, y, z) = point (v.Math.x, v.Math.y, v.Math.z) in
+          Math.v3 x y z) mesh.Mesh.verts } in
+      (match soup_of_part p with
+       | Some s0 ->
+           part_with_mesh_soup p tm
+             (Some (Mesh.uv_soup_xform mesh s0 tm))
+       | None -> { p with mesh = Some tm })
+
+let mat_mul (a : float array) (b : float array) : float array =
+  Array.init 12 (fun i ->
+    let r = i / 4 and c = i mod 4 in
+    a.(r * 4) *. b.(c) +. a.(r * 4 + 1) *. b.(4 + c)
+    +. a.(r * 4 + 2) *. b.(8 + c)
+    +. (if c = 3 then a.(r * 4 + 3) else 0.))
+
+(* upstream lang.rt fall(): at the end of the script, where
+   the falling parts are at the time t, or in a still once
+   they lie. *)
+let fall_at_end digest =
+  if !drop_names <> [] then begin
+    let env_num name d = match env_get name with
+      | Some (VNum x) -> x | _ -> d in
+    let f = env_num "frame" 0. in
+    let (n, fps) =
+      let n = env_num "frames" 1. and fps = env_num "fps" 30. in
+      if n <= 1. then (float_of_int scene.frames, scene.fps)
+      else (n, fps) in
+    let film = n > 1. in
+    let end_t = if film then n /. fps else 30. in
+    let world = match !drop_world with
+      | Some (d, clip, w) when d = digest && clip = !clip_index -> w
+      | _ ->
+          let w = Fall.create
+              ~unit_m:(Export.unit_mm scene.unit *. 0.001)
+              ~n:(List.length scene.parts) ~ways:!drop_ways in
+          w.Fall.clip <- !clip_index;
+          List.iter (fun (name, p) ->
+            if shown name then begin
+              let p = settle_part p in
+              let mesh = match p.mesh with
+                | Some m -> m | None -> Mesh.empty in
+              let line =
+                let rec rpos i = function
+                  | [] -> None
+                  | x :: rest ->
+                      (match rpos (i + 1) rest with
+                       | Some _ as r -> r
+                       | None ->
+                           if group_named x name then Some i
+                           else None) in
+                rpos 0 !drop_names in
+              Fall.add w name mesh line
+            end) scene.parts;
+          List.iter (fun x ->
+            if not (List.exists (fun (name, _) ->
+                      shown name && group_named x name)
+                      scene.parts)
+               || List.length w.Fall.who > 1000 then
+              failwith (Printf.sprintf
+                "drop: no part, as it is at the end and shown, is '%s', or more than 1000 fall"
+                x)) !drop_names;
+          Fall.run w end_t;
+          scene.log <- scene.log @
+            [Printf.sprintf "drop: %s after %.2f s"
+               (if w.Fall.rest then "at rest" else "still moving")
+               (Fall.time w)];
+          drop_world := Some (digest, !clip_index, w);
+          w in
+    List.iteri (fun k name ->
+      match List.find_opt (fun (n, _) -> n = name) scene.parts with
+      | None -> ()
+      | Some (_, p) ->
+          let p = settle_part p in
+          (* Its node turns about its middle, so that it goes
+             straight from key to key. *)
+          let p = if p.pivot_mode = "" then
+              let mid = Fall.middle world k in
+              { p with pivot = (mid.Math.x, mid.Math.y, mid.Math.z);
+                       pivot_mode = "point" }
+            else p in
+          let m = Fall.moved world k
+              (if film then f /. fps else end_t) in
+          let p = turn_part p m in
+          scene.parts <- List.map (fun (n, q) ->
+            if n = name then (n, p) else (n, q)) scene.parts;
+          scene.placements <- List.map2 (fun (n, _) pl ->
+            if n = name then
+              (match pl with
+               | Some c ->
+                   Some { c with g_mat = mat_mul m c.g_mat }
+               | None -> None)
+            else pl) scene.parts scene.placements)
+      world.Fall.who
+  end
+
+
 (* vector2d (Flash-like) inside the plugin: scene is a
    Vector2d.symbol; export/render go through the plugin paths
    (Export.png/gif/y4m, SVG text), not standalone PIL. *)
@@ -2072,6 +2256,9 @@ let signatures : (string * (string * arg_kind) list * string list) list =
     ("plane", [n "sx"; n "sy"], shape_kw @ ["t"]);
     ("mesh", [a "vertices"; a "faces"; a "uvs"], shape_kw @ ["vertices"; "faces"; "uvs"]);
     ("flip", [], []);
+    ("drop", [a "parts"],
+     ["parts"; "speed"; "spin"; "bounce"; "friction";
+      "gravity"; "density"; "mass"; "floor"]);
     ("extrude2d", [a "profile"; n "z0"; n "z1"], shape_kw @ ["holes"; "h"]);
     ("revolve", [a "profile"; n "segs"], shape_kw @ ["segs"; "segments"; "smooth"]);
     ("tube", [a "pts"; a "r"], shape_kw @ ["r"; "segs"; "segments"; "closed"; "cap"; "scales"; "radius"; "d"; "diameter"; "scale"; "scale_end"; "taper"]);
@@ -5939,7 +6126,7 @@ and pose_then () : value =
                let timed = ["cycle";"pose";"jiggle";"reach";"rand";
                  "time";"frame";"fps";"frames";"clip";"t";
                  "light";"camera";"render";"world";"ground";"sun";"skybox";
-                 "inst";"group";"del";"clips";"print";"load"] in
+                 "inst";"group";"del";"clips";"print";"load";"drop"] in
                let cacheable =
                  not (List.exists (fun nm -> List.mem nm timed) !ids)
                  && not (List.exists (fun nm -> funcs_mem nm) !ids) in
@@ -7057,6 +7244,7 @@ and call name (args, kwargs) : value =
       (match result with
        | Ok r -> VRig r
        | Error msg -> rig_fail msg)
+  | "drop", _ -> record_drop args kwargs
   | "clips", args ->
       (* lang.rt clips(): motions a GLB has under their names,
          frames go through one after the other; clip is the one
@@ -9649,7 +9837,8 @@ and apply_pipe op v (args, kwargs) : value =
                        "offset"; "shell"; "solidify"; "subsurf"] ->
        note_warn "changed after bind(), so the GLB has it as a still; bind last"
    | _ -> ());
-  if List.mem op ["pose"; "cycle"; "reach"; "jiggle"; "bone"] then
+  if op = "drop" then call "drop" (v :: args, kwargs)
+  else if List.mem op ["pose"; "cycle"; "reach"; "jiggle"; "bone"] then
     call op (v :: args, kwargs)
   else if op = "color" then
     (* upstream color(r,g,b,a): sets only the colour (and alpha) *)
@@ -13098,7 +13287,7 @@ let run_script s =
                  "remove";"clips";"jiggle";"print";"assert";
                  "load";"import";"texture";"hdri";
                  "rand";"time";"frame";"fps";"clip";"cycle";
-                 "pose";"reach"] in
+                 "pose";"reach";"drop"] in
                let rec func_safe depth name idl =
                  match funcs_get name with
                  | None -> true
@@ -13496,7 +13685,8 @@ let run_script s =
                 end
             | _ -> ());
         trailing ()
-  done
+  done;
+  fall_at_end digest
 
 (* ---------- raymarch render ---------- *)
 let scene_sdf p =
@@ -15869,6 +16059,7 @@ let reset () =
   scene.shutter <- 0.; scene.ground_aniso <- 0.; scene.ground_brush <- 0;
   scene.clips <- []; scene.speed <- 0.; scene.warn <- [];
   clip_index := 0; done_stmts := []; jiggle_again := 0;
+  drop_names := []; drop_ways := [];
   jiggle_asked := None; call_depth := 0;
   scene.hdri <- None; scene.hdri_path <- "";
   scene.hdri_rot <- 0.; scene.skybox_strength <- 1.; scene.gain <- 0.;
@@ -18091,6 +18282,79 @@ let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
         then warn_put
           ("part \"" ^ pname
            ^ "\" changes shape: the GLB has it as one of the stills, moving only");
+        (* upstream pivot (drop() sets mode 1, the middle):
+           the node turns about its pivot, mesh verts are
+           relative to it, so the channels are the pivot
+           itself and the turn from the first frame's axes *)
+        let pivots = List.map (function
+          | Some (_,p,_) -> p.pivot | None -> (0.,0.,0.)) entries in
+        let axes_l = List.map (function
+          | Some (_,p,_) -> p.axes
+          | None -> ((1.,0.,0.),(0.,1.,0.),(0.,0.,1.))) entries in
+        let axes_vary =
+          match axes_l with
+          | [] -> false
+          | (a0,a1,a2) :: _ ->
+              List.exists (fun (b0,b1,b2) ->
+                varies [a0;b0] || varies [a1;b1]
+                || varies [a2;b2]) axes_l in
+        if bp.pivot_mode <> "" then begin
+          (* upstream movers: rotation and translation are
+             always offered; curve() drops the still ones *)
+          ignore axes_vary;
+          let (ox,oy,oz) = group_origin pname in
+          begin
+            let vals = List.concat_map (fun v ->
+              let (x,y,z) = yup (sub3 v (ox,oy,oz)) in
+              [x;y;z]) pivots in
+            add_channel pi "translation" vals "VEC3"
+          end;
+          begin
+            let comp (x,y,z) = function
+              | 0 -> x | 1 -> y | _ -> z in
+            let (b0,b1,b2) = match axes_l with
+              | a :: _ -> a
+              | [] -> ((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)) in
+            let bs = [| b0; b1; b2 |] in
+            let prev = ref (0.,0.,0.,1.) in
+            let vals = List.concat_map (fun (a0,a1,a2) ->
+              let as_ = [| a0; a1; a2 |] in
+              let r i j =
+                comp as_.(0) i *. comp bs.(0) j
+                +. comp as_.(1) i *. comp bs.(1) j
+                +. comp as_.(2) i *. comp bs.(2) j in
+              let (m00,m01,m02) = (r 0 0, r 0 1, r 0 2) in
+              let (m10,m11,m12) = (r 1 0, r 1 1, r 1 2) in
+              let (m20,m21,m22) = (r 2 0, r 2 1, r 2 2) in
+              let tr = m00 +. m11 +. m22 in
+              let (qx,qy,qz,qw) =
+                if tr > 0. then
+                  let s = sqrt (tr +. 1.) *. 2. in
+                  ((m21 -. m12) /. s, (m02 -. m20) /. s,
+                   (m10 -. m01) /. s, 0.25 *. s)
+                else if m00 > m11 && m00 > m22 then
+                  let s = sqrt (1. +. m00 -. m11 -. m22) *. 2. in
+                  (0.25 *. s, (m01 +. m10) /. s,
+                   (m02 +. m20) /. s, (m21 -. m12) /. s)
+                else if m11 > m22 then
+                  let s = sqrt (1. +. m11 -. m00 -. m22) *. 2. in
+                  ((m01 +. m10) /. s, 0.25 *. s,
+                   (m12 +. m21) /. s, (m02 -. m20) /. s)
+                else
+                  let s = sqrt (1. +. m22 -. m00 -. m11) *. 2. in
+                  ((m02 +. m20) /. s, (m12 +. m21) /. s,
+                   0.25 *. s, (m10 -. m01) /. s) in
+              let (px,py,pz,pw) = !prev in
+              let (qx,qy,qz,qw) =
+                if qx *. px +. qy *. py +. qz *. pz
+                   +. qw *. pw < 0.
+                then (-.qx, -.qy, -.qz, -.qw)
+                else (qx,qy,qz,qw) in
+              prev := (qx,qy,qz,qw);
+              [qx; qz; -.qy; qw]) axes_l in
+            add_channel pi "rotation" vals "VEC4"
+          end
+        end else begin
         let src_pos = if varies tposs then tposs else cents in
         if varies src_pos then begin
           let h = match src_pos with v :: _ -> v | [] -> (0.,0.,0.) in
@@ -18108,6 +18372,7 @@ let export_glb_anim ?(merge=false) ?(merge_warn=ref "") path script =
           let vals = List.concat_map (fun (rx,ry,rz) ->
             quat (rx-.hx, ry-.hy, rz-.hz)) trots in
           add_channel pi "rotation" vals "VEC4"
+        end
         end;
         if varies tscales then begin
           let (hx,hy,hz) = match tscales with
